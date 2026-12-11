@@ -114,6 +114,7 @@ extern "C" {
 #define OSVC_VIDEO_PRESSURE_PERMILLE 250U
 #define OSVC_VIDEO_PRESSURE_INTERVALS 3U
 #define OSVC_VIDEO_PRESSURE_SENT_PERCENT 85U
+#define OSVC_VIDEO_PRESSURE_MIN_TARGET_PERCENT 50U
 /* Why video faulted or a switch was refused, for the browser. */
 #define OSVC_VIDEO_ERROR_CAPACITY 96U
 /* The KVM gives up on a video.snapshot this long after its settle_ms. */
