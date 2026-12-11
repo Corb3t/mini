@@ -254,6 +254,9 @@ bool rpc_send_wol_magic_packet(const jetkvm_control_context_t *context,
                                rpc_dispatch_result_t *dispatch);
 
 /* rpc_system.c */
+bool rpc_get_device_health(const jetkvm_control_context_t *context,
+                           const cJSON *params,
+                           rpc_dispatch_result_t *dispatch);
 bool rpc_reboot(const jetkvm_control_context_t *context,
                 const cJSON *params, rpc_dispatch_result_t *dispatch);
 
