@@ -1,10 +1,34 @@
 #pragma once
 
+#include <stdbool.h>
+#include <stdint.h>
+
 #include "esp_err.h"
 #include "jetkvm_control.h"
 
+typedef struct {
+    bool supported;
+    bool ready;
+    bool associated;
+    bool connected;
+    bool access_point_active;
+    bool scanning;
+    bool link_sampled;
+    uint8_t channel;
+    uint8_t bandwidth_mhz;
+    int8_t rssi_dbm;
+    char phy_mode[8];
+    uint16_t last_disconnect_reason;
+    uint32_t connects;
+    uint32_t disconnects;
+    uint32_t link_refresh_failures;
+    uint32_t sample_age_ms;
+} jetkvm_wifi_link_stats_t;
+
 /* Provision the ESP32-C5, start ESP-Hosted/SDIO and leave Wi-Fi running. */
 esp_err_t jetkvm_c5_wifi_start(void);
+
+void jetkvm_c5_wifi_get_link_stats(jetkvm_wifi_link_stats_t *stats);
 
 /* Cached state; changing the band reconnects asynchronously after the RPC reply. */
 bool jetkvm_c5_wifi_get_settings(jetkvm_wifi_settings_t *settings, void *ctx);

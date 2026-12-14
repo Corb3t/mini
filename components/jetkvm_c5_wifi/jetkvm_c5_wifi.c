@@ -57,7 +57,7 @@
 #define C5_FLASH_BLOCK_SIZE 1024U
 #define C5_PROV_CONNECT_ATTEMPTS 5U
 #define C5_PROV_NAME_CAPACITY 16U
-#define C5_STATUS_UPDATE_MS 2000U
+#define C5_STATUS_UPDATE_MS 1000U
 #define C5_STATUS_TASK_STACK_BYTES (16U * 1024U)
 #define C5_STATUS_TASK_CORE 0
 /* The connection task writes NVS, so its stack must be in internal RAM. */
@@ -247,6 +247,13 @@ static uint32_t s_band_applied;
  * network, or tried every candidate, or failed to restart the radio). */
 static uint32_t s_band_searched;
 static uint16_t s_disconnect_reason;
+static uint32_t s_station_connects;
+static uint32_t s_station_disconnects;
+static uint32_t s_link_refresh_failures;
+static bool s_link_sampled;
+static uint8_t s_link_bandwidth_mhz;
+static char s_link_phy_mode[8];
+static TickType_t s_link_sampled_at;
 /* The AP admitted the station (WIFI_EVENT_STA_CONNECTED) and no disconnect
  * came since: a join that times out now waits for DHCP. */
 static bool s_station_associated;
@@ -325,6 +332,44 @@ typedef struct {
 static EXT_RAM_BSS_ATTR c5_auth_failure_t s_auth_failures[WIFI_NETWORK_LIST_MAX];
 
 static void c5_show_failure(const uint8_t *ssid, size_t ssid_len, wifi_join_failure_t failure);
+
+static void c5_clear_link_sample_locked(void)
+{
+    s_wifi_settings.channel = 0;
+    s_wifi_settings.rssi = 0;
+    s_link_sampled = false;
+    s_link_bandwidth_mhz = 0;
+    s_link_phy_mode[0] = '\0';
+    s_link_sampled_at = 0;
+}
+
+static uint8_t c5_ap_bandwidth_mhz(wifi_bandwidth_t bandwidth)
+{
+    switch (bandwidth) {
+    case WIFI_BW20:
+        return 20U;
+    case WIFI_BW40:
+        return 40U;
+    case WIFI_BW80:
+        return 80U;
+    case WIFI_BW160:
+    case WIFI_BW80_BW80:
+        return 160U;
+    default:
+        return 0U;
+    }
+}
+
+static const char *c5_ap_phy_mode(const wifi_ap_record_t *ap)
+{
+    if (ap->phy_11ax) return "11ax";
+    if (ap->phy_11ac) return "11ac";
+    if (ap->phy_11n) return "11n";
+    if (ap->phy_11a) return "11a";
+    if (ap->phy_11g) return "11g";
+    if (ap->phy_11b) return "11b";
+    return "";
+}
 
 static void c5_conn_notify(uint32_t bits)
 {
@@ -1377,16 +1422,19 @@ static void c5_wifi_event_handler(void *argument, esp_event_base_t event_base,
             __atomic_store_n(&s_station_associated, false, __ATOMIC_RELEASE);
             __atomic_store_n(&s_station_connected, false, __ATOMIC_RELEASE);
             __atomic_store_n(&s_station_stopped, true, __ATOMIC_RELEASE);
+            portENTER_CRITICAL(&s_settings_lock);
+            c5_clear_link_sample_locked();
+            portEXIT_CRITICAL(&s_settings_lock);
         } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
             const wifi_event_sta_disconnected_t *disconnected = event_data;
             __atomic_store_n(&s_station_associated, false, __ATOMIC_RELEASE);
             const bool was_connected =
                 __atomic_exchange_n(&s_station_connected, false, __ATOMIC_ACQ_REL);
+            (void)__atomic_add_fetch(&s_station_disconnects, 1U, __ATOMIC_ACQ_REL);
             /* The next network's channel and signal come with the next link
              * refresh; do not show the old ones next to its name. */
             portENTER_CRITICAL(&s_settings_lock);
-            s_wifi_settings.channel = 0;
-            s_wifi_settings.rssi = 0;
+            c5_clear_link_sample_locked();
             portEXIT_CRITICAL(&s_settings_lock);
             /* After a link drop the connection task tries again at once or
              * after a short backoff; keep the status screen instead of
@@ -1425,6 +1473,7 @@ static void c5_wifi_event_handler(void *argument, esp_event_base_t event_base,
             /* Also here: the link is up for certain when the address arrives. */
             jetkvm_network_settings_link_up();
             __atomic_store_n(&s_station_connected, true, __ATOMIC_RELEASE);
+            (void)__atomic_add_fetch(&s_station_connects, 1U, __ATOMIC_ACQ_REL);
             /* The next offline period gets a new setup code. */
             c5_pop_retire();
             /* Online again, whoever brought the link back. */
@@ -1450,6 +1499,9 @@ static void c5_wifi_event_handler(void *argument, esp_event_base_t event_base,
             }
         } else if (event_id == IP_EVENT_STA_LOST_IP) {
             __atomic_store_n(&s_station_connected, false, __ATOMIC_RELEASE);
+            portENTER_CRITICAL(&s_settings_lock);
+            c5_clear_link_sample_locked();
+            portEXIT_CRITICAL(&s_settings_lock);
             jetkvm_board_network_set_wifi_state(false, NULL, NULL);
         }
     }
@@ -1467,15 +1519,28 @@ static void c5_refresh_link_details(void)
     }
 
     wifi_ap_record_t access_point = {0};
-    if (esp_wifi_sta_get_ap_info(&access_point) != ESP_OK ||
-        !__atomic_load_n(&s_station_connected, __ATOMIC_ACQUIRE)) {
+    const esp_err_t ap_error = esp_wifi_sta_get_ap_info(&access_point);
+    if (!__atomic_load_n(&s_station_connected, __ATOMIC_ACQUIRE)) {
         return;
     }
+    if (ap_error != ESP_OK) {
+        (void)__atomic_add_fetch(&s_link_refresh_failures, 1U, __ATOMIC_ACQ_REL);
+        return;
+    }
+    const uint8_t bandwidth_mhz = c5_ap_bandwidth_mhz(access_point.bandwidth);
+    const char *phy_mode = c5_ap_phy_mode(&access_point);
+    const TickType_t sampled_at = xTaskGetTickCount();
     portENTER_CRITICAL(&s_settings_lock);
-    s_wifi_settings.channel = access_point.primary;
-    s_wifi_settings.rssi = access_point.rssi;
-    memcpy(s_wifi_settings.ssid, access_point.ssid, 32);
-    s_wifi_settings.ssid[32] = '\0';
+    if (__atomic_load_n(&s_station_connected, __ATOMIC_ACQUIRE)) {
+        s_wifi_settings.channel = access_point.primary;
+        s_wifi_settings.rssi = access_point.rssi;
+        memcpy(s_wifi_settings.ssid, access_point.ssid, 32);
+        s_wifi_settings.ssid[32] = '\0';
+        s_link_sampled = true;
+        s_link_bandwidth_mhz = bandwidth_mhz;
+        (void)snprintf(s_link_phy_mode, sizeof(s_link_phy_mode), "%s", phy_mode);
+        s_link_sampled_at = sampled_at;
+    }
     portEXIT_CRITICAL(&s_settings_lock);
     if (access_point.primary != last_channel) {
         int8_t tx_power = 0;
@@ -3878,7 +3943,44 @@ bool jetkvm_c5_wifi_get_access_point(jetkvm_wifi_access_point_t *access_point, v
                    error != NULL ? error : "");
     return true;
 }
+
+void jetkvm_c5_wifi_get_link_stats(jetkvm_wifi_link_stats_t *stats)
+{
+    if (stats == NULL) return;
+    *stats = (jetkvm_wifi_link_stats_t){
+        .supported = true,
+        .ready = __atomic_load_n(&s_c5_wifi_ready, __ATOMIC_ACQUIRE),
+        .associated = __atomic_load_n(&s_station_associated, __ATOMIC_ACQUIRE),
+        .connected = __atomic_load_n(&s_station_connected, __ATOMIC_ACQUIRE),
+        .access_point_active = __atomic_load_n(&s_ap_active, __ATOMIC_ACQUIRE),
+        .scanning = __atomic_load_n(&s_scan_active, __ATOMIC_ACQUIRE),
+        .last_disconnect_reason = __atomic_load_n(&s_disconnect_reason, __ATOMIC_ACQUIRE),
+        .connects = __atomic_load_n(&s_station_connects, __ATOMIC_ACQUIRE),
+        .disconnects = __atomic_load_n(&s_station_disconnects, __ATOMIC_ACQUIRE),
+        .link_refresh_failures = __atomic_load_n(&s_link_refresh_failures, __ATOMIC_ACQUIRE),
+    };
+    TickType_t sampled_at = 0;
+    portENTER_CRITICAL(&s_settings_lock);
+    if (stats->connected && s_link_sampled) {
+        stats->link_sampled = true;
+        stats->channel = s_wifi_settings.channel;
+        stats->bandwidth_mhz = s_link_bandwidth_mhz;
+        stats->rssi_dbm = s_wifi_settings.rssi;
+        memcpy(stats->phy_mode, s_link_phy_mode, sizeof(stats->phy_mode));
+        sampled_at = s_link_sampled_at;
+    }
+    portEXIT_CRITICAL(&s_settings_lock);
+    if (stats->link_sampled) {
+        const TickType_t elapsed = xTaskGetTickCount() - sampled_at;
+        stats->sample_age_ms = (uint32_t)pdTICKS_TO_MS(elapsed);
+    }
+}
 #else
+void jetkvm_c5_wifi_get_link_stats(jetkvm_wifi_link_stats_t *stats)
+{
+    if (!stats) return;
+    *stats = (jetkvm_wifi_link_stats_t){0};
+}
 bool jetkvm_c5_wifi_get_settings(jetkvm_wifi_settings_t *settings, void *ctx)
 {
     (void)ctx;
