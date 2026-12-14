@@ -24,6 +24,7 @@
 #include "webrtc_transport.h"
 
 #define API_QUEUE_LENGTH 3U
+#define API_BUSY_RETRY_AFTER_SECONDS "30"
 /* The methods of the control protocol run on this stack as they run on the
  * peer task's. In internal RAM: a method can write flash. */
 #define API_TASK_STACK 16384U
@@ -92,6 +93,18 @@ void api_set_json_headers(httpd_req_t *req, int status)
     if (status == 401) {
         httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
     }
+}
+
+static void api_send_busy(httpd_req_t *req)
+{
+    /* Admission can fail under memory pressure, before the request is parsed. */
+    static const char response[] =
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,"
+        "\"message\":\"The JetKVM is busy with other API calls. Try again.\","
+        "\"data\":{\"retry_after\":" API_BUSY_RETRY_AFTER_SECONDS "}}}";
+    api_set_json_headers(req, 503);
+    (void)httpd_resp_set_hdr(req, "Retry-After", API_BUSY_RETRY_AFTER_SECONDS);
+    (void)httpd_resp_send(req, response, sizeof(response) - 1);
 }
 
 void api_send_json(httpd_req_t *req, int status, cJSON *response,
@@ -864,9 +877,7 @@ static esp_err_t api_handler(httpd_req_t *req)
         queued = false;
     }
     if (!queued) {
-        error = make_error(503, -32603,
-                           "The JetKVM is busy with other API calls. Try again.");
-        api_send_error(job->req, NULL, &error, NULL);
+        api_send_busy(job->req);
         (void)httpd_req_async_handler_complete(job->req);
         free_job(job);
     }
