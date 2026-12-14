@@ -17,11 +17,14 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "jetkvm_c5_wifi.h"
 #include "jetkvm_cloud_service.h"
+#include "jetkvm_control.h"
 #include "jetkvm_device_state.h"
 #include "jetkvm_hid_input.h"
 #include "jetkvm_hid_profiles.h"
@@ -170,6 +173,15 @@ static const ha_entity_t s_general_discovery[] = {
      "{{ ((value_json.storage_free / 1048576) | round(1)) "
      "if value_json.storage_free is defined else None }}", "data_size",
      "MB", "measurement", NULL, "diagnostic", 0},
+    {"sensor", "uptime", "Uptime", "health/state",
+     "{{ value_json.uptime_seconds }}", "duration", "s", "total_increasing",
+     NULL, "diagnostic", 0},
+    {"sensor", "reset_reason", "Last Reset Reason", "health/state",
+     "{{ value_json.reset_reason }}", NULL, NULL, NULL, "mdi:restart",
+     "diagnostic", 0},
+    {"sensor", "wifi_signal", "Wi-Fi Signal", "health/state",
+     "{{ value_json.wifi_rssi if value_json.wifi_rssi is defined else None }}",
+     "signal_strength", "dBm", "measurement", NULL, "diagnostic", 0},
 };
 
 void jetkvm_mqtt_secure_zero(void *memory, size_t size)
@@ -538,6 +550,39 @@ static void publish_system_state(void)
                                          sizeof(payload));
     if (length > 0U) {
         (void)publish_suffix("system/state", payload, length);
+    }
+}
+
+/* Writes the health/state payload and returns its length, or 0 when it does
+ * not fit. wifi_rssi is present only while a Wi-Fi link is up. */
+static size_t health_state_payload(uint32_t uptime_seconds,
+                                   const char *reset_reason, bool wifi_linked,
+                                   int wifi_rssi, char *payload,
+                                   size_t capacity)
+{
+    int length = wifi_linked ?
+        snprintf(payload, capacity,
+                 "{\"uptime_seconds\":%" PRIu32 ",\"reset_reason\":\"%s\","
+                 "\"wifi_rssi\":%d}",
+                 uptime_seconds, reset_reason, wifi_rssi) :
+        snprintf(payload, capacity,
+                 "{\"uptime_seconds\":%" PRIu32 ",\"reset_reason\":\"%s\"}",
+                 uptime_seconds, reset_reason);
+    return length > 0 && (size_t)length < capacity ? (size_t)length : 0U;
+}
+
+static void publish_health_state(void)
+{
+    jetkvm_wifi_settings_t wifi = {0};
+    bool wifi_linked = jetkvm_c5_wifi_get_settings(&wifi, NULL) &&
+                       wifi.available && wifi.connected;
+    char payload[128];
+    size_t length = health_state_payload(
+        (uint32_t)(esp_timer_get_time() / 1000000),
+        jetkvm_control_reset_reason_name(esp_reset_reason()), wifi_linked,
+        wifi.rssi, payload, sizeof(payload));
+    if (length > 0U) {
+        (void)publish_suffix("health/state", payload, length);
     }
 }
 
@@ -1146,6 +1191,7 @@ static void publish_all_states(void)
     publish_jiggler_state();
     publish_network_state();
     publish_system_state();
+    publish_health_state();
     publish_virtual_media_state();
 }
 
@@ -1991,7 +2037,7 @@ static void direct_cleanup_states(esp_mqtt_client_handle_t client,
     static const char *suffixes[] = {
         "status", "video/state", "cloud/state", "sessions/state",
         "usb/state", "jiggler/state", "network/state", "system/state",
-        "virtual_media/state", "update/state", "atx/state", "dc/state",
+        "health/state", "virtual_media/state", "update/state", "atx/state", "dc/state",
     };
     char topic[MQTT_TOPIC_CAPACITY];
     for (size_t i = 0U; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {

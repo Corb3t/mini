@@ -40,6 +40,7 @@ MODEL = r'''
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define ESP_OK 0
 #define portMAX_DELAY 0
@@ -125,6 +126,14 @@ int main(int argc, char **argv)
         printf("%.*s\n", (int)length, payload);
         return 0;
     }
+    if (argc == 5 && strcmp(argv[1], "health") == 0) {
+        char payload[128];
+        size_t length = health_state_payload(
+            (uint32_t)strtoul(argv[2], NULL, 10), argv[3], argv[4][0] != '\0',
+            atoi(argv[4]), payload, sizeof(payload));
+        printf("%.*s\n", (int)length, payload);
+        return 0;
+    }
     /* video <step>...: each step is
      * <ms>,<valid 0|1>,<switching 0|1>,<width>,<height>,<fps>,<call>: the
      * time since the first step, the transport's state (without a valid
@@ -194,6 +203,7 @@ class MqttValueTests(unittest.TestCase):
             function(source, "video_state_payload"),
             function(source, "publish_video_state"),
             function(source, "system_state_payload"),
+            function(source, "health_state_payload"),
             function(source, "remove_discovery"),
             re.search(r"static const struct \{[^}]*\} s_unsupported_discovery"
                       r"\[\] = \{.*?\n\};", source, re.DOTALL).group(),
@@ -369,18 +379,42 @@ class MqttValueTests(unittest.TestCase):
         self.assertEqual(self.render("storage_free", payload), "None")
         self.assertEqual(self.render("memory_used", payload), "40.0")
 
+    def health_payload(self, uptime, reason, rssi=""):
+        return self.run_binary("health", str(uptime), reason, rssi).strip()
+
+    def test_health_on_wifi(self):
+        payload = self.health_payload(93784, "task_watchdog", "-61")
+        self.assertEqual(json.loads(payload), {
+            "uptime_seconds": 93784, "reset_reason": "task_watchdog",
+            "wifi_rssi": -61})
+        self.assertEqual(self.render("uptime", payload), "93784")
+        self.assertEqual(self.render("reset_reason", payload), "task_watchdog")
+        self.assertEqual(self.render("wifi_signal", payload), "-61")
+
+    def test_signal_without_a_wifi_link_is_unknown(self):
+        payload = self.health_payload(5, "power_on")
+        self.assertEqual(json.loads(payload),
+                         {"uptime_seconds": 5, "reset_reason": "power_on"})
+        self.assertEqual(self.render("wifi_signal", payload), "None")
+
+    def test_uptime_past_two_to_the_31_seconds(self):
+        payload = self.health_payload(4294967295, "software")
+        self.assertEqual(json.loads(payload)["uptime_seconds"], 4294967295)
+
     def test_every_system_and_video_template_reads_only_published_fields(self):
         payloads = {
             "video/state": [READY_1080, NO_SIGNAL],
             "system/state": [self.system_payload("1", "2"),
                              self.system_payload()],
+            "health/state": [self.health_payload(1, "panic", "-70"),
+                             self.health_payload(1, "panic")],
         }
         rendered = 0
         for object_id, (_, topic, _) in self.entities.items():
             for payload in payloads.get(topic, []):
                 self.render(object_id, payload)  # Raises on an absent field.
                 rendered += 1
-        self.assertEqual(rendered, 2 * 6)
+        self.assertEqual(rendered, 2 * 9)
 
     def empty_configs(self, command):
         """The (component, object id) of each empty retained config."""
