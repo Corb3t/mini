@@ -18,6 +18,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_peer.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -726,6 +727,12 @@ static void set_capability_providers(jetkvm_control_context_t *context)
     context->network_ipv6 = jetkvm_network_settings_ipv6_supported();
 }
 
+/* jetkvm_control_reset_reason_name indexes its names by these values. */
+_Static_assert(ESP_RST_POWERON == 1 && ESP_RST_PANIC == 4 &&
+                   ESP_RST_TASK_WDT == 6 && ESP_RST_BROWNOUT == 9 &&
+                   ESP_RST_CPU_LOCKUP == 15,
+               "esp_reset_reason_t");
+
 /* The buffers that a control context points into. */
 typedef struct {
     char device_id[32];
@@ -764,6 +771,8 @@ static void rpc_context_build(transport_ctx_t *ctx,
         .system_version = storage->system_version,
         .sku = JETKVM_DEVICE_SKU,
         .device_id = storage->device_id,
+        .uptime_seconds = (uint32_t)(esp_timer_get_time() / 1000000),
+        .reset_reason = esp_reset_reason(),
         .cloud_registered = have_cloud_state && storage->cloud_state.registered,
         .cloud_url = have_cloud_state ? storage->cloud_state.cloud_url : NULL,
         .cloud_app_url = have_cloud_state ?

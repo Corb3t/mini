@@ -1434,6 +1434,9 @@ typedef struct {
      *  address from it after a reboot. */
     const char *sku;
     const char *device_id;
+    uint32_t uptime_seconds;
+    /** An esp_reset_reason_t value. */
+    int reset_reason;
     /** Used by getNetworkState only when `snapshot_network` is NULL. */
     jetkvm_network_state_t network;
     /** Fills the network state on demand. Set by hosts whose snapshot is
@@ -1667,6 +1670,9 @@ jetkvm_control_result_t jetkvm_control_handle_rpc_with_context(
 
 /** The name of the JSON-RPC method at index, or NULL past the last one. */
 const char *jetkvm_control_rpc_method_name(size_t index);
+
+/** The getDeviceHealth name of an esp_reset_reason_t value. */
+const char *jetkvm_control_reset_reason_name(int reason);
 
 /** The USB keyboard usage of a web key code name such as "KeyA" or
  *  "ArrowUp" (keyboardMappings.ts `keys`). */

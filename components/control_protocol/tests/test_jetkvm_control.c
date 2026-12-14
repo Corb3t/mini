@@ -1917,6 +1917,43 @@ static void test_wifi_band_rpc(void)
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"available\":false,\"connected\":false,\"applying\":false,\"apply_failed\":false,\"band\":\"auto\",\"ssid\":\"\",\"channel\":0,\"rssi\":0,\"connect_error\":\"\",\"provisioning\":false,\"switching\":false,\"access_point\":false,\"static_ssid\":\"\",\"max_networks\":8,\"networks\":[]}}");
 }
 
+static bool fake_wifi_unlinked(jetkvm_wifi_settings_t *settings, void *ctx)
+{
+    (void)ctx;
+    *settings = (jetkvm_wifi_settings_t){.available = true, .rssi = -61};
+    return true;
+}
+
+static bool fake_wifi_linked(jetkvm_wifi_settings_t *settings, void *ctx)
+{
+    (void)ctx;
+    *settings = (jetkvm_wifi_settings_t){.available = true, .connected = true, .rssi = -61};
+    return true;
+}
+
+static void test_device_health_rpc(void)
+{
+    jetkvm_control_context_t context = {.uptime_seconds = 93784, .reset_reason = 6};
+    expect_rpc_context(&context,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getDeviceHealth\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"uptimeSeconds\":93784,\"resetReason\":\"task_watchdog\"}}");
+    context.get_wifi_settings = fake_wifi_unlinked;
+    expect_rpc_context(&context,
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"getDeviceHealth\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"uptimeSeconds\":93784,\"resetReason\":\"task_watchdog\"}}");
+    context.get_wifi_settings = fake_wifi_linked;
+    context.reset_reason = 9;
+    expect_rpc_context(&context,
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"getDeviceHealth\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"uptimeSeconds\":93784,\"resetReason\":\"brownout\",\"wifiRssi\":-61}}");
+    assert(strcmp(jetkvm_control_reset_reason_name(0), "unknown") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(1), "power_on") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(4), "panic") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(15), "cpu_lockup") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(16), "unknown") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(-1), "unknown") == 0);
+}
+
 static int public_ip_refreshes = -1;
 
 static const char *fake_public_ip(bool refresh, const char *cloud_url, char *ip,
@@ -2954,6 +2991,7 @@ int main(void)
     test_media_state_rpc();
     test_storage_download_rpc();
     test_wifi_band_rpc();
+    test_device_health_rpc();
     test_public_ip_rpc();
     test_wifi_networks_rpc();
     test_wifi_access_point_rpc();

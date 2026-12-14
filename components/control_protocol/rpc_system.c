@@ -5,6 +5,42 @@
 
 #include "control_protocol_internal.h"
 
+static const char *const s_reset_reasons[] = {
+    "unknown", "power_on", "external", "software", "panic",
+    "interrupt_watchdog", "task_watchdog", "watchdog", "deep_sleep",
+    "brownout", "sdio", "usb", "jtag", "efuse", "power_glitch",
+    "cpu_lockup",
+};
+
+const char *jetkvm_control_reset_reason_name(int reason)
+{
+    return reason >= 0 &&
+           (size_t)reason < sizeof(s_reset_reasons) / sizeof(s_reset_reasons[0]) ?
+               s_reset_reasons[reason] : "unknown";
+}
+
+bool rpc_get_device_health(const jetkvm_control_context_t *context,
+                           const cJSON *params,
+                           rpc_dispatch_result_t *dispatch)
+{
+    (void)params;
+    jetkvm_wifi_settings_t wifi = {0};
+    bool wifi_linked = context->get_wifi_settings &&
+                       context->get_wifi_settings(&wifi, context->network_ctx) &&
+                       wifi.available && wifi.connected;
+    cJSON *result = cJSON_CreateObject();
+    if (!result ||
+        !cJSON_AddNumberToObject(result, "uptimeSeconds", context->uptime_seconds) ||
+        !cJSON_AddStringToObject(result, "resetReason",
+                                 jetkvm_control_reset_reason_name(context->reset_reason)) ||
+        (wifi_linked && !cJSON_AddNumberToObject(result, "wifiRssi", wifi.rssi))) {
+        cJSON_Delete(result);
+        return false;
+    }
+    dispatch->result = result;
+    return true;
+}
+
 bool rpc_reboot(const jetkvm_control_context_t *context,
                        const cJSON *params,
                        rpc_dispatch_result_t *dispatch)

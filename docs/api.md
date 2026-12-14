@@ -187,6 +187,7 @@ The methods are the methods of the web UI. They follow the firmware version, and
 - A screenshot from OS Services can have a maximum of 1 MiB. A larger one returns status 503.
 - `setUsbDebuggingState` works only in the web UI.
 - The Mini refuses 1920 by 1080 at 60 Hz until `setForce1080p60Capture` is called with `{"enabled": true}`. It then sends 30 frames a second.
+- The Mini has the View method `getDeviceHealth`. It returns `uptimeSeconds`, `resetReason` and, while a Wi-Fi link is up, `wifiRssi` in dBm.
 
 ## Methods
 
@@ -199,7 +200,7 @@ components/jetkvm_api/tests/test_api_reference.py --update
 <!-- methods:start -->
 ### View
 
-`getDeviceCapabilities`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
+`getDeviceCapabilities`, `getDeviceHealth`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
 
 ### Control
 
