@@ -446,11 +446,20 @@ static jetkvm_video_screenshot_result_t screenshot_capture(
         screenshot_release(&frame);
         return JETKVM_VIDEO_SCREENSHOT_OK;
     }
+    uint16_t crop_x = request->crop_x;
+    uint16_t crop_y = request->crop_y;
+    uint16_t crop_width = request->crop_width;
+    uint16_t crop_height = request->crop_height;
+    if (request->resolve_crop != NULL &&
+        !request->resolve_crop(request->resolve_crop_ctx, screenshot,
+                               &crop_x, &crop_y, &crop_width, &crop_height)) {
+        screenshot_release(&frame);
+        return JETKVM_VIDEO_SCREENSHOT_INVALID_REGION;
+    }
     video_screenshot_plan_t plan = view;
-    if (request->crop_width != 0U &&
-        !video_screenshot_plan(frame.width, frame.height, request->crop_x,
-                               request->crop_y, request->crop_width,
-                               request->crop_height, &plan)) {
+    if (crop_width != 0U &&
+        !video_screenshot_plan(frame.width, frame.height, crop_x,
+                               crop_y, crop_width, crop_height, &plan)) {
         screenshot_release(&frame);
         return JETKVM_VIDEO_SCREENSHOT_INVALID_REGION;
     }

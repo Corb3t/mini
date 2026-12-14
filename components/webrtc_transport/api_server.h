@@ -79,6 +79,10 @@ bool api_rpc_run(api_call_t *call, const char *request, size_t size,
  * period. */
 const char *api_screenshot(const jetkvm_video_screenshot_request_t *request,
                            jetkvm_video_screenshot_t *screenshot);
+const char *api_screenshot_view_region(
+    const jetkvm_api_region_t *view, jetkvm_video_screenshot_t *screenshot,
+    jetkvm_api_screen_t *screen, jetkvm_api_region_t *source,
+    bool *invalid_region);
 
 /* The line that the web UI shows while a token works. pointer and drag_from
  * may be NULL. */

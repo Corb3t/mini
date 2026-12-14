@@ -951,31 +951,21 @@ static bool tool_zoom(tool_run_t *run)
     jetkvm_api_screen_t screen;
     jetkvm_api_region_t view;
     jetkvm_api_region_t source;
-    if (!screen_view(run, &screen) || !arg_number(run, "x", &view.x) ||
-        !arg_number(run, "y", &view.y) ||
+    if (!arg_number(run, "x", &view.x) || !arg_number(run, "y", &view.y) ||
         !arg_number(run, "width", &view.width) ||
         !arg_number(run, "height", &view.height)) {
         return false;
     }
-    if (!jetkvm_api_screen_region(&screen, &view, &source)) {
+    jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+    bool invalid_region = false;
+    const char *reason = api_screenshot_view_region(&view, shot, &screen,
+                                                    &source, &invalid_region);
+    if (invalid_region) {
         return fail(run, "the region must be inside the %dx%d screenshot",
                     screen.view_width, screen.view_height);
     }
-    const jetkvm_video_screenshot_request_t region = {
-        .crop_x = (uint16_t)source.x,
-        .crop_y = (uint16_t)source.y,
-        .crop_width = (uint16_t)source.width,
-        .crop_height = (uint16_t)source.height,
-    };
-    jetkvm_video_screenshot_t *shot = &run->result->screenshot;
-    const char *reason = api_screenshot(&region, shot);
     if (reason) {
         return fail(run, "%s", reason);
-    }
-    if (shot->source_width != screen.source_width ||
-        shot->source_height != screen.source_height) {
-        jetkvm_video_screenshot_free(shot);
-        return fail(run, "the screen changed its size. Take a new screenshot");
     }
     activity(run, "Took a screenshot");
     /* The image shows more than the region when the region is small or at
