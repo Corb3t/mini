@@ -13,3 +13,4 @@ cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
   -o "$binary"
 "$binary"
 python3 "$repo_root/components/jetkvm_api/tests/test_api_reference.py"
+python3 "$repo_root/components/jetkvm_api/tests/test_api_last_used_flush.py"

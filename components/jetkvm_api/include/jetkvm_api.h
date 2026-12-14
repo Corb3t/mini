@@ -47,11 +47,12 @@ bool jetkvm_api_person_has_control(void);
 void jetkvm_api_note_person_input(bool extends_only);
 
 /* The token of an Authorization header value. false with the error when the
- * request is refused. It can write flash (the time of the last use, once an
- * hour): call it on a task with a stack in internal RAM. */
+ * request is refused. Updates last_used_at in memory only; call
+ * jetkvm_api_flush_last_used() from an internal-RAM worker task to persist. */
 bool jetkvm_api_authenticate(const char *authorization,
                              jetkvm_api_identity_t *identity,
                              jetkvm_api_error_t *error);
+void jetkvm_api_flush_last_used(void);
 
 /* The token still has access: a long call checks again before each step. */
 bool jetkvm_api_access_allowed(const jetkvm_api_identity_t *identity,
