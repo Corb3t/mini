@@ -109,6 +109,7 @@ python3 "${component_dir}/tests/test_stats_video_diagnostics.py"
 python3 "${component_dir}/tests/test_stats_hdmi_receiver.py"
 python3 "${component_dir}/tests/test_audio_pause.py"
 python3 "${component_dir}/tests/test_stats_audio.py"
+python3 "${component_dir}/tests/test_stats_wifi.py"
 node "${component_dir}/tests/check_peer_udp_timeout.mjs"
 
 echo "webrtc_transport host tests: OK (${repo_dir})"
