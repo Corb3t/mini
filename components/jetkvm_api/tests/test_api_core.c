@@ -735,6 +735,16 @@ static void test_caret_text(void)
     assert(strcmp(text, "^C^C") == 0);
 }
 
+static void test_last_used_save_due(void)
+{
+    assert(!jetkvm_api_last_used_needs_save(0, 0));
+    assert(!jetkvm_api_last_used_needs_save(1000, 0));
+    assert(jetkvm_api_last_used_needs_save(0, 1000));
+    assert(!jetkvm_api_last_used_needs_save(1000, 1000 + JETKVM_API_LAST_USED_SAVE_SECONDS - 1));
+    assert(jetkvm_api_last_used_needs_save(1000, 1000 + JETKVM_API_LAST_USED_SAVE_SECONDS));
+    assert(!jetkvm_api_last_used_needs_save(5000, 4000));
+}
+
 int main(void)
 {
     test_bearer_header();
@@ -762,6 +772,7 @@ int main(void)
     test_stream_takes_whole_characters_into_a_short_text();
     test_stream_is_idle_10_minutes_after_its_last_call();
     test_caret_text();
+    test_last_used_save_due();
     puts("JetKVM API core: OK");
     return 0;
 }

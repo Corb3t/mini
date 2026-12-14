@@ -133,6 +133,9 @@ bool jetkvm_api_token_expired(const jetkvm_api_token_t *token,
                               bool clock_ready, int64_t now,
                               jetkvm_api_error_t *error);
 
+bool jetkvm_api_last_used_needs_save(int64_t saved_last_used,
+                                     int64_t last_used_at);
+
 /* true, with the error, when the role does not allow the method. */
 bool jetkvm_api_method_refused(const jetkvm_api_identity_t *identity,
                                const char *method,

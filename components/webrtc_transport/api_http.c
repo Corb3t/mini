@@ -640,6 +640,7 @@ static void run_job(api_job_t *job, api_call_t *call)
     }
     (void)httpd_req_async_handler_complete(job->req);
     free_job(job);
+    jetkvm_api_flush_last_used();
     if (call) {
         /* The restart or the deregistration that a reply announced starts
          * only now, with the HTTP response sent. */
@@ -678,6 +679,7 @@ static void api_task(void *arg)
             break;
         }
     }
+    jetkvm_api_flush_last_used();
     ESP_LOGI(TAG, "API task ends: stack low mark %u bytes",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     if (call) {
