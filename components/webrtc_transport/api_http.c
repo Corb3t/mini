@@ -429,6 +429,59 @@ const char *api_screenshot(const jetkvm_video_screenshot_request_t *request,
     }
 }
 
+typedef struct {
+    jetkvm_api_region_t view;
+    jetkvm_api_screen_t *screen;
+    jetkvm_api_region_t *source;
+    bool *invalid_region;
+} api_view_crop_ctx_t;
+
+static bool resolve_view_crop(void *arg,
+                              const jetkvm_video_screenshot_t *screenshot,
+                              uint16_t *crop_x, uint16_t *crop_y,
+                              uint16_t *crop_width, uint16_t *crop_height)
+{
+    api_view_crop_ctx_t *ctx = arg;
+    *ctx->screen = (jetkvm_api_screen_t) {
+        .source_width = screenshot->source_width,
+        .source_height = screenshot->source_height,
+        .shown_width = screenshot->shown_width,
+        .shown_height = screenshot->shown_height,
+        .view_width = screenshot->width,
+        .view_height = screenshot->height,
+    };
+    if (!jetkvm_api_screen_region(ctx->screen, &ctx->view, ctx->source)) {
+        *ctx->invalid_region = true;
+        return false;
+    }
+    *crop_x = (uint16_t)ctx->source->x;
+    *crop_y = (uint16_t)ctx->source->y;
+    *crop_width = (uint16_t)ctx->source->width;
+    *crop_height = (uint16_t)ctx->source->height;
+    return true;
+}
+
+const char *api_screenshot_view_region(
+    const jetkvm_api_region_t *view, jetkvm_video_screenshot_t *screenshot,
+    jetkvm_api_screen_t *screen, jetkvm_api_region_t *source,
+    bool *invalid_region)
+{
+    *screen = (jetkvm_api_screen_t) { 0 };
+    *source = (jetkvm_api_region_t) { 0 };
+    *invalid_region = false;
+    api_view_crop_ctx_t ctx = {
+        .view = *view,
+        .screen = screen,
+        .source = source,
+        .invalid_region = invalid_region,
+    };
+    const jetkvm_video_screenshot_request_t request = {
+        .resolve_crop = resolve_view_crop,
+        .resolve_crop_ctx = &ctx,
+    };
+    return api_screenshot(&request, screenshot);
+}
+
 static void report_input_activity(const api_call_t *call, const char *method,
                                   const cJSON *params)
 {
@@ -540,11 +593,11 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
         api_send_error(job->req, NULL, &error, call);
         return;
     }
-    uint16_t probe_width = 0;
-    uint16_t probe_height = 0;
     if (job->has_region) {
         jetkvm_api_region_t view;
+        jetkvm_api_screen_t screen;
         jetkvm_api_region_t source;
+        bool invalid_region = false;
         if (!jetkvm_api_region_parse(job->region, &view)) {
             error = make_error(400, -32602,
                                "region must be x,y,width,height in pixels "
@@ -552,42 +605,17 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
             api_send_error(job->req, NULL, &error, call);
             return;
         }
-        const jetkvm_video_screenshot_request_t probe = {
-            .sizes_only = true,
-        };
-        reason = api_screenshot(&probe, &screenshot);
-        const jetkvm_api_screen_t screen = {
-            .source_width = screenshot.source_width,
-            .source_height = screenshot.source_height,
-            .shown_width = screenshot.shown_width,
-            .shown_height = screenshot.shown_height,
-            .view_width = screenshot.width,
-            .view_height = screenshot.height,
-        };
-        if (!reason && !jetkvm_api_screen_region(&screen, &view, &source)) {
+        reason = api_screenshot_view_region(&view, &screenshot, &screen,
+                                            &source, &invalid_region);
+        if (invalid_region) {
             error = make_error(400, -32602,
                                "the region must be inside the %dx%d screenshot",
                                screen.view_width, screen.view_height);
             api_send_error(job->req, NULL, &error, call);
             return;
         }
-        if (!reason) {
-            request.crop_x = (uint16_t)source.x;
-            request.crop_y = (uint16_t)source.y;
-            request.crop_width = (uint16_t)source.width;
-            request.crop_height = (uint16_t)source.height;
-            probe_width = screenshot.source_width;
-            probe_height = screenshot.source_height;
-        }
-    }
-    if (!reason) {
+    } else {
         reason = api_screenshot(&request, &screenshot);
-        if (!reason && job->has_region &&
-            (screenshot.source_width != probe_width ||
-             screenshot.source_height != probe_height)) {
-            jetkvm_video_screenshot_free(&screenshot);
-            reason = "the screen changed its resolution. Try again";
-        }
     }
     if (reason) {
         ESP_LOGW(TAG, "no screenshot for token %s: %s", call->identity.name,

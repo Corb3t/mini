@@ -497,6 +497,20 @@ static void test_video_state_reports_the_target_os(void)
     assert(jetkvm_os_services_target_os() == NULL);
 }
 
+static bool reject_view_crop(void *ctx, const jetkvm_video_screenshot_t *view,
+                             uint16_t *crop_x, uint16_t *crop_y,
+                             uint16_t *crop_width, uint16_t *crop_height)
+{
+    (void)crop_x;
+    (void)crop_y;
+    (void)crop_width;
+    (void)crop_height;
+    uint16_t *seen = ctx;
+    seen[0] = view->width;
+    seen[1] = view->height;
+    return false;
+}
+
 /* A screenshot while OS Services sends the video: what the provider answers
  * without a request, and how an answer becomes the result. */
 static void test_guest_screenshot(void)
@@ -523,6 +537,14 @@ static void test_guest_screenshot(void)
         .crop_x = 1000U, .crop_width = 681U, .crop_height = 10U};
     assert(guest_screenshot(&past, &shot) ==
            JETKVM_VIDEO_SCREENSHOT_INVALID_REGION);
+    uint16_t seen_view[2] = {0};
+    const jetkvm_video_screenshot_request_t bad_view = {
+        .resolve_crop = reject_view_crop, .resolve_crop_ctx = seen_view};
+    shot = (jetkvm_video_screenshot_t){0};
+    assert(guest_screenshot(&bad_view, &shot) ==
+           JETKVM_VIDEO_SCREENSHOT_INVALID_REGION);
+    assert(seen_view[0] == 1152U && seen_view[1] == 720U);
+    assert(shot.width == 1152U && shot.height == 720U);
 
     /* SOI and a SOF0 of 4x2. */
     static const uint8_t jpeg[] = {0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
