@@ -30,10 +30,13 @@ offset checks in both the core and adapters.
 
 ## Sending
 
-The core checks SACKs every millisecond. DATA retransmission retains its own
-300 ms timer. `dtls_srtp_write()` returns zero on a complete successful write,
-matching the SCTP writer contract. Failed or partial DTLS writes cannot be
-recorded as successful sends.
+The core sends a SACK on every second sequential DATA packet, immediately on
+gaps, gap fills, duplicates, window refusals or FORWARD-TSN, and flushes any
+remaining unacknowledged packet at the end of each receive step. Outbound
+FORWARD-TSN and DATA retransmission checks run every millisecond, and DATA
+retransmission retains its own 300 ms timer. `dtls_srtp_write()` returns zero
+on a complete successful write, matching the SCTP writer contract. Failed or
+partial DTLS writes cannot be recorded as successful sends.
 
 Only reliable `hidrpc` input changes mouse buttons. Movement on partially
 reliable channels reuses the buttons accepted in the current input epoch. Queue
@@ -43,6 +46,8 @@ overflow on a reliable button transition starts a new epoch and releases input.
 
 - `python3 -m unittest tools.tests.test_esp_peer_source_transport` checks SCTP
   announcements and the SDP message limit from the production sources.
+- `python3 -m unittest tools.tests.test_esp_peer_sctp_sack` checks RFC 9260
+  SACK coalescing, immediate gap/duplicate SACKs, and idle SACK suppression.
 - `components/webrtc_transport/tests/run_sctp_hid_test.sh` tests receive,
   partially reliable delivery and stream reset behavior.
 - `components/jetkvm_hid_input/tests/run_host_test.sh` tests button ownership.
