@@ -290,6 +290,25 @@ typedef const char *(*jetkvm_screen_wifi_access_point_handler_t)(bool enable);
 void jetkvm_screen_set_wifi_access_point_handler(
     jetkvm_screen_wifi_access_point_handler_t handler);
 
+#define JETKVM_DESK_CARD_BARS_MAX 16U
+#define JETKVM_DESK_CARD_ROWS_MAX 3U
+
+typedef struct {
+    char title[28];
+    char tag[16];
+    char value[20];
+    uint8_t tone;
+    uint8_t bars[JETKVM_DESK_CARD_BARS_MAX];
+    uint8_t bar_count;
+    char row_keys[JETKVM_DESK_CARD_ROWS_MAX][14];
+    char row_vals[JETKVM_DESK_CARD_ROWS_MAX][18];
+    uint8_t row_count;
+    uint16_t ttl_sec;
+    bool activate;
+} jetkvm_screen_desk_card_t;
+
+void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card);
+
 #ifdef __cplusplus
 }
 #endif

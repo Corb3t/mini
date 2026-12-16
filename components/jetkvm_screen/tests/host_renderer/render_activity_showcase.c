@@ -191,6 +191,66 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    printf("multi-actor showcase rendered: 6 frames in %s\n", dir);
+    loadScreen(SCREEN_ID_HOME_SCREEN);
+    static const char *tx_samples[16] = {
+        "1.2M", "2.4M", "3.8M", "6.1M", "8.4M", "5.2M", "7.9M", "11.4M",
+        "13.8M", "12.1M", "9.6M", "10.4M", "14.2M", "13.5M", "11.8M", "14.6M"
+    };
+    jetkvm_screen_activity_view_t switch_view = {
+        .badge_kind = 2U,
+        .icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .status_viewer_icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .active_agent_total = 3U,
+        .status_agent_icon_ids = {JETKVM_ACT_ICON_CLAUDE,
+                                  JETKVM_ACT_ICON_GEMINI,
+                                  JETKVM_ACT_ICON_OPENAI},
+        .status_agent_count = 3U,
+        .status_agents = {"Claude Opus 4.6 [Ctrl]",
+                          "Antigravity 3.1 [View]",
+                          "Codex GPT-5.4 [View]"},
+        .home_tx = "14.6M",
+        .home_rx = "640k",
+        .status_viewer = "Tailscale 100.64.0.12",
+        .link_badge = "-52 dBm",
+        .link_tone = 1U,
+        .ram_pill = "188K",
+        .ram_tone = 1U,
+    };
+    for (size_t i = 0U; i < 16U; ++i) {
+        switch_view.home_tx = tx_samples[i];
+        jetkvm_screen_activity_apply(&switch_view);
+    }
+
+    jetkvm_screen_activity_set_view_mode(JETKVM_HOME_VIEW_AI_OPS);
+    if (dump_frame(dir, "07-home-view-ai-ops") != 0) {
+        return 1;
+    }
+
+    jetkvm_screen_activity_set_view_mode(JETKVM_HOME_VIEW_NETWORK);
+    if (dump_frame(dir, "08-home-view-network-live") != 0) {
+        return 1;
+    }
+
+    jetkvm_screen_desk_card_t desk = {
+        .title = "MacBook M5 Pro",
+        .tag = "LIVE",
+        .value = "37.3 GB",
+        .tone = 3U,
+        .bars = {42, 48, 52, 55, 61, 58, 63, 70, 74, 72, 68, 75, 78, 77, 76, 78},
+        .bar_count = 16U,
+        .row_keys = {"CPU", "Battery", "Swap"},
+        .row_vals = {"14%", "100%", "8.5G"},
+        .row_count = 3U,
+        .ttl_sec = 30U,
+        .activate = true,
+    };
+    jetkvm_screen_set_desk_card(&desk);
+    jetkvm_screen_activity_apply(&switch_view);
+    if (dump_frame(dir, "09-home-view-desk-hub") != 0) {
+        return 1;
+    }
+
+    jetkvm_screen_activity_set_view_mode(JETKVM_HOME_VIEW_OVERVIEW);
+    printf("multi-actor showcase rendered: 9 frames in %s\n", dir);
     return 0;
 }

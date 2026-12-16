@@ -12,6 +12,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -23,6 +24,7 @@
 #include "jetkvm_access.h"
 #include "jetkvm_hid_input.h"
 #include "jetkvm_memory_policy.h"
+#include "jetkvm_screen.h"
 #include "jetkvm_virtual_media.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
@@ -51,6 +53,7 @@ typedef enum {
     API_ROUTE_SCREENSHOT,
     API_ROUTE_MCP,
     API_ROUTE_AUDIT_EXPORT,
+    API_ROUTE_DISPLAY_CARD,
 } api_route_t;
 
 typedef struct {
@@ -973,6 +976,116 @@ static void run_audit_export(const api_job_t *job, api_call_t *call)
     jetkvm_memory_policy_control_free(chunk);
 }
 
+static void copy_json_str(const cJSON *obj, const char *key, char *dst, size_t cap)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsString(item) || item->valuestring == NULL || cap == 0U) {
+        return;
+    }
+    size_t n = strnlen(item->valuestring, cap - 1U);
+    memcpy(dst, item->valuestring, n);
+    dst[n] = '\0';
+}
+
+static void run_display_card(api_job_t *job, api_call_t *call)
+{
+    if (call->identity.role < JETKVM_API_ROLE_CONTROL) {
+        const jetkvm_api_error_t err = make_error(
+            403, -32001, "Control or Admin token required to update the local display.");
+        api_note_audit_detail(call, "display_card", "screen", "denied", 403U,
+                              "Role lacks display control");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+    cJSON *root = cJSON_ParseWithLength(job->body, job->body_size);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        const jetkvm_api_error_t err = make_error(
+            400, -32700, "Send a JSON object describing the desk card.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+
+    jetkvm_screen_desk_card_t card = { 0 };
+    copy_json_str(root, "title", card.title, sizeof(card.title));
+    copy_json_str(root, "tag", card.tag, sizeof(card.tag));
+    copy_json_str(root, "value", card.value, sizeof(card.value));
+
+    const cJSON *tone = cJSON_GetObjectItemCaseSensitive(root, "tone");
+    if (cJSON_IsNumber(tone) && tone->valueint >= 1 && tone->valueint <= 5) {
+        card.tone = (uint8_t)tone->valueint;
+    } else {
+        card.tone = 2U;
+    }
+
+    const cJSON *ttl = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
+    if (cJSON_IsNumber(ttl) && ttl->valueint >= 5 && ttl->valueint <= 3600) {
+        card.ttl_sec = (uint16_t)ttl->valueint;
+    } else {
+        card.ttl_sec = 30U;
+    }
+
+    const cJSON *activate = cJSON_GetObjectItemCaseSensitive(root, "activate");
+    card.activate = cJSON_IsBool(activate) ? cJSON_IsTrue(activate) : true;
+
+    const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
+    if (cJSON_IsArray(bars)) {
+        int n = cJSON_GetArraySize(bars);
+        if (n > (int)JETKVM_DESK_CARD_BARS_MAX) {
+            n = (int)JETKVM_DESK_CARD_BARS_MAX;
+        }
+        for (int i = 0; i < n; ++i) {
+            const cJSON *b = cJSON_GetArrayItem(bars, i);
+            int v = cJSON_IsNumber(b) ? b->valueint : 0;
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            card.bars[i] = (uint8_t)v;
+        }
+        card.bar_count = (uint8_t)(n > 0 ? n : 0);
+    }
+
+    const cJSON *rows = cJSON_GetObjectItemCaseSensitive(root, "rows");
+    if (cJSON_IsArray(rows)) {
+        int n = cJSON_GetArraySize(rows);
+        if (n > (int)JETKVM_DESK_CARD_ROWS_MAX) {
+            n = (int)JETKVM_DESK_CARD_ROWS_MAX;
+        }
+        uint8_t out_i = 0U;
+        for (int i = 0; i < n; ++i) {
+            const cJSON *pair = cJSON_GetArrayItem(rows, i);
+            if (!cJSON_IsArray(pair) || cJSON_GetArraySize(pair) < 2) {
+                continue;
+            }
+            const cJSON *k = cJSON_GetArrayItem(pair, 0);
+            const cJSON *v = cJSON_GetArrayItem(pair, 1);
+            if (cJSON_IsString(k) && k->valuestring != NULL) {
+                size_t kn = strnlen(k->valuestring, sizeof(card.row_keys[out_i]) - 1U);
+                memcpy(card.row_keys[out_i], k->valuestring, kn);
+                card.row_keys[out_i][kn] = '\0';
+            }
+            if (cJSON_IsString(v) && v->valuestring != NULL) {
+                size_t vn = strnlen(v->valuestring, sizeof(card.row_vals[out_i]) - 1U);
+                memcpy(card.row_vals[out_i], v->valuestring, vn);
+                card.row_vals[out_i][vn] = '\0';
+            }
+            out_i++;
+        }
+        card.row_count = out_i;
+    }
+
+    cJSON_Delete(root);
+    jetkvm_screen_set_desk_card(&card);
+
+    static const char ok_json[] = "{\"ok\":true,\"view\":\"desk_hub\"}";
+    (void)httpd_resp_set_status(job->req, "200 OK");
+    (void)httpd_resp_set_type(job->req, "application/json");
+    (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+    (void)httpd_resp_send(job->req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
+    api_add_resp_bytes(call, sizeof(ok_json) - 1U);
+    api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
+                          "Updated Desk Hub display card");
+}
+
 static void free_job(api_job_t *job)
 {
     jetkvm_memory_policy_control_free(job->body);
@@ -1026,6 +1139,9 @@ static void run_job(api_job_t *job, api_call_t *call)
             break;
         case API_ROUTE_AUDIT_EXPORT:
             run_audit_export(job, call);
+            break;
+        case API_ROUTE_DISPLAY_CARD:
+            run_display_card(job, call);
             break;
         }
         int64_t end_us = esp_timer_get_time();
@@ -1404,6 +1520,8 @@ esp_err_t api_server_register(httpd_handle_t server)
           .user_ctx = (void *)(uintptr_t)API_ROUTE_MCP },
         { .uri = "/api/audit.jsonl", .method = HTTP_GET, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_AUDIT_EXPORT },
+        { .uri = "/api/display/card", .method = HTTP_POST, .handler = api_handler,
+          .user_ctx = (void *)(uintptr_t)API_ROUTE_DISPLAY_CARD },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
         err = httpd_register_uri_handler(server, &routes[i]);

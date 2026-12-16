@@ -66,6 +66,7 @@ target_include_directories(jetkvm_ui PUBLIC
     "${CMAKE_CURRENT_LIST_DIR}"
     "${CMAKE_CURRENT_LIST_DIR}/compat"
     "${COMPONENT_DIR}"
+    "${COMPONENT_DIR}/include"
     "${UI_DIR}"
     "${REPO_DIR}/components/jetkvm_board_config/include"
     "${REPO_DIR}/components/control_protocol/include"

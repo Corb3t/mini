@@ -10,6 +10,7 @@
 #include "lvgl.h"
 
 #include "jetkvm_board_config.h"
+#include "jetkvm_screen_activity.h"
 #include "jetkvm_screen_button.h"
 #include "jetkvm_screen_home_address.h"
 #include "jetkvm_screen_orientation.h"
@@ -630,7 +631,11 @@ static void buttons_release(void)
         jetkvm_screen_access_point_qr_show(true);
         changed(NULL);
     } else if (home()) {
-        action_switch_to_menu(NULL);
+        if (side == BUTTON_BOTTOM) {
+            (void)jetkvm_screen_activity_cycle_view_mode();
+        } else {
+            action_switch_to_menu(NULL);
+        }
     } else if (qr_view()) {
         if (side == BUTTON_TOP) {
             jetkvm_screen_access_point_qr_show(false);

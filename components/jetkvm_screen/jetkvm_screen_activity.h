@@ -10,6 +10,8 @@
 
 #include <lvgl.h>
 
+#include "jetkvm_screen.h"
+
 #define JETKVM_ACTIVITY_HOME_ICONS_MAX 3U
 #define JETKVM_ACTIVITY_STATUS_AGENTS_MAX 3U
 
@@ -49,6 +51,14 @@ typedef struct {
     bool hotspot_active;
 } jetkvm_screen_activity_view_t;
 
+typedef enum {
+    JETKVM_HOME_VIEW_OVERVIEW = 0,
+    JETKVM_HOME_VIEW_AI_OPS = 1,
+    JETKVM_HOME_VIEW_NETWORK = 2,
+    JETKVM_HOME_VIEW_DESK_HUB = 3,
+    JETKVM_HOME_VIEW_COUNT = 4,
+} jetkvm_home_view_mode_t;
+
 void jetkvm_screen_activity_init(void);
 void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
                                          uint8_t icon_id,
@@ -57,3 +67,6 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
                                          bool cloud_configured);
 void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view);
 lv_obj_t *jetkvm_screen_activity_home_row(void);
+void jetkvm_screen_activity_set_view_mode(uint8_t mode);
+uint8_t jetkvm_screen_activity_get_view_mode(void);
+uint8_t jetkvm_screen_activity_cycle_view_mode(void);
