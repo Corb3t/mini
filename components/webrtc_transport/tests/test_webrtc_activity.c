@@ -237,12 +237,77 @@ static void test_rates_viewer_and_minute_rollup(void)
     free(snap);
 }
 
+static void test_reboot_with_early_net_rollup_before_hydrate(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_t rec = {
+        .now_ms = 1000U,
+        .unix_sec = 1765900000LL,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-1",
+        .token_name = "anti-gravity",
+        .header_agent = "Antigravity",
+        .header_model = "Gemini 3.1 Pro",
+        .client = "mcp",
+        .role = "view",
+        .source = "tailscale",
+        .peer = "100.64.0.10",
+        .tool = "device_status",
+        .action = "Read device status",
+    };
+    for (int i = 0; i < 5; ++i) {
+        rec.now_ms = (uint64_t)(1000 + i * 500);
+        assert(webrtc_activity_record(&rec, NULL) == (uint32_t)(i + 1));
+    }
+    char boot1[8192];
+    uint32_t lines = 0U;
+    size_t boot1_len =
+        webrtc_activity_peek_audit(boot1, sizeof(boot1) - 1U, &lines);
+    assert(lines == 5U);
+    boot1[boot1_len] = '\0';
+
+    webrtc_activity_reset();
+    webrtc_activity_sample_rates(1000U);
+    webrtc_activity_add_udp_tx(4096U);
+    webrtc_activity_sample_rates(65000U);
+
+    size_t hydrated = webrtc_activity_hydrate_jsonl(boot1, boot1_len);
+    assert(hydrated == 5U);
+
+    rec.now_ms = 66000U;
+    assert(webrtc_activity_record(&rec, NULL) == 7U);
+    rec.now_ms = 67000U;
+    assert(webrtc_activity_record(&rec, NULL) == 8U);
+
+    char boot2[8192];
+    size_t boot2_len =
+        webrtc_activity_peek_audit(boot2, sizeof(boot2) - 1U, &lines);
+    assert(lines == 3U);
+    boot2[boot2_len] = '\0';
+
+    char combined[16384];
+    memcpy(combined, boot1, boot1_len);
+    memcpy(combined + boot1_len, boot2, boot2_len + 1U);
+
+    webrtc_transport_chain_status_t st;
+    webrtc_activity_verify_jsonl(combined, boot1_len + boot2_len, NULL, &st);
+    assert(st.chain_intact);
+    assert(st.broken_seq == 0U);
+    assert(st.first_seq == 1U);
+    assert(st.last_seq == 8U);
+    assert(st.verified_lines == 8U);
+}
+
 int main(void)
 {
     test_sha256_vectors();
     test_actor_and_model_resolution();
     test_ring_chain_hydration_and_tamper();
     test_rates_viewer_and_minute_rollup();
+    test_reboot_with_early_net_rollup_before_hydrate();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

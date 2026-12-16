@@ -236,8 +236,11 @@ static bool add_pointer(cJSON *params, const char *name,
                                 (double)point->pointer_y_ppm / 1000000.0);
 }
 
+static void api_try_hydrate_from_sd(void);
+
 static void api_flush_audit(bool force)
 {
+    api_try_hydrate_from_sd();
     int64_t now_ms = esp_timer_get_time() / 1000LL;
     char *buf = jetkvm_memory_policy_control_alloc(4096U);
     if (buf == NULL) {
@@ -1354,6 +1357,7 @@ esp_err_t api_server_register(httpd_handle_t server)
         }
     }
     jetkvm_api_set_state_listener(api_state_changed);
+    api_try_hydrate_from_sd();
     const httpd_uri_t routes[] = {
         { .uri = "/api/rpc", .method = HTTP_POST, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_RPC },
