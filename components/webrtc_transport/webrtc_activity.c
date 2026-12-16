@@ -1362,7 +1362,7 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
         char model[WEBRTC_ACTIVITY_NAME_CAP];
         char action[WEBRTC_ACTIVITY_ACTION_CAP];
     } active_cand_t;
-    active_cand_t cands[8];
+    static EXT_RAM_BSS_ATTR active_cand_t cands[8];
     size_t cand_count = 0U;
 
     for (size_t i = 0U; i < s_ring_count; ++i) {

@@ -930,7 +930,7 @@ static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
 static void screen_status_task(void *argument)
 {
     (void)argument;
-    jetkvm_screen_state_t state;
+    static EXT_RAM_BSS_ATTR jetkvm_screen_state_t state;
     screen_fill_static_state(&state, JETKVM_SCREEN_PAGE_AUTO);
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t update_failures = 0;
