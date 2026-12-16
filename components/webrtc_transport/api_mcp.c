@@ -1139,6 +1139,72 @@ static bool tool_network_summary(tool_run_t *run)
     return true;
 }
 
+static void attach_view_rpc(tool_run_t *run, cJSON *root, const char *key,
+                            const char *method)
+{
+    cJSON *sub = NULL;
+    char err[128];
+    if (call_method(run, method, NULL, true, &sub, err, sizeof(err)) &&
+        sub != NULL) {
+        if (!cJSON_AddItemToObject(root, key, sub)) {
+            cJSON_Delete(sub);
+        }
+    }
+}
+
+static bool tool_device_status(tool_run_t *run)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Out of memory creating device status");
+        return false;
+    }
+    attach_view_rpc(run, root, "version", "getLocalVersion");
+    attach_view_rpc(run, root, "health", "getDeviceHealth");
+    attach_view_rpc(run, root, "video", "getVideoState");
+    attach_view_rpc(run, root, "usb", "getUSBState");
+    attach_view_rpc(run, root, "virtualMedia", "getVirtualMediaState");
+    attach_view_rpc(run, root, "storage", "getStorageSpace");
+    attach_view_rpc(run, root, "jiggler", "getJigglerState");
+
+    cJSON *mem = cJSON_AddObjectToObject(root, "memory");
+    if (mem != NULL) {
+        size_t free_internal =
+            esp_heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t min_internal = esp_heap_caps_get_minimum_free_size(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t free_dma =
+            esp_heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        size_t min_dma = esp_heap_caps_get_minimum_free_size(
+            MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        size_t free_psram = esp_heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        size_t min_psram =
+            esp_heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+        bool floors_ok = free_internal >= 49152U && free_dma >= 49152U &&
+                         free_psram >= 2097152U;
+        cJSON_AddNumberToObject(mem, "freeInternal", (double)free_internal);
+        cJSON_AddNumberToObject(mem, "minFreeInternal", (double)min_internal);
+        cJSON_AddNumberToObject(mem, "freeDma", (double)free_dma);
+        cJSON_AddNumberToObject(mem, "minFreeDma", (double)min_dma);
+        cJSON_AddNumberToObject(mem, "freePsram", (double)free_psram);
+        cJSON_AddNumberToObject(mem, "minFreePsram", (double)min_psram);
+        cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
+    }
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Out of memory formatting device status");
+        return false;
+    }
+    run->result->long_text_heap = json;
+    run->result->long_text = json;
+    view_activity(run, "Read device status");
+    return true;
+}
+
 static const char *const POWER_ACTIONS[] = { "wake", NULL };
 static const char *const MEDIA_MODES[] = { "cdrom", "disk", NULL };
 static const char *const AUDIT_ACTOR_TYPES[] = {
@@ -1196,6 +1262,13 @@ static const tool_t TOOLS[] = {
         .description = "Read JetKVM live and 60-minute network throughput, "
             "person-vs-agent totals, per-model byte and latency rollups, and "
             "MicroSD audit storage health.",
+    },
+    {
+        .name = "device_status", .role = JETKVM_API_ROLE_VIEW,
+        .run = tool_device_status,
+        .description = "Read JetKVM firmware version, uptime, reset reason, "
+            "Wi-Fi RSSI, memory headroom, HDMI video state, USB state, "
+            "virtual media mount, and MicroSD storage space.",
     },
     {
         .name = "click", .role = JETKVM_API_ROLE_CONTROL, .input = true,

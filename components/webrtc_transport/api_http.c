@@ -1235,7 +1235,9 @@ static esp_err_t api_handler(httpd_req_t *req)
         char h_ua[65] = { 0 };
         extract_peer_ip(sockfd, peer, sizeof(peer));
         copy_optional_header(req, "X-Agent-Name", h_agent, sizeof(h_agent));
+        copy_optional_header(req, "X-JetKVM-Agent", h_agent, sizeof(h_agent));
         copy_optional_header(req, "X-Agent-Model", h_model, sizeof(h_model));
+        copy_optional_header(req, "X-JetKVM-Model", h_model, sizeof(h_model));
         copy_optional_header(req, "User-Agent", h_ua, sizeof(h_ua));
         webrtc_activity_record_auth_denied(
             (uint64_t)(esp_timer_get_time() / 1000LL), (int64_t)time(NULL),
@@ -1265,7 +1267,11 @@ static esp_err_t api_handler(httpd_req_t *req)
                          sizeof(job->header_agent));
     copy_optional_header(req, "X-MCP-Agent", job->header_agent,
                          sizeof(job->header_agent));
+    copy_optional_header(req, "X-JetKVM-Agent", job->header_agent,
+                         sizeof(job->header_agent));
     copy_optional_header(req, "X-Agent-Model", job->header_model,
+                         sizeof(job->header_model));
+    copy_optional_header(req, "X-JetKVM-Model", job->header_model,
                          sizeof(job->header_model));
     copy_optional_header(req, "X-Model", job->header_model,
                          sizeof(job->header_model));
