@@ -640,10 +640,10 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
                 resolve_activity_icon_id(a->model, a->agent);
             const char *mode_tag = a->is_input ? "Ctrl" : "View";
             if (a->model[0] != '\0') {
-                snprintf(tmp, sizeof(tmp), "%s (%s) · %s", a->agent, a->model,
+                snprintf(tmp, sizeof(tmp), "%s (%s) [%s]", a->agent, a->model,
                          mode_tag);
             } else {
-                snprintf(tmp, sizeof(tmp), "%s · %s", a->agent, mode_tag);
+                snprintf(tmp, sizeof(tmp), "%s [%s]", a->agent, mode_tag);
             }
             screen_copy_text(state->status_agents[i],
                              sizeof(state->status_agents[i]), tmp);

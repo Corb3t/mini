@@ -140,19 +140,21 @@ int main(int argc, char **argv)
                                   JETKVM_ACT_ICON_GEMINI,
                                   JETKVM_ACT_ICON_OPENAI},
         .status_agent_count = 3U,
-        .status_agents = {"Claude Code (Opus 4.6) · Ctrl",
-                          "Antigravity (Gemini 3.1) · View",
-                          "Codex (GPT-5.4) · View"},
+        .status_agents = {"Claude Code (Opus 4.6) [Ctrl]",
+                          "Antigravity (Gemini 3.1) [View]",
+                          "Codex (GPT-5.4) [View]"},
         .home_tx = "14.2M",
         .home_rx = "620k",
         .status_viewer = "Tailscale 100.64.0.12",
         .status_traffic = "TX 14.2M / RX 620k (SD)",
     };
     jetkvm_screen_activity_apply(&status_view);
-    if (objects.device_id_container != NULL) {
-        lv_obj_t *list = lv_obj_get_parent(objects.device_id_container);
+    if (objects.status_items_container != NULL) {
         lv_obj_update_layout(objects.status_screen);
-        lv_obj_scroll_to_y(list, 1000, LV_ANIM_OFF);
+        lv_coord_t bottom =
+            lv_obj_get_scroll_bottom(objects.status_items_container);
+        lv_coord_t target = bottom > 48 ? bottom - 48 : 0;
+        lv_obj_scroll_to_y(objects.status_items_container, target, LV_ANIM_OFF);
     }
     if (dump_frame(dir, "06-status-menu-multi-agents") != 0) {
         return 1;
