@@ -159,21 +159,50 @@ export default function ActivityStatusBar() {
   const rxBps = state?.network.rxBps ?? 0;
 
   const activeAgents = (state?.agents ?? []).filter(ev => ev.active);
+  const distinctActiveAgents = (() => {
+    const seen = new Map<string, ActivityAgentEvent>();
+    for (const ev of activeAgents) {
+      const name = (ev.agent || ev.token || "").toLowerCase();
+      const model = (ev.model || "").toLowerCase();
+      const key = `${name}|${model}`;
+      const existing = seen.get(key);
+      if (!existing) {
+        seen.set(key, ev);
+      } else if ((ev.input && !existing.input) || (ev.inFlight && !existing.inFlight)) {
+        seen.set(key, { ...existing, input: existing.input || ev.input, inFlight: existing.inFlight || ev.inFlight });
+      }
+    }
+    return [...seen.values()].sort((a, b) => {
+      const pa = (a.input && a.role !== "view" ? 2 : 0) + (a.inFlight ? 1 : 0);
+      const pb = (b.input && b.role !== "view" ? 2 : 0) + (b.inFlight ? 1 : 0);
+      return pb - pa;
+    });
+  })();
+
   const latestEvent = state?.agents[0] ?? null;
+  const primaryActive = distinctActiveAgents[0] ?? null;
   const activeActorName = liveAgentActive
     ? liveAgent?.agent || liveAgent?.token || ""
-    : activeAgents[0]?.agent || activeAgents[0]?.token || "";
+    : primaryActive?.agent || primaryActive?.token || "";
   const activeActorModel = liveAgentActive
     ? liveAgent?.model || ""
-    : activeAgents[0]?.model || "";
+    : primaryActive?.model || "";
   const hasActiveAgent = activeActorName.length > 0;
   const isControl = liveAgentActive
     ? controlling
-    : activeAgents.some(ev => ev.input && ev.role !== "view");
+    : distinctActiveAgents.some(ev => ev.input && ev.role !== "view");
 
   const viewerSource = state?.viewer.connected ? formatSourceLabel(state.viewer.source) : null;
+  const extraActiveAgents = Math.max(0, distinctActiveAgents.length - 1);
+  const primaryLabel = activeActorModel || activeActorName;
   const viewerSummary = hasActiveAgent
-    ? `${activeActorName}${activeActorModel ? ` (${activeActorModel})` : ""}`
+    ? viewerSource
+      ? extraActiveAgents > 0
+        ? `You + ${primaryLabel} +${extraActiveAgents}`
+        : `You + ${primaryLabel}`
+      : extraActiveAgents > 0
+        ? `${primaryLabel} +${extraActiveAgents}`
+        : `${activeActorName}${activeActorModel ? ` (${activeActorModel})` : ""}`
     : viewerSource
       ? `You (${viewerSource})`
       : latestEvent
@@ -214,21 +243,37 @@ export default function ActivityStatusBar() {
         )}
         title="Active viewers and MCP agent history"
       >
-        {hasActiveAgent ? (
-          <ModelAgentIcon
-            model={activeActorModel}
-            agent={activeActorName}
-            className="h-3.5 w-3.5 shrink-0"
-          />
-        ) : !viewerSource && latestEvent ? (
-          <ModelAgentIcon
-            model={latestEvent.model}
-            agent={latestEvent.agent || latestEvent.token}
-            className="h-3.5 w-3.5 shrink-0 opacity-80"
-          />
-        ) : (
-          <ViewerSourceIcon source={state?.viewer.source} className="h-3.5 w-3.5 shrink-0" />
-        )}
+        <span className="inline-flex shrink-0 items-center gap-x-0.5">
+          {viewerSource && (
+            <ViewerSourceIcon source={state?.viewer.source} className="h-3.5 w-3.5 shrink-0" />
+          )}
+          {hasActiveAgent ? (
+            distinctActiveAgents.length > 0 ? (
+              distinctActiveAgents.slice(0, viewerSource ? 2 : 3).map(ev => (
+                <ModelAgentIcon
+                  key={`${ev.agent}-${ev.model}-${ev.token}`}
+                  model={ev.model}
+                  agent={ev.agent || ev.token}
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+              ))
+            ) : (
+              <ModelAgentIcon
+                model={activeActorModel}
+                agent={activeActorName}
+                className="h-3.5 w-3.5 shrink-0"
+              />
+            )
+          ) : !viewerSource && latestEvent ? (
+            <ModelAgentIcon
+              model={latestEvent.model}
+              agent={latestEvent.agent || latestEvent.token}
+              className="h-3.5 w-3.5 shrink-0 opacity-80"
+            />
+          ) : !viewerSource ? (
+            <ViewerSourceIcon source={state?.viewer.source} className="h-3.5 w-3.5 shrink-0" />
+          ) : null}
+        </span>
         <span className="max-w-[200px] truncate font-medium">{viewerSummary}</span>
         {hasActiveAgent && (
           <span
@@ -358,6 +403,44 @@ export default function ActivityStatusBar() {
               <div className="mt-0.5 text-slate-500 dark:text-slate-400">No active browser session</div>
             )}
           </div>
+
+          {distinctActiveAgents.length > 1 && (
+            <div className="mb-2.5">
+              <div className="mb-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Active Now ({distinctActiveAgents.length})
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {distinctActiveAgents.map(ev => {
+                  const evControl = ev.input && ev.role !== "view";
+                  return (
+                    <span
+                      key={`active-${ev.agent}-${ev.model}-${ev.token}`}
+                      className="inline-flex items-center gap-x-1 rounded-sm border border-slate-800/15 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium dark:border-slate-300/15 dark:bg-slate-800"
+                    >
+                      <ModelAgentIcon
+                        model={ev.model}
+                        agent={ev.agent || ev.token}
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span className="max-w-[120px] truncate">
+                        {ev.model || ev.agent || ev.token}
+                      </span>
+                      <span
+                        className={cx(
+                          "rounded-xs px-1 text-[9px] font-semibold uppercase",
+                          evControl
+                            ? "bg-violet-100 text-violet-800 dark:bg-violet-900/60 dark:text-violet-200"
+                            : "bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-200",
+                        )}
+                      >
+                        {evControl ? "Ctrl" : "View"}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
             Recent MCP & API Activity

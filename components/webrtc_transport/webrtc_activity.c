@@ -44,8 +44,8 @@ static int64_t act_unix_sec(void)
 }
 #endif
 
-_Static_assert(sizeof(webrtc_transport_activity_summary_t) <= 512U,
-               "activity summary must fit on small task stacks");
+_Static_assert(sizeof(webrtc_transport_activity_summary_t) <= 896U,
+               "activity summary must stay compact");
 
 static const char GENESIS_HASH[WEBRTC_ACTIVITY_HASH_HEX_CAP] =
     "0000000000000000000000000000000000000000000000000000000000000000";
@@ -1240,6 +1240,21 @@ void webrtc_transport_get_activity_snapshot(
     webrtc_activity_get_snapshot_at(act_now_ms(), out);
 }
 
+static bool str_ieq(const char *a, const char *b)
+{
+    if (a == NULL || b == NULL) {
+        return a == b;
+    }
+    while (*a != '\0' && *b != '\0') {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
 void webrtc_activity_get_summary_at(uint64_t now_ms,
                                     webrtc_transport_activity_summary_t *out)
 {
@@ -1262,6 +1277,17 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
     out->sd_card_available = s_sd_card_available;
     out->sd_file_bytes = s_sd_file_bytes;
 
+    typedef struct {
+        bool is_input;
+        bool in_flight;
+        char agent[WEBRTC_ACTIVITY_NAME_CAP];
+        char token[WEBRTC_ACTIVITY_NAME_CAP];
+        char model[WEBRTC_ACTIVITY_NAME_CAP];
+        char action[WEBRTC_ACTIVITY_ACTION_CAP];
+    } active_cand_t;
+    active_cand_t cands[8];
+    size_t cand_count = 0U;
+
     for (size_t i = 0U; i < s_ring_count; ++i) {
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
@@ -1277,14 +1303,74 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
         bool active = ev->in_flight ||
                       (ev->at_ms > 0U && now_ms >= ev->at_ms &&
                        (now_ms - ev->at_ms) <= WEBRTC_ACTIVITY_ACTIVE_WINDOW_MS);
-        if (active && (!out->has_active_agent ||
-                       (ev->is_input && !out->active_agent_is_input))) {
-            out->has_active_agent = true;
-            out->active_agent_is_input = ev->is_input;
-            memcpy(out->active_agent, ev->agent, sizeof(out->active_agent));
-            memcpy(out->active_token, ev->token, sizeof(out->active_token));
-            memcpy(out->active_model, ev->model, sizeof(out->active_model));
-            memcpy(out->active_action, ev->action, sizeof(out->active_action));
+        if (!active) {
+            continue;
+        }
+        const char *name = ev->agent[0] != '\0' ? ev->agent : ev->token;
+        size_t found = cand_count;
+        for (size_t c = 0U; c < cand_count; ++c) {
+            const char *cname = cands[c].agent[0] != '\0' ? cands[c].agent :
+                                                            cands[c].token;
+            if (str_ieq(cname, name) && str_ieq(cands[c].model, ev->model)) {
+                found = c;
+                break;
+            }
+        }
+        if (found < cand_count) {
+            cands[found].is_input = cands[found].is_input || ev->is_input;
+            cands[found].in_flight = cands[found].in_flight || ev->in_flight;
+        } else if (cand_count < sizeof(cands) / sizeof(cands[0])) {
+            memset(&cands[cand_count], 0, sizeof(cands[cand_count]));
+            cands[cand_count].is_input = ev->is_input;
+            cands[cand_count].in_flight = ev->in_flight;
+            memcpy(cands[cand_count].agent, ev->agent, sizeof(ev->agent));
+            memcpy(cands[cand_count].token, ev->token, sizeof(ev->token));
+            memcpy(cands[cand_count].model, ev->model, sizeof(ev->model));
+            memcpy(cands[cand_count].action, ev->action, sizeof(ev->action));
+            ++cand_count;
+        }
+    }
+
+    for (size_t i = 1U; i < cand_count; ++i) {
+        size_t j = i;
+        while (j > 0U) {
+            int prio_a = (cands[j - 1U].is_input ? 2 : 0) +
+                         (cands[j - 1U].in_flight ? 1 : 0);
+            int prio_b = (cands[j].is_input ? 2 : 0) +
+                         (cands[j].in_flight ? 1 : 0);
+            if (prio_b <= prio_a) {
+                break;
+            }
+            active_cand_t tmp = cands[j - 1U];
+            cands[j - 1U] = cands[j];
+            cands[j] = tmp;
+            --j;
+        }
+    }
+
+    if (cand_count > 0U) {
+        out->has_active_agent = true;
+        out->active_agent_is_input = cands[0].is_input;
+        memcpy(out->active_agent, cands[0].agent, sizeof(out->active_agent));
+        memcpy(out->active_token, cands[0].token, sizeof(out->active_token));
+        memcpy(out->active_model, cands[0].model, sizeof(out->active_model));
+        memcpy(out->active_action, cands[0].action, sizeof(out->active_action));
+        out->active_actor_count = (uint8_t)cand_count;
+        size_t copy_n = cand_count < WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX ?
+                            cand_count :
+                            WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX;
+        for (size_t i = 0U; i < copy_n; ++i) {
+            out->active_actors[i].is_input = cands[i].is_input;
+            out->active_actors[i].in_flight = cands[i].in_flight;
+            const char *name = cands[i].agent[0] != '\0' ? cands[i].agent :
+                                                           cands[i].token;
+            snprintf(out->active_actors[i].agent,
+                     sizeof(out->active_actors[i].agent), "%s", name);
+            snprintf(out->active_actors[i].model,
+                     sizeof(out->active_actors[i].model), "%s", cands[i].model);
+            snprintf(out->active_actors[i].action,
+                     sizeof(out->active_actors[i].action), "%s",
+                     cands[i].action);
         }
     }
     ACT_UNLOCK();

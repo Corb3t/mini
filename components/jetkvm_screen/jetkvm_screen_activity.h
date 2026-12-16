@@ -10,22 +10,37 @@
 
 #include <lvgl.h>
 
+#define JETKVM_ACTIVITY_HOME_ICONS_MAX 3U
+#define JETKVM_ACTIVITY_STATUS_AGENTS_MAX 3U
+
+typedef struct {
+    uint8_t badge_kind;
+    uint8_t icon_id;
+    uint8_t status_viewer_icon_id;
+    uint8_t status_agent_icon_id;
+    uint8_t home_icon_ids[JETKVM_ACTIVITY_HOME_ICONS_MAX];
+    uint8_t home_icon_count;
+    uint8_t home_spotlight_index;
+    uint8_t home_extra_count;
+    uint8_t active_agent_total;
+    uint8_t status_agent_icon_ids[JETKVM_ACTIVITY_STATUS_AGENTS_MAX];
+    uint8_t status_agent_count;
+    const char *home_activity;
+    const char *home_tx;
+    const char *home_rx;
+    const char *status_viewer;
+    const char *status_agent;
+    const char *status_agents[JETKVM_ACTIVITY_STATUS_AGENTS_MAX];
+    const char *status_traffic;
+    bool ipv6_active;
+    bool hotspot_active;
+} jetkvm_screen_activity_view_t;
+
 void jetkvm_screen_activity_init(void);
 void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
                                          uint8_t icon_id,
                                          const char *header_status,
                                          uint32_t active_sessions,
                                          bool cloud_configured);
-void jetkvm_screen_activity_apply(uint8_t badge_kind,
-                                  uint8_t icon_id,
-                                  uint8_t status_viewer_icon_id,
-                                  uint8_t status_agent_icon_id,
-                                  const char *home_activity,
-                                  const char *home_tx,
-                                  const char *home_rx,
-                                  const char *status_viewer,
-                                  const char *status_agent,
-                                  const char *status_traffic,
-                                  bool ipv6_active,
-                                  bool hotspot_active);
+void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view);
 lv_obj_t *jetkvm_screen_activity_home_row(void);

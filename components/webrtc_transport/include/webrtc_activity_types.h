@@ -165,6 +165,16 @@ typedef struct {
 void webrtc_transport_get_activity_snapshot(
     webrtc_transport_activity_snapshot_t *out);
 
+#define WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX 3U
+
+typedef struct {
+    bool is_input;
+    bool in_flight;
+    char agent[33];
+    char model[33];
+    char action[40];
+} webrtc_transport_active_actor_t;
+
 typedef struct {
     uint64_t now_ms;
     bool viewer_connected;
@@ -184,6 +194,8 @@ typedef struct {
     bool has_last_agent;
     char last_agent[WEBRTC_ACTIVITY_NAME_CAP];
     char last_model[WEBRTC_ACTIVITY_NAME_CAP];
+    uint8_t active_actor_count;
+    webrtc_transport_active_actor_t active_actors[WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX];
 } webrtc_transport_activity_summary_t;
 
 void webrtc_transport_get_activity_summary(

@@ -150,17 +150,27 @@ typedef struct {
 #define JETKVM_SCREEN_ACTIVITY_ICON_TAILSCALE 10U
 #define JETKVM_SCREEN_ACTIVITY_ICON_CLOUD 11U
 #define JETKVM_SCREEN_ACTIVITY_ICON_HOTSPOT 12U
+#define JETKVM_SCREEN_HOME_ICONS_MAX 3U
+#define JETKVM_SCREEN_STATUS_AGENTS_MAX 3U
 
     uint8_t activity_badge_kind;
     uint8_t activity_icon_id;
     uint8_t status_viewer_icon_id;
     uint8_t status_agent_icon_id;
+    uint8_t home_icon_ids[JETKVM_SCREEN_HOME_ICONS_MAX];
+    uint8_t home_icon_count;
+    uint8_t home_spotlight_index;
+    uint8_t home_extra_count;
+    uint8_t active_agent_total;
+    uint8_t status_agent_icon_ids[JETKVM_SCREEN_STATUS_AGENTS_MAX];
+    uint8_t status_agent_count;
     char header_status[24];
     char home_activity[48];
     char home_tx[12];
     char home_rx[12];
     char status_viewer[48];
     char status_agent[64];
+    char status_agents[JETKVM_SCREEN_STATUS_AGENTS_MAX][64];
     char status_traffic[48];
 
     jetkvm_screen_page_t page;

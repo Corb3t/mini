@@ -301,6 +301,73 @@ static void test_reboot_with_early_net_rollup_before_hydrate(void)
     assert(st.verified_lines == 8U);
 }
 
+static void test_concurrent_multi_actor_dedup_and_priority(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_t rec = {
+        .unix_sec = 1765900100LL,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .client = "mcp",
+        .role = "view",
+        .source = "tailscale",
+        .peer = "100.64.0.10",
+        .tool = "device_status",
+        .action = "Read device status",
+    };
+
+    rec.token_id = "tok-agy";
+    rec.token_name = "anti-gravity";
+    rec.header_agent = "Antigravity";
+    rec.header_model = "Gemini 3.1 Pro";
+    for (int i = 0; i < 4; ++i) {
+        rec.now_ms = (uint64_t)(10000 + i * 500);
+        assert(webrtc_activity_record(&rec, NULL) > 0U);
+    }
+
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(12000U, &sum);
+    assert(sum.has_active_agent);
+    assert(sum.active_actor_count == 1U);
+    assert(strcmp(sum.active_actors[0].model, "Gemini 3.1 Pro") == 0);
+
+    rec.now_ms = 13000U;
+    rec.token_id = "tok-codex";
+    rec.token_name = "codex";
+    rec.header_agent = "Codex";
+    rec.header_model = "GPT-5.4";
+    rec.is_input = false;
+    assert(webrtc_activity_record(&rec, NULL) > 0U);
+
+    rec.now_ms = 14000U;
+    rec.token_id = "tok-claude";
+    rec.token_name = "claude-code";
+    rec.header_agent = "Claude Code";
+    rec.header_model = "Claude Opus 4.6";
+    rec.role = "control";
+    rec.is_input = true;
+    assert(webrtc_activity_record(&rec, NULL) > 0U);
+
+    rec.now_ms = 15000U;
+    rec.token_id = "tok-local";
+    rec.token_name = "ollama";
+    rec.header_agent = "Ollama";
+    rec.header_model = "DeepSeek-R1";
+    rec.role = "view";
+    rec.is_input = false;
+    assert(webrtc_activity_record(&rec, NULL) > 0U);
+
+    webrtc_activity_get_summary_at(16000U, &sum);
+    assert(sum.active_actor_count == 4U);
+    assert(sum.active_agent_is_input);
+    assert(strcmp(sum.active_actors[0].model, "Claude Opus 4.6") == 0);
+    assert(sum.active_actors[0].is_input);
+    assert(strcmp(sum.active_actors[1].model, "DeepSeek-R1") == 0);
+    assert(strcmp(sum.active_actors[2].model, "GPT-5.4") == 0);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -308,6 +375,7 @@ int main(void)
     test_ring_chain_hydration_and_tamper();
     test_rates_viewer_and_minute_rollup();
     test_reboot_with_early_net_rollup_before_hydrate();
+    test_concurrent_multi_actor_dedup_and_priority();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

@@ -816,6 +816,9 @@ static void normalize_state(jetkvm_screen_state_t *destination,
     destination->home_rx[sizeof(destination->home_rx) - 1U] = '\0';
     destination->status_viewer[sizeof(destination->status_viewer) - 1U] = '\0';
     destination->status_agent[sizeof(destination->status_agent) - 1U] = '\0';
+    for (size_t i = 0U; i < JETKVM_SCREEN_STATUS_AGENTS_MAX; ++i) {
+        destination->status_agents[i][sizeof(destination->status_agents[i]) - 1U] = '\0';
+    }
     destination->status_traffic[sizeof(destination->status_traffic) - 1U] = '\0';
 
     if ((int)destination->cloud_state < (int)JETKVM_SCREEN_CLOUD_NOT_CONFIGURED ||
@@ -1142,14 +1145,33 @@ static void apply_state(const jetkvm_screen_state_t *state)
                      __ATOMIC_RELEASE);
     set_connection_label(objects.hdmi_status_label, state->hdmi_connected);
     jetkvm_screen_usb_debugging_apply(state->usb_debugging_enabled, state->usb_debugging_active);
-    jetkvm_screen_activity_apply(state->activity_badge_kind,
-                                 state->activity_icon_id,
-                                 state->status_viewer_icon_id,
-                                 state->status_agent_icon_id,
-                                 state->home_activity, state->home_tx,
-                                 state->home_rx, state->status_viewer,
-                                 state->status_agent, state->status_traffic,
-                                 state->ipv6[0] != '\0', access_point);
+    jetkvm_screen_activity_view_t act_view = {
+        .badge_kind = state->activity_badge_kind,
+        .icon_id = state->activity_icon_id,
+        .status_viewer_icon_id = state->status_viewer_icon_id,
+        .status_agent_icon_id = state->status_agent_icon_id,
+        .home_icon_count = state->home_icon_count,
+        .home_spotlight_index = state->home_spotlight_index,
+        .home_extra_count = state->home_extra_count,
+        .active_agent_total = state->active_agent_total,
+        .status_agent_count = state->status_agent_count,
+        .home_activity = state->home_activity,
+        .home_tx = state->home_tx,
+        .home_rx = state->home_rx,
+        .status_viewer = state->status_viewer,
+        .status_agent = state->status_agent,
+        .status_traffic = state->status_traffic,
+        .ipv6_active = state->ipv6[0] != '\0',
+        .hotspot_active = access_point,
+    };
+    memcpy(act_view.home_icon_ids, state->home_icon_ids,
+           sizeof(act_view.home_icon_ids));
+    memcpy(act_view.status_agent_icon_ids, state->status_agent_icon_ids,
+           sizeof(act_view.status_agent_icon_ids));
+    for (size_t i = 0U; i < JETKVM_SCREEN_STATUS_AGENTS_MAX; ++i) {
+        act_view.status_agents[i] = state->status_agents[i];
+    }
+    jetkvm_screen_activity_apply(&act_view);
     if (jetkvm_screen_tailscale_only_apply(state->tailscale_only)) {
         jetkvm_screen_buttons_set_tailscale_only(state->tailscale_only);
     }

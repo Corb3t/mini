@@ -59,7 +59,7 @@ static int dump_frame(const char *dir, const char *name)
 
 int main(int argc, char **argv)
 {
-    const char *dir = argc > 1 ? argv[1] : "/tmp/jetkvm-activity-showcase";
+    const char *dir = argc > 1 ? argv[1] : "/tmp/jetkvm-multi-showcase";
     (void)mkdir(dir, 0755);
 
     if (!host_ui_start()) {
@@ -79,63 +79,85 @@ int main(int argc, char **argv)
     static const struct {
         const char *file;
         uint8_t badge;
-        uint8_t icon;
+        uint8_t header_icon;
         const char *header;
+        uint8_t icons[3];
+        uint8_t icon_count;
+        uint8_t spot;
+        uint8_t extra;
         const char *home_act;
         const char *tx;
         const char *rx;
     } cases[] = {
-        {"01-claude-opus-control", 2U, JETKVM_ACT_ICON_CLAUDE, "Control",
-         "Claude Code - Claude Opus 4.6", "1.4M", "280k"},
-        {"02-gemini-pro-view", 1U, JETKVM_ACT_ICON_GEMINI, "View",
-         "Antigravity - Gemini 3.1 Pro", "420k", "64k"},
-        {"03-openai-gpt54-control", 2U, JETKVM_ACT_ICON_OPENAI, "Control",
-         "Codex - GPT-5.4", "980k", "190k"},
-        {"04-codex-agent-view", 1U, JETKVM_ACT_ICON_CODEX, "View",
-         "Codex: Inspected terminal", "310k", "48k"},
-        {"05-antigravity-view", 1U, JETKVM_ACT_ICON_ANTIGRAVITY, "View",
-         "Antigravity: Read device status", "180k", "24k"},
-        {"06-cursor-control", 2U, JETKVM_ACT_ICON_CURSOR, "Control",
-         "Cursor: Clicked 640,420", "1.1M", "210k"},
-        {"07-local-ollama-view", 1U, JETKVM_ACT_ICON_LOCAL, "View",
-         "Ollama - DeepSeek-R1", "260k", "42k"},
-        {"08-user-tailscale", 3U, JETKVM_ACT_ICON_TAILSCALE, "Tailscale",
-         "", "14.2M", "620k"},
-        {"09-user-cloud", 3U, JETKVM_ACT_ICON_CLOUD, "Cloud",
-         "", "8.6M", "310k"},
+        {"01-copilot-spotlight-claude", 2U, JETKVM_ACT_ICON_TAILSCALE, "Ctrl +2",
+         {JETKVM_ACT_ICON_TAILSCALE, JETKVM_ACT_ICON_CLAUDE, JETKVM_ACT_ICON_GEMINI},
+         3U, 1U, 0U, "Ctrl: Claude Opus 4.6", "14.2M", "620k"},
+        {"02-copilot-spotlight-you", 2U, JETKVM_ACT_ICON_TAILSCALE, "Ctrl +2",
+         {JETKVM_ACT_ICON_TAILSCALE, JETKVM_ACT_ICON_CLAUDE, JETKVM_ACT_ICON_GEMINI},
+         3U, 0U, 0U, "Tailscale 14.2M/620k", "14.2M", "620k"},
+        {"03-three-mcps-viewing", 1U, JETKVM_ACT_ICON_GEMINI, "3 View",
+         {JETKVM_ACT_ICON_GEMINI, JETKVM_ACT_ICON_OPENAI, JETKVM_ACT_ICON_CODEX},
+         3U, 0U, 0U, "Gemini 3.1 Pro", "640k", "92k"},
+        {"04-four-mcps-overflow", 2U, JETKVM_ACT_ICON_CLAUDE, "Ctrl +3",
+         {JETKVM_ACT_ICON_CLAUDE, JETKVM_ACT_ICON_GEMINI, JETKVM_ACT_ICON_CURSOR},
+         3U, 0U, 1U, "Ctrl: Claude Opus 4.6", "1.8M", "340k"},
+        {"05-cloud-plus-two-mcps", 1U, JETKVM_ACT_ICON_CLOUD, "You +2",
+         {JETKVM_ACT_ICON_CLOUD, JETKVM_ACT_ICON_ANTIGRAVITY, JETKVM_ACT_ICON_LOCAL},
+         3U, 2U, 0U, "DeepSeek-R1", "8.6M", "310k"},
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        jetkvm_screen_activity_apply_header(cases[i].badge, cases[i].icon,
+        jetkvm_screen_activity_apply_header(cases[i].badge, cases[i].header_icon,
                                             cases[i].header, 1U, false);
-        jetkvm_screen_activity_apply(cases[i].badge, cases[i].icon,
-                                     JETKVM_ACT_ICON_TAILSCALE,
-                                     cases[i].icon, cases[i].home_act,
-                                     cases[i].tx, cases[i].rx,
-                                     "Tailscale 100.64.0.12",
-                                     "Claude Code (Claude Opus 4.6)",
-                                     "TX 14.2M / RX 620k (SD)", false, false);
+        jetkvm_screen_activity_view_t view = {
+            .badge_kind = cases[i].badge,
+            .icon_id = cases[i].header_icon,
+            .status_viewer_icon_id = JETKVM_ACT_ICON_TAILSCALE,
+            .home_icon_ids = {cases[i].icons[0], cases[i].icons[1],
+                              cases[i].icons[2]},
+            .home_icon_count = cases[i].icon_count,
+            .home_spotlight_index = cases[i].spot,
+            .home_extra_count = cases[i].extra,
+            .home_activity = cases[i].home_act,
+            .home_tx = cases[i].tx,
+            .home_rx = cases[i].rx,
+            .status_viewer = "Tailscale 100.64.0.12",
+            .status_traffic = "TX 14.2M / RX 620k (SD)",
+        };
+        jetkvm_screen_activity_apply(&view);
         if (dump_frame(dir, cases[i].file) != 0) {
             return 1;
         }
     }
 
     loadScreen(SCREEN_ID_STATUS_SCREEN);
-    jetkvm_screen_activity_apply(3U, JETKVM_ACT_ICON_TAILSCALE,
-                                 JETKVM_ACT_ICON_TAILSCALE,
-                                 JETKVM_ACT_ICON_CLAUDE, "", "14.2M", "620k",
-                                 "Tailscale 100.64.0.12",
-                                 "Claude Code (Claude Opus 4.6)",
-                                 "TX 14.2M / RX 620k (SD)", false, false);
+    jetkvm_screen_activity_view_t status_view = {
+        .badge_kind = 2U,
+        .icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .status_viewer_icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .active_agent_total = 3U,
+        .status_agent_icon_ids = {JETKVM_ACT_ICON_CLAUDE,
+                                  JETKVM_ACT_ICON_GEMINI,
+                                  JETKVM_ACT_ICON_OPENAI},
+        .status_agent_count = 3U,
+        .status_agents = {"Claude Code (Opus 4.6) · Ctrl",
+                          "Antigravity (Gemini 3.1) · View",
+                          "Codex (GPT-5.4) · View"},
+        .home_tx = "14.2M",
+        .home_rx = "620k",
+        .status_viewer = "Tailscale 100.64.0.12",
+        .status_traffic = "TX 14.2M / RX 620k (SD)",
+    };
+    jetkvm_screen_activity_apply(&status_view);
     if (objects.device_id_container != NULL) {
         lv_obj_t *list = lv_obj_get_parent(objects.device_id_container);
         lv_obj_update_layout(objects.status_screen);
         lv_obj_scroll_to_y(list, 1000, LV_ANIM_OFF);
     }
-    if (dump_frame(dir, "10-status-menu") != 0) {
+    if (dump_frame(dir, "06-status-menu-multi-agents") != 0) {
         return 1;
     }
 
-    printf("activity showcase rendered: 10 frames in %s\n", dir);
+    printf("multi-actor showcase rendered: 6 frames in %s\n", dir);
     return 0;
 }

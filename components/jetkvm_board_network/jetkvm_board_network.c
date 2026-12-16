@@ -558,9 +558,26 @@ static uint8_t resolve_activity_icon_id(const char *model, const char *agent)
     return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
 }
 
+static const char *viewer_source_short(const char *source)
+{
+    if (source == NULL || source[0] == '\0') {
+        return "LAN";
+    }
+    if (strcmp(source, "tailscale") == 0) {
+        return "Tailscale";
+    }
+    if (strcmp(source, "cloud") == 0) {
+        return "Cloud";
+    }
+    if (strcmp(source, "hotspot") == 0) {
+        return "Hotspot";
+    }
+    return "LAN";
+}
+
 static void screen_apply_activity(jetkvm_screen_state_t *state)
 {
-    webrtc_transport_activity_summary_t act;
+    static webrtc_transport_activity_summary_t act;
     webrtc_transport_get_activity_summary(&act);
 
     char tx_str[16];
@@ -571,27 +588,15 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
     screen_copy_text(state->home_tx, sizeof(state->home_tx), tx_str);
     screen_copy_text(state->home_rx, sizeof(state->home_rx), rx_str);
 
+    const char *v_short = viewer_source_short(act.viewer_source);
     if (act.viewer_connected) {
         state->status_viewer_icon_id = viewer_source_icon_id(act.viewer_source);
-        if (strcmp(act.viewer_source, "cloud") == 0) {
+        if (strcmp(act.viewer_source, "cloud") == 0 ||
+            act.viewer_peer[0] == '\0') {
             screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
-                             "Cloud");
-        } else if (strcmp(act.viewer_source, "tailscale") == 0) {
-            snprintf(tmp, sizeof(tmp),
-                     act.viewer_peer[0] != '\0' ? "Tailscale %s" : "Tailscale",
-                     act.viewer_peer);
-            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
-                             tmp);
-        } else if (strcmp(act.viewer_source, "hotspot") == 0) {
-            snprintf(tmp, sizeof(tmp),
-                     act.viewer_peer[0] != '\0' ? "Hotspot %s" : "Hotspot",
-                     act.viewer_peer);
-            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
-                             tmp);
+                             v_short);
         } else {
-            snprintf(tmp, sizeof(tmp),
-                     act.viewer_peer[0] != '\0' ? "LAN %s" : "LAN",
-                     act.viewer_peer);
+            snprintf(tmp, sizeof(tmp), "%s %s", v_short, act.viewer_peer);
             screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
                              tmp);
         }
@@ -601,28 +606,141 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
                          "None");
     }
 
-    if (act.has_active_agent) {
-        const char *name = act.active_agent[0] != '\0' ?
-                               act.active_agent :
-                               act.active_token;
+    memset(state->home_icon_ids, 0, sizeof(state->home_icon_ids));
+    state->home_icon_count = 0U;
+    state->home_spotlight_index = 0U;
+    state->home_extra_count = 0U;
+    state->active_agent_total = act.active_actor_count;
+    memset(state->status_agent_icon_ids, 0, sizeof(state->status_agent_icon_ids));
+    memset(state->status_agents, 0, sizeof(state->status_agents));
+    state->status_agent_count = 0U;
+
+    if (act.has_active_agent && act.active_actor_count > 0U) {
+        const char *name0 = act.active_agent[0] != '\0' ?
+                                act.active_agent :
+                                act.active_token;
         if (act.active_model[0] != '\0') {
-            snprintf(tmp, sizeof(tmp), "%s (%s)", name, act.active_model);
+            snprintf(tmp, sizeof(tmp), "%s (%s)", name0, act.active_model);
         } else {
-            snprintf(tmp, sizeof(tmp), "%s", name);
+            snprintf(tmp, sizeof(tmp), "%s", name0);
         }
         screen_copy_text(state->status_agent, sizeof(state->status_agent), tmp);
-        state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
-        state->activity_icon_id =
-            resolve_activity_icon_id(act.active_model, name);
-        state->status_agent_icon_id = state->activity_icon_id;
-        screen_copy_text(state->header_status, sizeof(state->header_status),
-                         act.active_agent_is_input ? "Control" : "View");
-        if (act.active_model[0] != '\0') {
-            snprintf(tmp, sizeof(tmp), "%s - %s", name, act.active_model);
-        } else {
-            snprintf(tmp, sizeof(tmp), "%s: %s", name, act.active_action);
+        uint8_t primary_agent_icon =
+            resolve_activity_icon_id(act.active_model, name0);
+        state->status_agent_icon_id = primary_agent_icon;
+
+        uint8_t status_rows =
+            act.active_actor_count < JETKVM_SCREEN_STATUS_AGENTS_MAX ?
+                act.active_actor_count :
+                JETKVM_SCREEN_STATUS_AGENTS_MAX;
+        state->status_agent_count = status_rows;
+        for (uint8_t i = 0U; i < status_rows; ++i) {
+            const webrtc_transport_active_actor_t *a = &act.active_actors[i];
+            state->status_agent_icon_ids[i] =
+                resolve_activity_icon_id(a->model, a->agent);
+            const char *mode_tag = a->is_input ? "Ctrl" : "View";
+            if (a->model[0] != '\0') {
+                snprintf(tmp, sizeof(tmp), "%s (%s) · %s", a->agent, a->model,
+                         mode_tag);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%s · %s", a->agent, mode_tag);
+            }
+            screen_copy_text(state->status_agents[i],
+                             sizeof(state->status_agents[i]), tmp);
         }
-        screen_copy_text(state->home_activity, sizeof(state->home_activity), tmp);
+
+        state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
+        if (act.viewer_connected) {
+            state->activity_icon_id = state->status_viewer_icon_id;
+            if (act.active_agent_is_input) {
+                if (act.active_actor_count == 1U) {
+                    screen_copy_text(state->header_status,
+                                     sizeof(state->header_status), "You+Ctrl");
+                } else {
+                    snprintf(tmp, sizeof(tmp), "Ctrl +%u",
+                             (unsigned)act.active_actor_count);
+                    screen_copy_text(state->header_status,
+                                     sizeof(state->header_status), tmp);
+                }
+            } else {
+                snprintf(tmp, sizeof(tmp), "You +%u",
+                         (unsigned)act.active_actor_count);
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), tmp);
+            }
+        } else {
+            state->activity_icon_id = primary_agent_icon;
+            if (act.active_actor_count == 1U) {
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status),
+                                 act.active_agent_is_input ? "Control" : "View");
+            } else if (act.active_agent_is_input) {
+                snprintf(tmp, sizeof(tmp), "Ctrl +%u",
+                         (unsigned)(act.active_actor_count - 1U));
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), tmp);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%u View",
+                         (unsigned)act.active_actor_count);
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), tmp);
+            }
+        }
+
+        uint8_t total_entities =
+            (uint8_t)((act.viewer_connected ? 1U : 0U) + act.active_actor_count);
+        uint8_t shown = total_entities < JETKVM_SCREEN_HOME_ICONS_MAX ?
+                            total_entities :
+                            JETKVM_SCREEN_HOME_ICONS_MAX;
+        state->home_icon_count = shown;
+        state->home_extra_count =
+            total_entities > JETKVM_SCREEN_HOME_ICONS_MAX ?
+                (uint8_t)(total_entities - JETKVM_SCREEN_HOME_ICONS_MAX) :
+                0U;
+
+        uint8_t slot_idx = 0U;
+        if (act.viewer_connected && slot_idx < shown) {
+            state->home_icon_ids[slot_idx++] = state->status_viewer_icon_id;
+        }
+        for (uint8_t i = 0U;
+             i < act.active_actor_count && slot_idx < shown &&
+             i < WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX;
+             ++i) {
+            state->home_icon_ids[slot_idx++] = resolve_activity_icon_id(
+                act.active_actors[i].model, act.active_actors[i].agent);
+        }
+
+        if (total_entities == 1U) {
+            state->home_spotlight_index = 0U;
+            if (act.active_model[0] != '\0') {
+                snprintf(tmp, sizeof(tmp), "%s - %s", name0, act.active_model);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%s: %s", name0, act.active_action);
+            }
+            screen_copy_text(state->home_activity, sizeof(state->home_activity),
+                             tmp);
+        } else {
+            uint8_t spot = (uint8_t)((act.now_ms / 3000ULL) % shown);
+            state->home_spotlight_index = spot;
+            if (act.viewer_connected && spot == 0U) {
+                snprintf(tmp, sizeof(tmp), "%s %s/%s", v_short, tx_str, rx_str);
+            } else {
+                uint8_t aidx = act.viewer_connected ? (uint8_t)(spot - 1U) : spot;
+                if (aidx >= WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX) {
+                    aidx = 0U;
+                }
+                const webrtc_transport_active_actor_t *a =
+                    &act.active_actors[aidx];
+                const char *lbl = a->model[0] != '\0' ? a->model : a->agent;
+                if (a->is_input) {
+                    snprintf(tmp, sizeof(tmp), "Ctrl: %s", lbl);
+                } else {
+                    snprintf(tmp, sizeof(tmp), "%s", lbl);
+                }
+            }
+            screen_copy_text(state->home_activity, sizeof(state->home_activity),
+                             tmp);
+        }
     } else {
         if (act.has_last_agent && act.last_agent[0] != '\0') {
             if (act.last_model[0] != '\0') {
@@ -643,19 +761,8 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
         if (act.viewer_connected) {
             state->activity_badge_kind = 3U;
             state->activity_icon_id = state->status_viewer_icon_id;
-            if (strcmp(act.viewer_source, "tailscale") == 0) {
-                screen_copy_text(state->header_status,
-                                 sizeof(state->header_status), "Tailscale");
-            } else if (strcmp(act.viewer_source, "cloud") == 0) {
-                screen_copy_text(state->header_status,
-                                 sizeof(state->header_status), "Cloud");
-            } else if (strcmp(act.viewer_source, "hotspot") == 0) {
-                screen_copy_text(state->header_status,
-                                 sizeof(state->header_status), "Hotspot");
-            } else {
-                screen_copy_text(state->header_status,
-                                 sizeof(state->header_status), "LAN");
-            }
+            screen_copy_text(state->header_status, sizeof(state->header_status),
+                             v_short);
         } else {
             state->activity_badge_kind = 0U;
             state->activity_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;

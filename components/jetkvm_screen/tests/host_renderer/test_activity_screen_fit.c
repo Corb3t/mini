@@ -35,7 +35,9 @@ static void check_header_fit(const char *layout,
     }
 }
 
-static void check_home_row_fit(const char *layout)
+static void check_home_row_case(const char *layout,
+                                const char *case_name,
+                                const jetkvm_screen_activity_view_t *view)
 {
     lv_obj_t *row = jetkvm_screen_activity_home_row();
     if (row == NULL) {
@@ -43,42 +45,74 @@ static void check_home_row_fit(const char *layout)
         fprintf(stderr, "%s: activity home row missing\n", layout);
         return;
     }
-
     lv_area_t container_box, row_box;
     lv_obj_get_content_coords(objects.home_info_container, &container_box);
 
-    jetkvm_screen_activity_apply(3U, JETKVM_ACT_ICON_TAILSCALE,
-                                 JETKVM_ACT_ICON_TAILSCALE, 0U, "", "12.4M",
-                                 "840k", "Tailscale 100.64.0.12", "None",
-                                 "TX 12.4M / RX 840k (SD)", false, false);
+    jetkvm_screen_activity_apply(view);
     lv_obj_update_layout(objects.home_screen);
     lv_obj_get_coords(row, &row_box);
     if (lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) ||
         row_box.x2 > container_box.x2 || row_box.y2 > container_box.y2) {
         ++s_failures;
         fprintf(stderr,
-                "%s: traffic row overflows container (row=%d,%d container=%d,%d)\n",
-                layout, (int)row_box.x2, (int)row_box.y2,
+                "%s: %s overflows container (row=%d,%d container=%d,%d)\n",
+                layout, case_name, (int)row_box.x2, (int)row_box.y2,
                 (int)container_box.x2, (int)container_box.y2);
     }
+}
 
-    jetkvm_screen_activity_apply(1U, JETKVM_ACT_ICON_GEMINI,
-                                 JETKVM_ACT_ICON_TAILSCALE,
-                                 JETKVM_ACT_ICON_GEMINI,
-                                 "Antigravity - Gemini 3.1 Pro", "24k", "31k",
-                                 "Tailscale 100.64.0.12",
-                                 "Antigravity (Gemini 3.1 Pro)",
-                                 "TX 24k / RX 31k (SD)", false, false);
-    lv_obj_update_layout(objects.home_screen);
-    lv_obj_get_coords(row, &row_box);
-    if (lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) ||
-        row_box.x2 > container_box.x2 || row_box.y2 > container_box.y2) {
-        ++s_failures;
-        fprintf(stderr,
-                "%s: agent row overflows container (row=%d,%d container=%d,%d)\n",
-                layout, (int)row_box.x2, (int)row_box.y2,
-                (int)container_box.x2, (int)container_box.y2);
-    }
+static void check_home_row_fit(const char *layout)
+{
+    jetkvm_screen_activity_view_t traffic = {
+        .badge_kind = 3U,
+        .icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .status_viewer_icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .home_tx = "12.4M",
+        .home_rx = "840k",
+        .status_viewer = "Tailscale 100.64.0.12",
+        .status_agent = "None",
+        .status_traffic = "TX 12.4M / RX 840k (SD)",
+    };
+    check_home_row_case(layout, "traffic row", &traffic);
+
+    jetkvm_screen_activity_view_t single = {
+        .badge_kind = 1U,
+        .icon_id = JETKVM_ACT_ICON_GEMINI,
+        .status_viewer_icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .home_icon_ids = {JETKVM_ACT_ICON_GEMINI},
+        .home_icon_count = 1U,
+        .home_activity = "Antigravity - Gemini 3.1 Pro",
+        .home_tx = "24k",
+        .home_rx = "31k",
+        .status_viewer = "Tailscale 100.64.0.12",
+        .status_traffic = "TX 24k / RX 31k (SD)",
+    };
+    check_home_row_case(layout, "1-icon agent row", &single);
+
+    jetkvm_screen_activity_view_t multi_overflow = {
+        .badge_kind = 2U,
+        .icon_id = JETKVM_ACT_ICON_CLAUDE,
+        .status_viewer_icon_id = JETKVM_ACT_ICON_TAILSCALE,
+        .home_icon_ids = {JETKVM_ACT_ICON_TAILSCALE, JETKVM_ACT_ICON_CLAUDE,
+                          JETKVM_ACT_ICON_GEMINI},
+        .home_icon_count = 3U,
+        .home_spotlight_index = 1U,
+        .home_extra_count = 2U,
+        .active_agent_total = 4U,
+        .status_agent_icon_ids = {JETKVM_ACT_ICON_CLAUDE,
+                                  JETKVM_ACT_ICON_GEMINI,
+                                  JETKVM_ACT_ICON_OPENAI},
+        .status_agent_count = 3U,
+        .status_agents = {"Claude Code (Claude Opus 4.6) · Ctrl",
+                          "Antigravity (Gemini 3.1 Pro) · View",
+                          "Codex (GPT-5.4) · View"},
+        .home_activity = "Ctrl: Claude Opus 4.6",
+        .home_tx = "14.2M",
+        .home_rx = "620k",
+        .status_viewer = "Tailscale 100.64.0.12",
+        .status_traffic = "TX 14.2M / RX 620k (SD)",
+    };
+    check_home_row_case(layout, "3-icon +2 multi-actor row", &multi_overflow);
 }
 
 static void check_all_states(const char *layout)
@@ -93,13 +127,14 @@ static void check_all_states(const char *layout)
         {3U, JETKVM_ACT_ICON_EYE, "LAN"},
         {3U, JETKVM_ACT_ICON_HOTSPOT, "Hotspot"},
         {1U, JETKVM_ACT_ICON_GEMINI, "View"},
-        {1U, JETKVM_ACT_ICON_ANTIGRAVITY, "View"},
-        {1U, JETKVM_ACT_ICON_CODEX, "View"},
-        {1U, JETKVM_ACT_ICON_LOCAL, "View"},
-        {1U, JETKVM_ACT_ICON_MCP, "View"},
+        {1U, JETKVM_ACT_ICON_GEMINI, "3 View"},
+        {1U, JETKVM_ACT_ICON_TAILSCALE, "You +2"},
+        {2U, JETKVM_ACT_ICON_TAILSCALE, "You+Ctrl"},
         {2U, JETKVM_ACT_ICON_CLAUDE, "Control"},
-        {2U, JETKVM_ACT_ICON_OPENAI, "Control"},
+        {2U, JETKVM_ACT_ICON_CLAUDE, "Ctrl +3"},
+        {2U, JETKVM_ACT_ICON_OPENAI, "Ctrl +1"},
         {2U, JETKVM_ACT_ICON_CURSOR, "Control"},
+        {1U, JETKVM_ACT_ICON_LOCAL, "View"},
         {0U, JETKVM_ACT_ICON_NONE, ""},
     };
     for (size_t i = 0; i < sizeof(headers) / sizeof(headers[0]); ++i) {
