@@ -1075,7 +1075,7 @@ typedef struct {
     jetkvm_api_role_t role;
     bool input;
     tool_fn run;
-    tool_property_t properties[4];
+    tool_property_t properties[6];
 } tool_t;
 
 #define X_PROPERTY { "x", "integer", "X in screenshot pixels.", NULL, true }
