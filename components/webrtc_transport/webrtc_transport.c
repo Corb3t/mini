@@ -59,6 +59,7 @@
 #include "rtcp_feedback.h"
 #include "web_app.h"
 #include "signaling_budget.h"
+#include "webrtc_activity.h"
 #include "webrtc_transport_ctx_internal.h"
 #include "webrtc_rpc_adapters_internal.h"
 #include "webrtc_data_channels_internal.h"
@@ -1703,6 +1704,8 @@ static void close_peer(transport_ctx_t *ctx)
     ctx->active_peer_generation = 0;
     ctx->active_peer_role = WEBRTC_TRANSPORT_SESSION_LOCAL_CONTROLLING;
     portEXIT_CRITICAL(&ctx->lock);
+    webrtc_activity_set_viewer(false, "", "",
+                               (uint64_t)(esp_timer_get_time() / 1000LL));
     hid_input_invalidate_generation(hid_generation, "peer teardown");
     close_peer_handle_and_flush_outbound(ctx, peer, "peer teardown");
     clear_data_channel_queue(ctx);
@@ -3804,8 +3807,41 @@ static esp_err_t transport_get_stats(webrtc_transport_stats_t *stats,
     return ESP_OK;
 }
 
+void webrtc_transport_sync_viewer_activity(void)
+{
+    transport_ctx_t *ctx = &s_ctx;
+    portENTER_CRITICAL(&ctx->lock);
+    bool viewer_active = ctx->peer_connected && ctx->session_active;
+    webrtc_transport_session_role_t viewer_role = ctx->session_role;
+    bool viewer_ts = ctx->session_through_tailscale;
+    char viewer_peer[48];
+    memcpy(viewer_peer, ctx->session_peer, sizeof(viewer_peer));
+    portEXIT_CRITICAL(&ctx->lock);
+
+    const char *viewer_src = "";
+    const char *viewer_addr = "";
+    if (viewer_active) {
+        if (viewer_role == WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED) {
+            viewer_src = "cloud";
+            viewer_addr = "cloud";
+        } else if (viewer_ts) {
+            viewer_src = "tailscale";
+            viewer_addr = viewer_peer;
+        } else if (strncmp(viewer_peer, "192.168.4.", 10) == 0) {
+            viewer_src = "hotspot";
+            viewer_addr = viewer_peer;
+        } else {
+            viewer_src = "lan";
+            viewer_addr = viewer_peer;
+        }
+    }
+    webrtc_activity_set_viewer(viewer_active, viewer_src, viewer_addr,
+                               (uint64_t)(esp_timer_get_time() / 1000LL));
+}
+
 esp_err_t webrtc_transport_get_stats(webrtc_transport_stats_t *stats)
 {
+    webrtc_transport_sync_viewer_activity();
     return transport_get_stats(stats, false);
 }
 

@@ -4,6 +4,7 @@
  */
 
 #include "api_server.h"
+#include "webrtc_activity.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -150,7 +151,12 @@ static const char *arg_text(const tool_run_t *run, const char *name,
 
 static void activity(const tool_run_t *run, const char *action)
 {
-    api_report_activity(run->call, action, NULL, false, NULL);
+    api_report_activity_ex(run->call, action, NULL, false, NULL, true);
+}
+
+static void view_activity(const tool_run_t *run, const char *action)
+{
+    api_report_activity_ex(run->call, action, NULL, false, NULL, false);
 }
 
 /* Runs a JSON-RPC method of the JetKVM. `params` is consumed. With
@@ -757,7 +763,7 @@ static bool tool_copy_text(tool_run_t *run)
                      sizeof(error))) {
         return clipboard_fail(run, error, instead);
     }
-    activity(run, "Read the clipboard");
+    view_activity(run, "Read the clipboard");
     const cJSON *status = cJSON_GetObjectItemCaseSensitive(clipboard, "status");
     const cJSON *text = cJSON_GetObjectItemCaseSensitive(clipboard, "text");
     const char *state = cJSON_IsString(status) ? status->valuestring : "failed";
@@ -937,7 +943,7 @@ static bool tool_screenshot(tool_run_t *run)
     if (reason) {
         return fail(run, "%s", reason);
     }
-    activity(run, "Took a screenshot");
+    view_activity(run, "Took a screenshot");
     add_screen_elements(run);
     const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
     return done(run, "The screen is %ux%u and this image is %ux%u. Give "
@@ -977,7 +983,7 @@ static bool tool_zoom(tool_run_t *run)
         jetkvm_video_screenshot_free(shot);
         return fail(run, "the screen changed its size. Take a new screenshot");
     }
-    activity(run, "Took a screenshot");
+    view_activity(run, "Took a zoomed screenshot");
     /* The image shows more than the region when the region is small or at
      * an edge, and the elements are those of the image. */
     jetkvm_api_region_t shown;
@@ -1032,6 +1038,7 @@ static bool tool_list_methods(tool_run_t *run)
     jetkvm_memory_policy_control_free(names);
     run->result->long_text = list;
     run->result->long_text_heap = list;
+    view_activity(run, "Listed RPC methods");
     return true;
 }
 
@@ -1056,6 +1063,10 @@ static bool tool_call_method(tool_run_t *run)
     }
     run->result->long_text = encoded;
     run->result->long_text_heap = encoded;
+    char action[96];
+    snprintf(action, sizeof(action), "Called %s", method);
+    api_report_activity_ex(run->call, action, NULL, false, NULL,
+                           jetkvm_api_method_is_input(method));
     return true;
 }
 
@@ -1367,7 +1378,14 @@ static cJSON *text_content(const char *text)
 
 static bool send_chunk(httpd_req_t *req, const char *text, size_t size)
 {
-    return size == 0 || httpd_resp_send_chunk(req, text, (ssize_t)size) == ESP_OK;
+    if (size == 0) {
+        return true;
+    }
+    if (httpd_resp_send_chunk(req, text, (ssize_t)size) == ESP_OK) {
+        webrtc_activity_add_api_tx(size);
+        return true;
+    }
+    return false;
 }
 
 static bool send_text(httpd_req_t *req, const char *text)
@@ -1534,6 +1552,26 @@ void api_mcp_handle(api_call_t *call, httpd_req_t *req, const char *body,
     cJSON *response = NULL;
     bool built = false;
     if (strcmp(method->valuestring, "initialize") == 0) {
+        const cJSON *client_info =
+            cJSON_GetObjectItemCaseSensitive(params, "clientInfo");
+        const cJSON *ci_name =
+            cJSON_GetObjectItemCaseSensitive(client_info, "name");
+        const cJSON *ci_ver =
+            cJSON_GetObjectItemCaseSensitive(client_info, "version");
+        const cJSON *ci_model =
+            cJSON_GetObjectItemCaseSensitive(client_info, "model");
+        if (!cJSON_IsString(ci_model)) {
+            const cJSON *meta = cJSON_GetObjectItemCaseSensitive(params, "_meta");
+            ci_model = cJSON_GetObjectItemCaseSensitive(meta, "model");
+        }
+        webrtc_activity_note_mcp_initialize(
+            call->identity.id,
+            cJSON_IsString(ci_name) ? ci_name->valuestring : NULL,
+            cJSON_IsString(ci_ver) ? ci_ver->valuestring : NULL,
+            cJSON_IsString(ci_model) ? ci_model->valuestring : NULL,
+            (uint64_t)(esp_timer_get_time() / 1000LL));
+        api_report_activity_ex(call, "Connected via MCP", NULL, false, NULL,
+                               false);
         const cJSON *asked =
             cJSON_GetObjectItemCaseSensitive(params, "protocolVersion");
         const char *version = MCP_PROTOCOL_VERSIONS[0];

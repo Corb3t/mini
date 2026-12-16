@@ -9,6 +9,7 @@ export default function AgentVideoOverlay() {
   const {
     activity,
     active,
+    controlling,
     pointer,
     otherTokens,
     personControl,
@@ -47,9 +48,10 @@ export default function AgentVideoOverlay() {
     <div className="pointer-events-none absolute inset-0">
       <div className="absolute" style={box}>
         <AgentOverlay
-          state={personControl ? "person" : active ? "agent" : "idle"}
+          state={personControl ? "person" : !active ? "idle" : controlling ? "agent" : "view"}
           kind={activity?.client === "api" ? "api" : "agent"}
-          tokenName={activity?.token ?? ""}
+          tokenName={activity?.agent || activity?.token || ""}
+          modelName={activity?.model}
           otherTokens={otherTokens}
           lastAction={activity?.action}
           nudge={nudge}

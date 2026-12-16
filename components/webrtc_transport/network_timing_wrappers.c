@@ -10,11 +10,13 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/pbuf.h"
 #include "lwip/sockets.h"
 #include "srtp.h"
 #include "cipher.h"
 
 #include "network_timing.h"
+#include "webrtc_activity.h"
 #include "webrtc_transport_private.h"
 
 void webrtc_network_timing_wrappers_link_anchor(void)
@@ -116,6 +118,9 @@ ssize_t __wrap_lwip_sendto(int socket, const void *data, size_t size,
     int64_t started_us = esp_timer_get_time();
     ssize_t result = __real_lwip_sendto(socket, data, size, flags, to, tolen);
     int64_t completed_us = esp_timer_get_time();
+    if (result > 0) {
+        webrtc_activity_add_udp_tx((size_t)result);
+    }
     webrtc_network_timing_record_rtp(
         WEBRTC_NETWORK_STAGE_LWIP_SENDTO, data, size, started_us, completed_us,
         result >= 0);
@@ -134,6 +139,9 @@ void __real_udp_input(struct pbuf *p, struct netif *inp);
  * peer task one pass without work. */
 void __wrap_udp_input(struct pbuf *p, struct netif *inp)
 {
+    if (p != NULL) {
+        webrtc_activity_add_udp_rx((size_t)p->tot_len);
+    }
     __real_udp_input(p, inp);
     webrtc_transport_datagram_arrived();
 }

@@ -2946,6 +2946,33 @@ static void test_method_names_and_key_usages(void)
     assert(!jetkvm_control_keyboard_key_usage(NULL, &usage));
 }
 
+static bool stub_activity_state(void *result_cjson, void *ctx)
+{
+    cJSON *root = (cJSON *)result_cjson;
+    assert(ctx == (void *)0x1234);
+    return cJSON_AddBoolToObject(root, "ok", true) != NULL;
+}
+
+static void test_activity_state(void)
+{
+    assert(!jetkvm_control_rpc_counts_as_activity("getActivityState"));
+    expect_rpc(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getActivityState\",\"id\":91}",
+        "{\"jsonrpc\":\"2.0\",\"id\":91,\"result\":{\"viewer\":{\"connected\":false,\"source\":\"\",\"peer\":\"\",\"connectedMs\":0},\"network\":{\"txBps\":0,\"rxBps\":0},\"storageAudit\":{\"cardAvailable\":false,\"enabled\":false},\"agents\":[]}}");
+    jetkvm_control_context_t ctx = {
+        .get_activity_state_json = stub_activity_state,
+        .activity_state_ctx = (void *)0x1234,
+    };
+    char out[256];
+    size_t out_len = 0U;
+    static const char req[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getActivityState\",\"id\":92}";
+    assert(jetkvm_control_handle_rpc_with_context(
+               &ctx, (const uint8_t *)req, sizeof(req) - 1U, out, sizeof(out),
+               &out_len) == JETKVM_CONTROL_RESPONSE_READY);
+    assert(strcmp(out, "{\"jsonrpc\":\"2.0\",\"id\":92,\"result\":{\"ok\":true}}") == 0);
+}
+
 int main(void)
 {
     test_api_access_rpc();
@@ -4937,6 +4964,7 @@ int main(void)
 
     test_local_display();
     test_display_schedule();
+    test_activity_state();
     puts("JetKVM control protocol vectors: OK");
     return 0;
 }

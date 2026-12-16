@@ -27,6 +27,7 @@
 #include "jetkvm_video_tuning.h"
 #include "jetkvm_virtual_media.h"
 #include "playout_delay.h"
+#include "webrtc_activity.h"
 #include "webrtc_transport.h"
 #include "webrtc_transport_private.h"
 
@@ -144,6 +145,27 @@ static bool (*s_guest_video)(cJSON *object);
 void webrtc_transport_set_guest_video_source(bool (*source)(cJSON *object))
 {
     s_guest_video = source;
+}
+
+static void add_activity(cJSON *root)
+{
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_transport_get_activity_snapshot(&snap);
+    cJSON *activity = cJSON_AddObjectToObject(root, "activity");
+    if (!activity) {
+        return;
+    }
+    cJSON_AddBoolToObject(activity, "viewerConnected", snap.viewer_connected);
+    cJSON_AddStringToObject(activity, "viewerSource", snap.viewer_source);
+    cJSON_AddStringToObject(activity, "viewerPeer", snap.viewer_peer);
+    cJSON_AddStringToObject(activity, "activeAgent",
+                            snap.has_active_agent ? snap.active_agent.agent : "");
+    cJSON_AddStringToObject(activity, "activeModel",
+                            snap.has_active_agent ? snap.active_agent.model : "");
+    cJSON_AddNumberToObject(activity, "txBps", (double)snap.tx_bps);
+    cJSON_AddNumberToObject(activity, "rxBps", (double)snap.rx_bps);
+    cJSON_AddBoolToObject(activity, "sdAuditAvailable", snap.sd_card_available);
+    cJSON_AddNumberToObject(activity, "sdAuditBytes", (double)snap.sd_file_bytes);
 }
 
 static void add_guest_video(cJSON *root)
@@ -1747,6 +1769,7 @@ static esp_err_t stats_json_create(cJSON **root_out, bool detailed)
     add_video_encode(root);
     add_hdmi_receiver(root);
     add_audio(root);
+    add_activity(root);
     *root_out = root;
     return ESP_OK;
 }

@@ -176,6 +176,7 @@ typedef struct {
     /* The signaling connection of the session arrived on the device's
      * Tailscale address (webrtc_transport_session_set_through_tailscale()). */
     bool session_through_tailscale;
+    char session_peer[48];
     webrtc_transport_session_role_t session_role;
     webrtc_transport_session_role_t active_peer_role;
     uint32_t session_playout_delay_session_id;
