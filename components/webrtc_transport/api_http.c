@@ -96,27 +96,19 @@ void api_note_audit_detail(api_call_t *call, const char *tool,
         return;
     }
     if (tool != NULL && tool[0] != '\0') {
-        size_t n = strnlen(tool, sizeof(call->audit_tool) - 1U);
-        memcpy(call->audit_tool, tool, n);
-        call->audit_tool[n] = '\0';
+        snprintf(call->audit_tool, sizeof(call->audit_tool), "%s", tool);
     }
     if (target != NULL && target[0] != '\0') {
-        size_t n = strnlen(target, sizeof(call->audit_target) - 1U);
-        memcpy(call->audit_target, target, n);
-        call->audit_target[n] = '\0';
+        snprintf(call->audit_target, sizeof(call->audit_target), "%s", target);
     }
     if (outcome != NULL && outcome[0] != '\0') {
-        size_t n = strnlen(outcome, sizeof(call->audit_outcome) - 1U);
-        memcpy(call->audit_outcome, outcome, n);
-        call->audit_outcome[n] = '\0';
+        snprintf(call->audit_outcome, sizeof(call->audit_outcome), "%s", outcome);
     }
     if (status != 0U) {
         call->audit_status = status;
     }
     if (action != NULL && action[0] != '\0') {
-        size_t n = strnlen(action, sizeof(call->audit_action) - 1U);
-        memcpy(call->audit_action, action, n);
-        call->audit_action[n] = '\0';
+        snprintf(call->audit_action, sizeof(call->audit_action), "%s", action);
     }
 }
 
