@@ -1,44 +1,83 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ArrowSquareInIcon } from "@phosphor-icons/react/ArrowSquareIn";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
 import { XIcon } from "@phosphor-icons/react/X";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { KeyboardIcon } from "@solar-icons/react/linear/keyboard";
+import { VolumeCrossIcon } from "@solar-icons/react/linear/volume-cross";
+import { VolumeLoudIcon } from "@solar-icons/react/linear/volume-loud";
 
 import { cx } from "@/cva.config";
-import { useHidStore, useUiStore } from "@hooks/stores";
+import { isWindows } from "@/utils";
+import { useHidStore, useSettingsStore, useUiStore, useVideoStore } from "@hooks/stores";
 import useKeyboard from "@hooks/useKeyboard";
 import useKeyboardLayout from "@hooks/useKeyboardLayout";
 import { Button, LinkButton } from "@components/Button";
 import { Panel } from "@components/Card";
 import {
   type Board,
-  enterClip,
   hasAltGr,
   keyFace,
   type KeyFace,
   type KeySlot,
   mainBoard,
   navigationBoard,
-  shortLabels,
 } from "@components/virtualKeyboardTemplates";
+import { type KeyboardTheme, keyboardTheme, type KeyTone } from "@components/keyboardThemes";
+import { prepareKeySound } from "@components/keyboardThemes/sound";
 import PhoneKeyboard from "@components/VirtualKeyboardPhone";
 import usePhoneLayout from "@hooks/usePhoneLayout";
 import { type KeyboardLayout } from "@/keyboardLayouts";
-import { decodeModifiers, downKeyNames, keys, latchingKeys, modifiers } from "@/keyboardMappings";
+import {
+  altGrSyntheticThresholdMs,
+  decodeModifiers,
+  downKeyNames,
+  eventKeyCode,
+  isEditableTarget,
+  isTypingField,
+  keys,
+  latchingKeys,
+  modifiers,
+} from "@/keyboardMappings";
 import { m } from "@localizations/messages.js";
 
 function CloseIcon({ className }: { className: string | undefined }) {
   return <XIcon className={className} weight="bold" />;
 }
 
+const noKeys = new Set<string>();
+
+const fullShinePresses = 20000;
+
+function shineOf(presses: number | undefined) {
+  return presses ? Math.round(Math.min(1, Math.sqrt(presses / fullShinePresses)) * 50) / 50 : 0;
+}
+
+function variance(code: string, salt: number) {
+  let hash = salt;
+  for (let i = 0; i < code.length; i++) hash = Math.imul(hash ^ code.charCodeAt(i), 16777619);
+  return (((hash >>> 8) % 2001) - 1000) / 1000;
+}
+
 interface BoardViewProps {
   board: Board;
+  theme: KeyboardTheme;
   layout: KeyboardLayout | null;
   layer: number;
   capsLock: boolean;
   downKeys: Set<string>;
-  onPress: (code: string) => void;
+  presses?: Record<string, number>;
+  onPress?: (code: string) => void;
+  onRelease?: (code: string) => void;
   className?: string;
 }
 
@@ -46,63 +85,101 @@ interface KeyViewProps {
   slot: KeySlot;
   board: Board;
   face: KeyFace;
+  tone: KeyTone;
   isChar: boolean;
   down: boolean;
-  onPress: (code: string) => void;
+  shine: number;
+  onPress?: (code: string) => void;
+  onRelease?: (code: string) => void;
 }
 
-const KeyView = memo(function KeyView({ slot, board, face, isChar, down, onPress }: KeyViewProps) {
+const KeyView = memo(function KeyView({
+  slot,
+  board,
+  face,
+  tone,
+  isChar,
+  down,
+  shine,
+  onPress,
+  onRelease,
+}: KeyViewProps) {
+  const [held, setHeld] = useState(false);
+  const release = () => {
+    if (!held) return;
+    setHeld(false);
+    onRelease?.(slot.code);
+  };
   return (
     <div
       role="button"
       tabIndex={-1}
       aria-label={face.main || slot.code}
       data-code={slot.code}
-      className="absolute select-none"
-      style={{
-        padding: `calc(100cqw / ${board.width} * 0.04)`,
-        left: `${(slot.x / board.width) * 100}%`,
-        top: `${(slot.y / board.height) * 100}%`,
-        width: `${(slot.w / board.width) * 100}%`,
-        height: `${(slot.h / board.height) * 100}%`,
-        fontSize: `calc(100cqw / ${board.width} * ${isChar ? 0.4 : 0.24})`,
-      }}
+      data-tone={tone}
+      data-char={isChar || undefined}
+      data-dual={!!face.shift || undefined}
+      data-down={down || held || undefined}
+      data-enter={slot.enter || undefined}
+      className="vk-key absolute select-none"
+      style={
+        {
+          "--u": `calc(100cqw / ${board.width})`,
+          "--vk-row": Math.round(slot.y),
+          "--vk-jx": variance(slot.code, 11),
+          "--vk-jy": variance(slot.code, 23),
+          "--vk-jr": variance(slot.code, 37),
+          "--vk-wear": Math.abs(variance(slot.code, 53)),
+          "--vk-shine": shine,
+          padding: "calc(var(--u) * var(--vk-gap, 0.04))",
+          left: `${(slot.x / board.width) * 100}%`,
+          top: `${(slot.y / board.height) * 100}%`,
+          width: `${(slot.w / board.width) * 100}%`,
+          height: `${(slot.h / board.height) * 100}%`,
+          fontSize: `calc(var(--u) * ${isChar ? 0.4 : 0.24})`,
+        } as CSSProperties
+      }
       onPointerDown={e => {
         e.preventDefault();
         e.stopPropagation();
-        onPress(slot.code);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setHeld(true);
+        onPress?.(slot.code);
       }}
+      onPointerUp={release}
+      onPointerCancel={release}
     >
       <div
         className={cx(
-          "relative flex h-full w-full cursor-pointer items-center justify-center rounded-md font-display leading-none text-ink transition-colors duration-75",
+          "vk-cap relative h-full w-full cursor-pointer rounded-md font-display leading-none text-ink transition-colors duration-75",
           down
             ? "bg-accent/20 dark:bg-accent/40"
             : isChar || slot.code === "Space"
               ? "bg-surface-strong/55 hover:bg-surface-strong dark:bg-surface"
               : "bg-surface-strong hover:brightness-95 dark:hover:brightness-125",
         )}
-        style={slot.enter ? { clipPath: enterClip } : undefined}
       >
-        {face.shift && (
-          <span className="absolute top-[12%] left-[14%] text-[70%] text-ink-subtle">
-            {face.shift}
+        <div className="vk-top absolute inset-0 flex items-center justify-center">
+          {shine > 0 && <span className="vk-shine" />}
+          {face.shift && (
+            <span className="vk-shift absolute top-[12%] left-[14%] text-[70%] text-ink-subtle">
+              {face.shift}
+            </span>
+          )}
+          <span
+            className={cx("vk-main truncate px-[4%]", {
+              "vk-dead text-amber-600 dark:text-amber-400": face.dead,
+              "absolute bottom-[14%] left-[14%]": !!face.shift,
+            })}
+          >
+            {face.main}
           </span>
-        )}
-        <span
-          className={cx("truncate px-[4%]", {
-            "text-amber-600 dark:text-amber-400": face.dead,
-            "absolute bottom-[14%] left-[14%]": !!face.shift,
-          })}
-          style={slot.enter ? { marginBottom: "45%", marginLeft: "15%" } : undefined}
-        >
-          {face.main}
-        </span>
-        {face.altGr && (
-          <span className="absolute right-[12%] bottom-[12%] text-[70%] text-accent-ink">
-            {face.altGr}
-          </span>
-        )}
+          {face.altGr && (
+            <span className="vk-altgr absolute right-[12%] bottom-[12%] text-[70%] text-accent-ink">
+              {face.altGr}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -110,49 +187,275 @@ const KeyView = memo(function KeyView({ slot, board, face, isChar, down, onPress
 
 function BoardView({
   board,
+  theme,
   layout,
   layer,
   capsLock,
   downKeys,
+  presses,
   onPress,
+  onRelease,
   className,
 }: BoardViewProps) {
   const faces = useMemo(
     () =>
       board.keys.map(slot => {
-        const face = keyFace(layout, slot.code, layer, capsLock);
-        if (slot.w < 2 && shortLabels[slot.code]) face.main = shortLabels[slot.code];
-        return face;
+        const face = theme.printed
+          ? keyFace(layout, slot.code, 0, false, true)
+          : keyFace(layout, slot.code, layer, capsLock);
+        if (layout?.keys[slot.code] && slot.code !== "Space") return face;
+        const code = face.main === "AltGr" ? "AltGr" : slot.code;
+        const label = (slot.w < 2 ? theme.narrowLabels[code] : undefined) ?? theme.labels[code];
+        return label === undefined ? face : { ...face, main: label };
       }),
-    [board, layout, layer, capsLock],
+    [board, theme, layout, layer, capsLock],
   );
   return (
     <div
-      className={cx("@container relative", className)}
+      className={cx("vk-board @container relative", className)}
       style={{ aspectRatio: `${board.width} / ${board.height}` }}
       data-testid="virtual-keyboard-board"
     >
-      {board.keys.map((slot, i) => (
-        <KeyView
-          key={slot.code}
-          slot={slot}
-          board={board}
-          face={faces[i]}
-          isChar={!!layout?.keys[slot.code] && slot.code !== "Space"}
-          down={downKeys.has(slot.code)}
-          onPress={onPress}
-        />
-      ))}
+      {board.keys.map((slot, i) => {
+        const isChar = !!layout?.keys[slot.code] && slot.code !== "Space";
+        return (
+          <KeyView
+            key={slot.code}
+            slot={slot}
+            board={board}
+            face={faces[i]}
+            tone={theme.tone(slot.code, isChar)}
+            isChar={isChar}
+            down={downKeys.has(slot.code)}
+            shine={theme.printed ? shineOf(presses?.[slot.code]) : 0}
+            onPress={onPress}
+            onRelease={onRelease}
+          />
+        );
+      })}
     </div>
+  );
+}
+
+interface KeyboardCaseProps extends Omit<
+  BoardViewProps,
+  "board" | "theme" | "className" | "onRelease" | "presses"
+> {
+  themeId: string;
+  sound: boolean;
+  locks?: { num: boolean; caps: boolean; scroll: boolean };
+  power?: boolean;
+}
+
+export function KeyboardCase({
+  themeId,
+  sound,
+  locks,
+  power = true,
+  onPress,
+  downKeys,
+  ...rest
+}: KeyboardCaseProps) {
+  const theme = keyboardTheme(themeId);
+  const present = useIsPresent();
+  const keySound = present && sound ? theme.sound : undefined;
+  const [typedKeys, setTypedKeys] = useState(noKeys);
+  const play = useRef<ReturnType<typeof prepareKeySound> | null>(null);
+  useLayoutEffect(() => {
+    if (!keySound) return;
+    const controller = new AbortController();
+    play.current = prepareKeySound(keySound, controller.signal);
+    return () => {
+      controller.abort();
+      play.current = null;
+    };
+  }, [keySound]);
+
+  // A shared browser must not retain an operator's key counts.
+  const [presses, setPresses] = useState<Record<string, number>>({});
+  const counted = useRef(downKeys);
+  useEffect(() => {
+    const before = counted.current;
+    counted.current = downKeys;
+    if (!theme.printed) return;
+    const added = [...downKeys].filter(code => !before.has(code));
+    if (!added.length) return;
+    setPresses(current => {
+      const next = { ...current };
+      for (const code of added) next[code] = (next[code] ?? 0) + 1;
+      return next;
+    });
+  }, [downKeys, theme.printed]);
+  useEffect(() => {
+    const typed = new Set<string>();
+    const heard = new Set<string>();
+    const show = () => setTypedKeys(new Set(typed));
+    const windows = isWindows();
+    let control: { time: number; timer: number; typing: boolean } | undefined;
+    const press = (code: string, typing: boolean) => {
+      heard.add(code);
+      if (!typing) typed.add(code);
+      show();
+      play.current?.("down", code);
+    };
+    const finishControl = (synthetic: boolean) => {
+      if (!control) return;
+      window.clearTimeout(control.timer);
+      if (!synthetic) press("ControlLeft", control.typing);
+      control = undefined;
+    };
+    const down = (e: KeyboardEvent) => {
+      const code = eventKeyCode(e);
+      const typing = isTypingField(e.target);
+      if (e.repeat || heard.has(code) || (isEditableTarget(e.target) && !typing)) return;
+      if (windows && code === "ControlLeft") {
+        control ??= {
+          time: e.timeStamp,
+          typing,
+          timer: window.setTimeout(() => finishControl(false), altGrSyntheticThresholdMs),
+        };
+        return;
+      }
+      if (control) {
+        finishControl(
+          code === "AltRight" && e.timeStamp - control.time <= altGrSyntheticThresholdMs,
+        );
+      }
+      press(code, typing);
+    };
+    const up = (e: KeyboardEvent) => {
+      const code = eventKeyCode(e);
+      if (code === "ControlLeft") finishControl(false);
+      if (!heard.has(code)) return;
+      if (code.startsWith("Meta")) {
+        heard.clear();
+        typed.clear();
+      }
+      heard.delete(code);
+      typed.delete(code);
+      show();
+      play.current?.("up", code);
+    };
+    const clear = () => {
+      finishControl(true);
+      heard.clear();
+      typed.clear();
+      show();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", clear);
+    return () => {
+      finishControl(true);
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", clear);
+      setTypedKeys(noKeys);
+    };
+  }, []);
+  const shownKeys = useMemo(
+    () => (typedKeys.size ? new Set([...downKeys, ...typedKeys]) : downKeys),
+    [downKeys, typedKeys],
+  );
+  const press = useCallback(
+    (code: string) => {
+      onPress?.(code);
+      play.current?.("down", code);
+    },
+    [onPress],
+  );
+  const release = useCallback((code: string) => {
+    play.current?.("up", code);
+  }, []);
+  const boardProps = { ...rest, presses, downKeys: shownKeys, onPress: press, onRelease: release };
+  const board = useMemo(
+    () => mainBoard(boardProps.layout?.template ?? "ansi"),
+    [boardProps.layout],
+  );
+  return (
+    <div
+      className="vk-case"
+      data-vk-theme={theme.printed ? themeId : undefined}
+      data-power={power || undefined}
+    >
+      <div className="vk-bezel hidden" aria-hidden="true">
+        {theme.badge && <span className="vk-badge">{theme.badge}</span>}
+        {theme.locks && (
+          <div className="vk-locks">
+            {(["num", "caps", "scroll"] as const).map(lock => (
+              <span key={lock} className="vk-lock" data-on={locks?.[lock] || undefined}>
+                {theme.locks?.[lock]}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      {theme.printed && <div className="vk-light" aria-hidden="true" />}
+      <div className="vk-boards flex flex-col items-end gap-2 md:flex-row md:items-start">
+        <BoardView
+          board={board}
+          theme={theme}
+          className="w-full md:w-auto md:flex-[15]"
+          {...boardProps}
+        />
+        <BoardView
+          board={navigationBoard}
+          theme={theme}
+          className="w-1/3 md:w-auto md:flex-[3]"
+          {...boardProps}
+        />
+      </div>
+    </div>
+  );
+}
+
+const artBoard: Board = {
+  width: 3.75,
+  height: 2,
+  keys: [
+    { code: "Tab", x: 0, y: 0, w: 1.5, h: 1 },
+    { code: "KeyQ", x: 1.5, y: 0, w: 1, h: 1 },
+    { code: "KeyW", x: 2.5, y: 0, w: 1, h: 1 },
+    { code: "CapsLock", x: 0, y: 1, w: 1.75, h: 1 },
+    { code: "KeyA", x: 1.75, y: 1, w: 1, h: 1 },
+    { code: "KeyS", x: 2.75, y: 1, w: 1, h: 1 },
+  ],
+};
+
+export function KeyboardThemeArt({ themeId }: { themeId: string }) {
+  const theme = keyboardTheme(themeId);
+  const layout = useKeyboardLayout();
+  return (
+    <span
+      aria-hidden="true"
+      className="vk-art pointer-events-none block h-[250%] w-[250%] origin-top-left scale-40"
+      data-vk-theme={theme.printed ? themeId : undefined}
+      data-power
+    >
+      <BoardView
+        board={artBoard}
+        theme={theme}
+        layout={layout}
+        layer={0}
+        capsLock={false}
+        downKeys={noKeys}
+        className="w-full"
+      />
+    </span>
   );
 }
 
 function KeyboardWrapper() {
   const keyboardRef = useRef<HTMLDivElement>(null);
+  const dragHandleRef = useRef<HTMLDivElement>(null);
   const { isAttachedVirtualKeyboardVisible, setAttachedVirtualKeyboardVisibility } = useUiStore();
   const { keyboardLedState, keysDownState, isVirtualKeyboardEnabled, setVirtualKeyboardEnabled } =
     useHidStore();
   const { handleKeyPress, executeMacro, typeText } = useKeyboard();
+  const themeId = useSettingsStore(state => state.keyboardTheme);
+  const power = useVideoStore(state => state.hdmiState === "ready");
+  const sound = useSettingsStore(state => state.keyboardSound);
+  const setSound = useSettingsStore(state => state.setKeyboardSound);
   const layout = useKeyboardLayout();
   const isPhone = usePhoneLayout();
   const detached = !isAttachedVirtualKeyboardVisible;
@@ -168,8 +471,6 @@ function KeyboardWrapper() {
   }, [keysDownState, layout]);
 
   const downKeys = useMemo(() => new Set(downKeyNames(keysDownState)), [keysDownState]);
-
-  const board = useMemo(() => mainBoard(layout?.template ?? "ansi"), [layout]);
 
   const startDrag = useCallback((e: MouseEvent | TouchEvent) => {
     if (!keyboardRef.current) return;
@@ -215,9 +516,9 @@ function KeyboardWrapper() {
   }, []);
 
   useEffect(() => {
-    if (!detached) return;
+    if (!detached || isPhone || !isVirtualKeyboardEnabled) return;
 
-    const handle = keyboardRef.current;
+    const handle = dragHandleRef.current;
     if (handle) {
       handle.addEventListener("touchstart", startDrag);
       handle.addEventListener("mousedown", startDrag);
@@ -225,6 +526,7 @@ function KeyboardWrapper() {
 
     document.addEventListener("mouseup", endDrag);
     document.addEventListener("touchend", endDrag);
+    document.addEventListener("touchcancel", endDrag);
 
     document.addEventListener("mousemove", onDrag);
     document.addEventListener("touchmove", onDrag);
@@ -237,11 +539,12 @@ function KeyboardWrapper() {
 
       document.removeEventListener("mouseup", endDrag);
       document.removeEventListener("touchend", endDrag);
+      document.removeEventListener("touchcancel", endDrag);
 
       document.removeEventListener("mousemove", onDrag);
       document.removeEventListener("touchmove", onDrag);
     };
-  }, [detached, isVirtualKeyboardEnabled, endDrag, onDrag, startDrag]);
+  }, [detached, isPhone, isVirtualKeyboardEnabled, endDrag, onDrag, startDrag]);
 
   const downKeysRef = useRef(downKeys);
   downKeysRef.current = downKeys;
@@ -268,14 +571,6 @@ function KeyboardWrapper() {
     [handleKeyPress],
   );
 
-  const boardProps = {
-    layout,
-    layer,
-    capsLock: keyboardLedState.caps_lock,
-    downKeys,
-    onPress,
-  };
-
   if (isPhone) {
     return (
       <PhoneKeyboard
@@ -294,21 +589,27 @@ function KeyboardWrapper() {
         detached ? "fixed top-0 left-0 z-10 w-[min(800px,95vw)] select-none" : "relative",
       )}
       ref={keyboardRef}
-      style={{
-        ...(detached ? { transform: `translate(${newPosition.x}px, ${newPosition.y}px)` } : {}),
-      }}
+      style={
+        detached
+          ? {
+              transform: `translate(clamp(0px, ${newPosition.x}px, 100vw - 100%), clamp(0px, ${newPosition.y}px, 100dvh - 100%))`,
+            }
+          : undefined
+      }
     >
       <Panel
         className={cx(
-          "overflow-hidden",
-          !detached && "rounded-none border-t border-line shadow-none",
+          detached
+            ? "max-h-dvh scroll-pt-11 overflow-y-auto overscroll-contain"
+            : "overflow-clip rounded-none border-t border-line shadow-none",
         )}
       >
         <div className="mx-auto max-w-[796px] px-2 pb-2.5">
           <div
+            ref={dragHandleRef}
             className={cx(
-              "flex h-11 items-center justify-between gap-x-3 pl-1",
-              detached && "cursor-grab active:cursor-grabbing",
+              "sticky top-0 z-10 flex h-11 items-center justify-between gap-x-3 bg-column pl-1",
+              detached && "cursor-grab touch-none active:cursor-grabbing",
             )}
           >
             <h2 className="truncate text-[13px] leading-5 font-medium text-ink select-none">
@@ -324,6 +625,16 @@ function KeyboardWrapper() {
                   LeadingIcon={KeyboardIcon}
                 />
               </div>
+              {keyboardTheme(themeId).sound && (
+                <Button
+                  size="XS"
+                  theme="blank"
+                  LeadingIcon={sound ? VolumeLoudIcon : VolumeCrossIcon}
+                  aria-label={m.virtual_keyboard_key_sounds()}
+                  aria-pressed={sound}
+                  onClick={() => setSound(!sound)}
+                />
+              )}
               <Button
                 size="XS"
                 theme="blank"
@@ -341,14 +652,21 @@ function KeyboardWrapper() {
             </div>
           </div>
 
-          <div className="flex flex-col items-end gap-2 md:flex-row md:items-start">
-            <BoardView board={board} className="w-full md:w-auto md:flex-[15]" {...boardProps} />
-            <BoardView
-              board={navigationBoard}
-              className="w-1/3 md:w-auto md:flex-[3]"
-              {...boardProps}
-            />
-          </div>
+          <KeyboardCase
+            themeId={themeId}
+            sound={sound}
+            layout={layout}
+            layer={layer}
+            capsLock={keyboardLedState.caps_lock}
+            downKeys={downKeys}
+            onPress={onPress}
+            locks={{
+              num: keyboardLedState.num_lock,
+              caps: keyboardLedState.caps_lock,
+              scroll: keyboardLedState.scroll_lock,
+            }}
+            power={power}
+          />
         </div>
       </Panel>
     </div>
@@ -357,25 +675,19 @@ function KeyboardWrapper() {
   if (detached) return isVirtualKeyboardEnabled ? keyboard : null;
 
   return (
-    <div
-      className="transition-[margin] duration-[450ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
-      style={{
-        marginBottom: isVirtualKeyboardEnabled ? "0px" : `-${350}px`,
-      }}
-    >
-      <AnimatePresence>
-        {isVirtualKeyboardEnabled && (
-          <motion.div
-            initial={{ opacity: 0, y: "100%" }}
-            animate={{ opacity: 1, y: "0%" }}
-            exit={{ opacity: 0, y: "100%" }}
-            transition={{ duration: 0.45, ease: [0.32, 0.72, 0, 1] }}
-          >
-            {keyboard}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <AnimatePresence>
+      {isVirtualKeyboardEnabled && (
+        <motion.div
+          className="max-h-dvh scroll-pt-11 overflow-y-auto overscroll-contain"
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: "auto" }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={{ duration: 0.45, ease: [0.32, 0.72, 0, 1] }}
+        >
+          {keyboard}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
