@@ -1,7 +1,7 @@
 import { LuPause, LuPlay } from "react-icons/lu";
 
 import { cx } from "@/cva.config";
-import { ModelAgentIcon } from "@components/ModelAgentIcon";
+import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
 
 export interface AgentPointer {
   x: number;
@@ -83,12 +83,13 @@ export default function AgentOverlay({
           )}
           <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
         </span>
-        {!person && (
+        {person ? (
+          <ViewerSourceIcon source="person" className="h-4 w-4 shrink-0" />
+        ) : (
           <ModelAgentIcon
             model={modelName}
             agent={tokenName}
-            monochrome
-            className="h-3.5 w-3.5 shrink-0 text-white"
+            className="h-4 w-4 shrink-0"
           />
         )}
         <span className={cx("shrink-0 truncate font-semibold", person ? "pr-2" : "max-w-[55%]")}>

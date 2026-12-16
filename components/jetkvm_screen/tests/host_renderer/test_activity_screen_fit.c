@@ -47,8 +47,9 @@ static void check_home_row_fit(const char *layout)
     lv_area_t container_box, row_box;
     lv_obj_get_content_coords(objects.home_info_container, &container_box);
 
-    jetkvm_screen_activity_apply(3U, JETKVM_ACT_ICON_EYE, 0U, "", "12.4M",
-                                 "840k", "Tailscale", "None",
+    jetkvm_screen_activity_apply(3U, JETKVM_ACT_ICON_TAILSCALE,
+                                 JETKVM_ACT_ICON_TAILSCALE, 0U, "", "12.4M",
+                                 "840k", "Tailscale 100.64.0.12", "None",
                                  "TX 12.4M / RX 840k (SD)", false, false);
     lv_obj_update_layout(objects.home_screen);
     lv_obj_get_coords(row, &row_box);
@@ -62,9 +63,11 @@ static void check_home_row_fit(const char *layout)
     }
 
     jetkvm_screen_activity_apply(1U, JETKVM_ACT_ICON_GEMINI,
+                                 JETKVM_ACT_ICON_TAILSCALE,
                                  JETKVM_ACT_ICON_GEMINI,
                                  "Antigravity - Gemini 3.1 Pro", "24k", "31k",
-                                 "Tailscale", "Antigravity (Gemini 3.1 Pro)",
+                                 "Tailscale 100.64.0.12",
+                                 "Antigravity (Gemini 3.1 Pro)",
                                  "TX 24k / RX 31k (SD)", false, false);
     lv_obj_update_layout(objects.home_screen);
     lv_obj_get_coords(row, &row_box);
@@ -85,12 +88,18 @@ static void check_all_states(const char *layout)
         uint8_t icon;
         const char *text;
     } headers[] = {
-        {3U, JETKVM_ACT_ICON_EYE, "Tailscale"},
-        {3U, JETKVM_ACT_ICON_EYE, "Cloud"},
+        {3U, JETKVM_ACT_ICON_TAILSCALE, "Tailscale"},
+        {3U, JETKVM_ACT_ICON_CLOUD, "Cloud"},
         {3U, JETKVM_ACT_ICON_EYE, "LAN"},
+        {3U, JETKVM_ACT_ICON_HOTSPOT, "Hotspot"},
         {1U, JETKVM_ACT_ICON_GEMINI, "View"},
+        {1U, JETKVM_ACT_ICON_ANTIGRAVITY, "View"},
+        {1U, JETKVM_ACT_ICON_CODEX, "View"},
+        {1U, JETKVM_ACT_ICON_LOCAL, "View"},
+        {1U, JETKVM_ACT_ICON_MCP, "View"},
         {2U, JETKVM_ACT_ICON_CLAUDE, "Control"},
         {2U, JETKVM_ACT_ICON_OPENAI, "Control"},
+        {2U, JETKVM_ACT_ICON_CURSOR, "Control"},
         {0U, JETKVM_ACT_ICON_NONE, ""},
     };
     for (size_t i = 0; i < sizeof(headers) / sizeof(headers[0]); ++i) {

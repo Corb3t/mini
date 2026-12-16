@@ -7,12 +7,11 @@ import {
   LuSearch,
   LuShieldAlert,
   LuShieldCheck,
-  LuUser,
   LuX,
 } from "react-icons/lu";
 
 import { cx } from "@/cva.config";
-import { ModelAgentIcon } from "@components/ModelAgentIcon";
+import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 import {
   AuditEventRecord,
@@ -403,12 +402,12 @@ export default function AuditConsoleModal({
                   >
                     <span className="flex min-w-0 items-center gap-x-1">
                       {a.actorType === "person" ? (
-                        <LuUser className="h-3 w-3 shrink-0 text-emerald-500" />
+                        <ViewerSourceIcon source={a.source} className="h-3.5 w-3.5 shrink-0" />
                       ) : (
                         <ModelAgentIcon
                           model={a.model}
                           agent={a.agent}
-                          className="h-3 w-3 shrink-0"
+                          className="h-3.5 w-3.5 shrink-0"
                         />
                       )}
                       <span className="truncate font-medium">{a.model || a.agent}</span>
@@ -541,7 +540,7 @@ export default function AuditConsoleModal({
                     <td className="py-1.5 pr-2 align-top">
                       <div className="flex items-center gap-x-1.5">
                         {ev.actorType === "person" ? (
-                          <LuUser className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          <ViewerSourceIcon source={ev.source} className="h-3.5 w-3.5 shrink-0" />
                         ) : (
                           <ModelAgentIcon
                             model={ev.model}
@@ -551,8 +550,9 @@ export default function AuditConsoleModal({
                         )}
                         <span className="font-semibold">{ev.agent || ev.token || "System"}</span>
                         {ev.model && (
-                          <span className="rounded-xs bg-slate-200 px-1 text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
-                            {ev.model}
+                          <span className="inline-flex items-center gap-x-1 rounded-xs bg-slate-200 px-1 text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                            <ModelAgentIcon model={ev.model} className="h-3 w-3 shrink-0" />
+                            <span>{ev.model}</span>
                           </span>
                         )}
                       </div>

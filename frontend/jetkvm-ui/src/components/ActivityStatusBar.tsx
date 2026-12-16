@@ -3,7 +3,6 @@ import {
   LuActivity,
   LuArrowDown,
   LuArrowUp,
-  LuEye,
   LuHardDrive,
   LuShieldCheck,
 } from "react-icons/lu";
@@ -15,7 +14,7 @@ import AuditConsoleModal, {
   ActivityMinuteBucket,
   ActivityTotals,
 } from "@components/AuditConsoleModal";
-import { ModelAgentIcon } from "@components/ModelAgentIcon";
+import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
 import { useAgentStore, useRTCStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 import { AuditEventRecord } from "@/utils/auditChain";
@@ -228,7 +227,7 @@ export default function ActivityStatusBar() {
             className="h-3.5 w-3.5 shrink-0 opacity-80"
           />
         ) : (
-          <LuEye className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          <ViewerSourceIcon source={state?.viewer.source} className="h-3.5 w-3.5 shrink-0" />
         )}
         <span className="max-w-[200px] truncate font-medium">{viewerSummary}</span>
         {hasActiveAgent && (
@@ -341,14 +340,17 @@ export default function ActivityStatusBar() {
               Human Viewer
             </div>
             {state?.viewer.connected ? (
-              <div className="mt-0.5 flex items-center justify-between">
-                <span className="font-medium">
-                  {formatSourceLabel(state.viewer.source)}
-                  {state.viewer.peer && state.viewer.peer !== "cloud"
-                    ? ` (${state.viewer.peer})`
-                    : ""}
+              <div className="mt-0.5 flex items-center justify-between gap-x-2">
+                <span className="flex min-w-0 items-center gap-x-1.5 font-medium">
+                  <ViewerSourceIcon source={state.viewer.source} className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {formatSourceLabel(state.viewer.source)}
+                    {state.viewer.peer && state.viewer.peer !== "cloud"
+                      ? ` (${state.viewer.peer})`
+                      : ""}
+                  </span>
                 </span>
-                <span className="text-slate-500 dark:text-slate-400">
+                <span className="shrink-0 text-slate-500 dark:text-slate-400">
                   {formatDuration(state.viewer.connectedMs)}
                 </span>
               </div>

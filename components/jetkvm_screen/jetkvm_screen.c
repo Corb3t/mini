@@ -861,9 +861,12 @@ static void apply_cloud_state(const jetkvm_screen_state_t *state)
         break;
     case JETKVM_SCREEN_CLOUD_CONNECTED:
         s_cloud_blink_active = false;
-        set_visible(objects.cloud_status_icon, true);
-        lv_image_set_src(objects.cloud_status_icon, &img_cloud);
-        lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
+        if (state->activity_badge_kind == 0U ||
+            state->activity_icon_id == JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+            set_visible(objects.cloud_status_icon, true);
+            lv_image_set_src(objects.cloud_status_icon, &img_cloud);
+            lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
+        }
         break;
     }
     s_rendered_cloud_state = state->cloud_state;
@@ -1141,6 +1144,7 @@ static void apply_state(const jetkvm_screen_state_t *state)
     jetkvm_screen_usb_debugging_apply(state->usb_debugging_enabled, state->usb_debugging_active);
     jetkvm_screen_activity_apply(state->activity_badge_kind,
                                  state->activity_icon_id,
+                                 state->status_viewer_icon_id,
                                  state->status_agent_icon_id,
                                  state->home_activity, state->home_tx,
                                  state->home_rx, state->status_viewer,

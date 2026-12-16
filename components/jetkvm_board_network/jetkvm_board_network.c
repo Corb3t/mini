@@ -499,15 +499,46 @@ static uint8_t match_activity_icon(const char *text)
     if (contains_icase(text, "gemini") || contains_icase(text, "gemma")) {
         return JETKVM_SCREEN_ACTIVITY_ICON_GEMINI;
     }
+    if (contains_icase(text, "codex")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CODEX;
+    }
     if (contains_icase(text, "gpt") || contains_icase(text, "openai") ||
-        contains_icase(text, "codex") || contains_icase(text, "o1") ||
+        contains_icase(text, "chatgpt") || contains_icase(text, "o1") ||
         contains_icase(text, "o3") || contains_icase(text, "o4")) {
         return JETKVM_SCREEN_ACTIVITY_ICON_OPENAI;
     }
     if (contains_icase(text, "antigravity") || contains_icase(text, "agy")) {
         return JETKVM_SCREEN_ACTIVITY_ICON_ANTIGRAVITY;
     }
+    if (contains_icase(text, "cursor") || contains_icase(text, "windsurf") ||
+        contains_icase(text, "cline") || contains_icase(text, "roo") ||
+        contains_icase(text, "aider") || contains_icase(text, "copilot")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CURSOR;
+    }
+    if (contains_icase(text, "llama") || contains_icase(text, "ollama") ||
+        contains_icase(text, "deepseek") || contains_icase(text, "qwen") ||
+        contains_icase(text, "mistral") || contains_icase(text, "grok") ||
+        contains_icase(text, "local") || contains_icase(text, "lmstudio")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_LOCAL;
+    }
     return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+}
+
+static uint8_t viewer_source_icon_id(const char *source)
+{
+    if (source == NULL || source[0] == '\0') {
+        return JETKVM_SCREEN_ACTIVITY_ICON_EYE;
+    }
+    if (strcmp(source, "tailscale") == 0) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_TAILSCALE;
+    }
+    if (strcmp(source, "cloud") == 0) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CLOUD;
+    }
+    if (strcmp(source, "hotspot") == 0) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_HOTSPOT;
+    }
+    return JETKVM_SCREEN_ACTIVITY_ICON_EYE;
 }
 
 static uint8_t resolve_activity_icon_id(const char *model, const char *agent)
@@ -541,6 +572,7 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
     screen_copy_text(state->home_rx, sizeof(state->home_rx), rx_str);
 
     if (act.viewer_connected) {
+        state->status_viewer_icon_id = viewer_source_icon_id(act.viewer_source);
         if (strcmp(act.viewer_source, "cloud") == 0) {
             screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
                              "Cloud");
@@ -564,6 +596,7 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
                              tmp);
         }
     } else {
+        state->status_viewer_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;
         screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
                          "None");
     }
@@ -609,13 +642,16 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
         }
         if (act.viewer_connected) {
             state->activity_badge_kind = 3U;
-            state->activity_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_EYE;
+            state->activity_icon_id = state->status_viewer_icon_id;
             if (strcmp(act.viewer_source, "tailscale") == 0) {
                 screen_copy_text(state->header_status,
                                  sizeof(state->header_status), "Tailscale");
             } else if (strcmp(act.viewer_source, "cloud") == 0) {
                 screen_copy_text(state->header_status,
                                  sizeof(state->header_status), "Cloud");
+            } else if (strcmp(act.viewer_source, "hotspot") == 0) {
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), "Hotspot");
             } else {
                 screen_copy_text(state->header_status,
                                  sizeof(state->header_status), "LAN");

@@ -18,6 +18,7 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
                                          bool cloud_configured);
 void jetkvm_screen_activity_apply(uint8_t badge_kind,
                                   uint8_t icon_id,
+                                  uint8_t status_viewer_icon_id,
                                   uint8_t status_agent_icon_id,
                                   const char *home_activity,
                                   const char *home_tx,

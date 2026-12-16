@@ -23,6 +23,7 @@ static lv_obj_t *s_home_tx_icon;
 static lv_obj_t *s_home_tx_label;
 static lv_obj_t *s_home_rx_icon;
 static lv_obj_t *s_home_rx_label;
+static lv_obj_t *s_status_viewer_icon;
 static lv_obj_t *s_status_viewer;
 static lv_obj_t *s_status_agent_icon;
 static lv_obj_t *s_status_agent;
@@ -73,18 +74,6 @@ static lv_obj_t *create_status_container(lv_obj_t *parent, const char *headline)
     add_style_info_headline_label(title);
     lv_label_set_text(title, headline);
     return container;
-}
-
-static lv_obj_t *create_status_item(lv_obj_t *parent, const char *headline,
-                                    const char *initial_value)
-{
-    lv_obj_t *container = create_status_container(parent, headline);
-    lv_obj_t *value = lv_label_create(container);
-    lv_obj_set_pos(value, 0, 0);
-    lv_obj_set_size(value, LV_PCT(100), LV_SIZE_CONTENT);
-    add_style_info_content_label(value);
-    lv_label_set_text(value, initial_value);
-    return value;
 }
 
 static lv_obj_t *create_inline_row(lv_obj_t *parent, int32_t pad_col)
@@ -161,7 +150,18 @@ void jetkvm_screen_activity_init(void)
 
     if (objects.device_id_container != NULL && s_status_viewer == NULL) {
         lv_obj_t *list = lv_obj_get_parent(objects.device_id_container);
-        s_status_viewer = create_status_item(list, "Viewer", "None");
+        lv_obj_t *viewer_box = create_status_container(list, "Viewer");
+        lv_obj_t *viewer_row = create_inline_row(viewer_box, 5);
+        s_status_viewer_icon = lv_image_create(viewer_row);
+        lv_obj_set_size(s_status_viewer_icon, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_image_set_src(s_status_viewer_icon, &img_act_eye);
+        lv_obj_add_flag(s_status_viewer_icon, LV_OBJ_FLAG_HIDDEN);
+        s_status_viewer = lv_label_create(viewer_row);
+        lv_obj_set_width(s_status_viewer, 0);
+        lv_obj_set_height(s_status_viewer, LV_SIZE_CONTENT);
+        lv_obj_set_flex_grow(s_status_viewer, 1);
+        add_style_info_content_label(s_status_viewer);
+        lv_label_set_text(s_status_viewer, "None");
 
         lv_obj_t *agent_box = create_status_container(list, "MCP Agent");
         lv_obj_t *agent_row = create_inline_row(agent_box, 5);
@@ -227,14 +227,14 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
                                     lv_color_hex(0xffffffU), LV_PART_MAIN);
     }
 
-    if (!cloud_configured && objects.cloud_status_icon != NULL) {
+    if (objects.cloud_status_icon != NULL) {
         const lv_image_dsc_t *icon = jetkvm_activity_icon_image(icon_id);
         if (icon != NULL) {
             set_obj_visible(objects.cloud_status_icon, true);
             lv_image_set_src(objects.cloud_status_icon, icon);
             lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER,
                                  LV_PART_MAIN);
-        } else {
+        } else if (!cloud_configured) {
             set_obj_visible(objects.cloud_status_icon, false);
         }
     }
@@ -242,6 +242,7 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
 
 void jetkvm_screen_activity_apply(uint8_t badge_kind,
                                   uint8_t icon_id,
+                                  uint8_t status_viewer_icon_id,
                                   uint8_t status_agent_icon_id,
                                   const char *home_activity,
                                   const char *home_tx,
@@ -289,6 +290,12 @@ void jetkvm_screen_activity_apply(uint8_t badge_kind,
         }
     }
 
+    const lv_image_dsc_t *viewer_icon =
+        jetkvm_activity_icon_image(status_viewer_icon_id);
+    set_obj_visible(s_status_viewer_icon, viewer_icon != NULL);
+    if (viewer_icon != NULL) {
+        lv_image_set_src(s_status_viewer_icon, viewer_icon);
+    }
     set_label_if_changed(s_status_viewer,
                          status_viewer != NULL && status_viewer[0] != '\0' ?
                              status_viewer :

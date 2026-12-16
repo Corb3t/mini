@@ -144,9 +144,16 @@ typedef struct {
 #define JETKVM_SCREEN_ACTIVITY_ICON_ANTIGRAVITY 4U
 #define JETKVM_SCREEN_ACTIVITY_ICON_MCP 5U
 #define JETKVM_SCREEN_ACTIVITY_ICON_EYE 6U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CODEX 7U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CURSOR 8U
+#define JETKVM_SCREEN_ACTIVITY_ICON_LOCAL 9U
+#define JETKVM_SCREEN_ACTIVITY_ICON_TAILSCALE 10U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CLOUD 11U
+#define JETKVM_SCREEN_ACTIVITY_ICON_HOTSPOT 12U
 
     uint8_t activity_badge_kind;
     uint8_t activity_icon_id;
+    uint8_t status_viewer_icon_id;
     uint8_t status_agent_icon_id;
     char header_status[24];
     char home_activity[48];

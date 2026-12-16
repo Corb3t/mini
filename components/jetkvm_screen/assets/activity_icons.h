@@ -29,6 +29,12 @@ enum {
     JETKVM_ACT_ICON_ANTIGRAVITY = 4,
     JETKVM_ACT_ICON_MCP = 5,
     JETKVM_ACT_ICON_EYE = 6,
+    JETKVM_ACT_ICON_CODEX = 7,
+    JETKVM_ACT_ICON_CURSOR = 8,
+    JETKVM_ACT_ICON_LOCAL = 9,
+    JETKVM_ACT_ICON_TAILSCALE = 10,
+    JETKVM_ACT_ICON_CLOUD = 11,
+    JETKVM_ACT_ICON_HOTSPOT = 12,
 };
 
 extern const lv_image_dsc_t img_act_arrow_up;
@@ -39,5 +45,11 @@ extern const lv_image_dsc_t img_act_openai;
 extern const lv_image_dsc_t img_act_antigravity;
 extern const lv_image_dsc_t img_act_mcp;
 extern const lv_image_dsc_t img_act_eye;
+extern const lv_image_dsc_t img_act_codex;
+extern const lv_image_dsc_t img_act_cursor;
+extern const lv_image_dsc_t img_act_local;
+extern const lv_image_dsc_t img_act_tailscale;
+extern const lv_image_dsc_t img_act_cloud;
+extern const lv_image_dsc_t img_act_hotspot;
 
 const lv_image_dsc_t *jetkvm_activity_icon_image(uint8_t icon_id);
