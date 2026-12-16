@@ -1537,6 +1537,8 @@ typedef struct {
      *  from the local network and for a call that has no session. */
     bool session_through_tailscale;
     bool (*get_activity_state_json)(void *result_cjson, void *ctx);
+    bool (*get_audit_ledger_json)(const void *params_cjson, void *result_cjson,
+                                  void *ctx);
     void *activity_state_ctx;
 } jetkvm_control_context_t;
 

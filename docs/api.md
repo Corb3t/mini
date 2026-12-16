@@ -223,7 +223,7 @@ components/jetkvm_api/tests/test_api_reference.py --update
 <!-- methods:start -->
 ### View
 
-`getActivityState`, `getDeviceCapabilities`, `getDeviceHealth`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
+`getActivityState`, `getAuditLedger`, `getDeviceCapabilities`, `getDeviceHealth`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
 
 ### Control
 

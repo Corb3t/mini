@@ -2990,14 +2990,28 @@ static bool stub_activity_state(void *result_cjson, void *ctx)
     return cJSON_AddBoolToObject(root, "ok", true) != NULL;
 }
 
+static bool stub_audit_ledger(const void *params_cjson, void *result_cjson,
+                              void *ctx)
+{
+    (void)params_cjson;
+    cJSON *root = (cJSON *)result_cjson;
+    assert(ctx == (void *)0x1234);
+    return cJSON_AddBoolToObject(root, "verified", true) != NULL;
+}
+
 static void test_activity_state(void)
 {
     assert(!jetkvm_control_rpc_counts_as_activity("getActivityState"));
+    assert(!jetkvm_control_rpc_counts_as_activity("getAuditLedger"));
     expect_rpc(
         "{\"jsonrpc\":\"2.0\",\"method\":\"getActivityState\",\"id\":91}",
         "{\"jsonrpc\":\"2.0\",\"id\":91,\"result\":{\"viewer\":{\"connected\":false,\"source\":\"\",\"peer\":\"\",\"connectedMs\":0},\"network\":{\"txBps\":0,\"rxBps\":0},\"storageAudit\":{\"cardAvailable\":false,\"enabled\":false},\"agents\":[]}}");
+    expect_rpc(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getAuditLedger\",\"id\":93}",
+        "{\"jsonrpc\":\"2.0\",\"id\":93,\"result\":{\"chain\":{\"cardAvailable\":false,\"chainIntact\":true,\"verifiedLines\":0},\"events\":[],\"hasMore\":false}}");
     jetkvm_control_context_t ctx = {
         .get_activity_state_json = stub_activity_state,
+        .get_audit_ledger_json = stub_audit_ledger,
         .activity_state_ctx = (void *)0x1234,
     };
     char out[256];
@@ -3008,6 +3022,12 @@ static void test_activity_state(void)
                &ctx, (const uint8_t *)req, sizeof(req) - 1U, out, sizeof(out),
                &out_len) == JETKVM_CONTROL_RESPONSE_READY);
     assert(strcmp(out, "{\"jsonrpc\":\"2.0\",\"id\":92,\"result\":{\"ok\":true}}") == 0);
+    static const char ledger_req[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getAuditLedger\",\"params\":{\"limit\":10},\"id\":94}";
+    assert(jetkvm_control_handle_rpc_with_context(
+               &ctx, (const uint8_t *)ledger_req, sizeof(ledger_req) - 1U, out,
+               sizeof(out), &out_len) == JETKVM_CONTROL_RESPONSE_READY);
+    assert(strcmp(out, "{\"jsonrpc\":\"2.0\",\"id\":94,\"result\":{\"verified\":true}}") == 0);
 }
 
 int main(void)

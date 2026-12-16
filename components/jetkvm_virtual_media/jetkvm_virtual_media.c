@@ -4248,6 +4248,32 @@ static bool audit_upload_busy_locked(void)
            s_ctx.upload_close_pending;
 }
 
+static void audit_segment_path(uint8_t drive, uint8_t segment, char *out,
+                               size_t cap)
+{
+    if (segment == 0U) {
+        (void)snprintf(out, cap, "%u:/jetkvm/audit/activity.jsonl",
+                       (unsigned)drive);
+    } else {
+        (void)snprintf(out, cap, "%u:/jetkvm/audit/activity.jsonl.%u",
+                       (unsigned)drive, (unsigned)segment);
+    }
+}
+
+static uint8_t audit_count_segments_locked(void)
+{
+    uint8_t count = 0U;
+    for (uint8_t seg = 0U; seg < 4U; ++seg) {
+        char p[56];
+        FILINFO info = { 0 };
+        audit_segment_path(s_ctx.drive, seg, p, sizeof(p));
+        if (f_stat(p, &info) == FR_OK) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
                                             uint64_t *file_bytes_out,
                                             bool *card_available)
@@ -4277,15 +4303,11 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
 
     char dir_root[24];
     char dir_audit[32];
-    char path[48];
-    char prev_path[56];
+    char path[56];
     snprintf(dir_root, sizeof(dir_root), "%u:/jetkvm", (unsigned)s_ctx.drive);
     snprintf(dir_audit, sizeof(dir_audit), "%u:/jetkvm/audit",
              (unsigned)s_ctx.drive);
-    snprintf(path, sizeof(path), "%u:/jetkvm/audit/activity.jsonl",
-             (unsigned)s_ctx.drive);
-    snprintf(prev_path, sizeof(prev_path),
-             "%u:/jetkvm/audit/activity.prev.jsonl", (unsigned)s_ctx.drive);
+    audit_segment_path(s_ctx.drive, 0U, path, sizeof(path));
 
     esp_err_t err = mkdir_if_missing(dir_root);
     if (err == ESP_OK) {
@@ -4304,8 +4326,17 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
     }
     if (f_size(&file) > (FSIZE_t)(512U * 1024U)) {
         (void)f_close(&file);
-        (void)f_unlink(prev_path);
-        (void)f_rename(path, prev_path);
+        char oldest[56];
+        audit_segment_path(s_ctx.drive, 3U, oldest, sizeof(oldest));
+        (void)f_unlink(oldest);
+        for (int seg = 2; seg >= 0; --seg) {
+            char src_p[56];
+            char dst_p[56];
+            audit_segment_path(s_ctx.drive, (uint8_t)seg, src_p, sizeof(src_p));
+            audit_segment_path(s_ctx.drive, (uint8_t)(seg + 1), dst_p,
+                               sizeof(dst_p));
+            (void)f_rename(src_p, dst_p);
+        }
         memset(&file, 0, sizeof(file));
         fr = f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE);
         if (fr != FR_OK) {
@@ -4437,6 +4468,105 @@ esp_err_t jetkvm_virtual_media_read_audit_tail(char *buf, size_t cap,
             buf[0] = '\0';
         }
     }
+    if (out_len != NULL) {
+        *out_len = total;
+    }
+    return ESP_OK;
+}
+
+esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
+                                                  uint64_t offset,
+                                                  char *buf,
+                                                  size_t cap,
+                                                  size_t *out_len,
+                                                  uint64_t *seg_size_out,
+                                                  uint8_t *seg_count_out,
+                                                  bool *card_available)
+{
+    if (out_len != NULL) {
+        *out_len = 0U;
+    }
+    if (seg_size_out != NULL) {
+        *seg_size_out = 0U;
+    }
+    if (seg_count_out != NULL) {
+        *seg_count_out = 0U;
+    }
+    if (card_available != NULL) {
+        *card_available = false;
+    }
+    if (segment >= 4U || buf == NULL || cap < 2U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    buf[0] = '\0';
+    if (s_ctx.mutex == NULL ||
+        xSemaphoreTake(s_ctx.mutex, pdMS_TO_TICKS(25U)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (!s_ctx.initialized || !s_ctx.card_present ||
+        !s_ctx.filesystem_mounted || s_ctx.drive >= FF_VOLUMES) {
+        unlock_context();
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (card_available != NULL) {
+        *card_available = true;
+    }
+    if (audit_upload_busy_locked()) {
+        unlock_context();
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (seg_count_out != NULL) {
+        *seg_count_out = audit_count_segments_locked();
+    }
+
+    char path[56];
+    audit_segment_path(s_ctx.drive, segment, path, sizeof(path));
+    FIL file = { 0 };
+    FRESULT fr = f_open(&file, path, FA_READ);
+    if (fr == FR_NO_FILE || fr == FR_NO_PATH) {
+        unlock_context();
+        return ESP_OK;
+    }
+    if (fr != FR_OK) {
+        unlock_context();
+        return fat_result(fr);
+    }
+
+    FSIZE_t size = f_size(&file);
+    if (seg_size_out != NULL) {
+        *seg_size_out = (uint64_t)size;
+    }
+    if (offset >= (uint64_t)size) {
+        (void)f_close(&file);
+        unlock_context();
+        return ESP_OK;
+    }
+    if (offset > 0U) {
+        fr = f_lseek(&file, (FSIZE_t)offset);
+    }
+    uint8_t chunk[512];
+    size_t max_read = cap - 1U;
+    size_t total = 0U;
+    while (fr == FR_OK && total < max_read) {
+        size_t want = max_read - total;
+        if (want > sizeof(chunk)) {
+            want = sizeof(chunk);
+        }
+        UINT got = 0U;
+        fr = f_read(&file, chunk, (UINT)want, &got);
+        if (fr != FR_OK || got == 0U) {
+            break;
+        }
+        memcpy(buf + total, chunk, got);
+        total += got;
+    }
+    (void)f_close(&file);
+    unlock_context();
+    if (fr != FR_OK) {
+        buf[0] = '\0';
+        return fat_result(fr);
+    }
+    buf[total] = '\0';
     if (out_len != NULL) {
         *out_len = total;
     }

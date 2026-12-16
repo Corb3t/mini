@@ -1,11 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { LuActivity, LuArrowDown, LuArrowUp, LuEye, LuHardDrive } from "react-icons/lu";
+import {
+  LuActivity,
+  LuArrowDown,
+  LuArrowUp,
+  LuEye,
+  LuHardDrive,
+  LuShieldCheck,
+} from "react-icons/lu";
 
 import { cx } from "@/cva.config";
 import { useConnectionStatsStore } from "@/connection/store";
+import AuditConsoleModal, {
+  ActivityActorRollup,
+  ActivityMinuteBucket,
+  ActivityTotals,
+} from "@components/AuditConsoleModal";
 import { ModelAgentIcon } from "@components/ModelAgentIcon";
 import { useAgentStore, useRTCStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
+import { AuditEventRecord } from "@/utils/auditChain";
 
 interface ActivityViewer {
   connected: boolean;
@@ -33,32 +46,23 @@ interface ActivityStorageAudit {
   fileBytes?: number;
   flushedLines?: number;
   pendingBytes?: number;
+  segments?: number;
+  headSeq?: number;
+  headHash?: string;
+  droppedLines?: number;
   path?: string;
 }
 
-interface ActivityAgentEvent {
-  seq: number;
-  ageMs: number;
-  unixSec: number;
-  active: boolean;
-  inFlight: boolean;
-  persisted?: boolean;
-  token: string;
-  agent: string;
-  model: string;
-  client: string;
-  mcpClient: string;
-  role: string;
-  source: string;
-  peer: string;
-  input: boolean;
-  action: string;
-}
+type ActivityAgentEvent = AuditEventRecord;
 
 interface ActivityStateResult {
   viewer: ActivityViewer;
   network: ActivityNetwork;
   storageAudit: ActivityStorageAudit;
+  totals?: ActivityTotals;
+  actors?: ActivityActorRollup[];
+  series60s?: [number, number, number, number][];
+  series60m?: ActivityMinuteBucket[];
   agents: ActivityAgentEvent[];
 }
 
@@ -96,7 +100,7 @@ function formatSourceLabel(source: string): string {
 
 function formatEventTime(ev: ActivityAgentEvent): string {
   if (ev.inFlight) return "live";
-  if (ev.ageMs > 0) return `${formatDuration(ev.ageMs)} ago`;
+  if (ev.ageMs && ev.ageMs > 0) return `${formatDuration(ev.ageMs)} ago`;
   if (ev.unixSec > 1_700_000_000) {
     return new Date(ev.unixSec * 1000).toLocaleTimeString([], {
       hour: "2-digit",
@@ -115,6 +119,7 @@ export default function ActivityStatusBar() {
   const [state, setState] = useState<ActivityStateResult | null>(null);
   const [supported, setSupported] = useState(true);
   const [openPanel, setOpenPanel] = useState<"net" | "agents" | null>(null);
+  const [consoleOpen, setConsoleOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -306,6 +311,17 @@ export default function ActivityStatusBar() {
               {state.storageAudit.path}
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setOpenPanel(null);
+              setConsoleOpen(true);
+            }}
+            className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-x-1.5 rounded-sm bg-slate-900 px-2 py-1.5 font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+          >
+            <LuShieldCheck className="h-3.5 w-3.5" />
+            Open Audit & Traffic Console
+          </button>
         </div>
       )}
 
@@ -399,8 +415,29 @@ export default function ActivityStatusBar() {
           ) : (
             <div className="mt-1 text-slate-500 dark:text-slate-400">No MCP or API activity yet</div>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setOpenPanel(null);
+              setConsoleOpen(true);
+            }}
+            className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-x-1.5 rounded-sm bg-slate-900 px-2 py-1.5 font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+          >
+            <LuShieldCheck className="h-3.5 w-3.5" />
+            Open Audit & Traffic Console
+          </button>
         </div>
       )}
+
+      <AuditConsoleModal
+        open={consoleOpen}
+        onClose={() => setConsoleOpen(false)}
+        network={state?.network ?? null}
+        totals={state?.totals ?? null}
+        actors={state?.actors ?? []}
+        series60s={state?.series60s ?? []}
+        series60m={state?.series60m ?? []}
+      />
     </div>
   );
 }

@@ -5,9 +5,25 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "webrtc_activity.h"
+
+static void test_sha256_vectors(void)
+{
+    char hex[WEBRTC_ACTIVITY_HASH_HEX_CAP];
+    webrtc_activity_sha256_hex("", 0U, hex);
+    assert(strcmp(
+               hex,
+               "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") ==
+           0);
+    webrtc_activity_sha256_hex("abc", 3U, hex);
+    assert(strcmp(
+               hex,
+               "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") ==
+           0);
+}
 
 static void test_actor_and_model_resolution(void)
 {
@@ -48,81 +64,141 @@ static void test_actor_and_model_resolution(void)
     assert(actor.model[0] == '\0');
 }
 
-static void test_ring_view_vs_control_and_audit(void)
+static void test_ring_chain_hydration_and_tamper(void)
 {
     webrtc_activity_reset();
+    webrtc_transport_activity_snapshot_t *snap =
+        calloc(1U, sizeof(*snap));
+    assert(snap != NULL);
 
     webrtc_activity_record_t view_rec = {
         .now_ms = 5000U,
         .unix_sec = 1770000000LL,
+        .kind = "mcp",
+        .actor_type = "agent",
         .token_id = "tok_v",
         .token_name = "Antigravity View",
-        .client = "antigravity",
+        .client = "mcp",
         .role = "view",
-        .source = "lan",
-        .peer = "192.168.1.40",
+        .source = "tailscale",
+        .peer = "100.67.196.26",
         .header_agent = "Antigravity",
         .header_model = "Gemini 3.1 Pro",
+        .tool = "screenshot",
+        .target = "full",
         .action = "Took a screenshot",
         .is_input = false,
         .in_flight = true,
     };
-    uint32_t seq1 = webrtc_activity_record(&view_rec, NULL);
-    assert(seq1 != 0U);
+    uint32_t seq1 = webrtc_activity_begin_call(&view_rec, NULL);
+    assert(seq1 == 1U);
 
-    webrtc_transport_activity_snapshot_t snap;
-    webrtc_activity_get_snapshot_at(6000U, &snap);
-    assert(snap.has_active_agent);
-    assert(!snap.active_agent_is_input);
-    assert(snap.event_count == 1U);
-    assert(snap.events[0].in_flight);
-    assert(strcmp(snap.events[0].agent, "Antigravity") == 0);
-    assert(strcmp(snap.events[0].model, "Gemini 3.1 Pro") == 0);
+    webrtc_activity_get_snapshot_at(6000U, snap);
+    assert(snap->has_active_agent);
+    assert(!snap->active_agent_is_input);
+    assert(snap->event_count == 1U);
+    assert(snap->events[0].in_flight);
+    assert(snap->sd_pending_bytes == 0U);
 
-    webrtc_activity_end_call(seq1, 6500U);
-    webrtc_activity_get_snapshot_at(7000U, &snap);
-    assert(!snap.events[0].in_flight);
-    assert(snap.events[0].active);
+    webrtc_activity_finish_call(seq1, 6500U, 142U, 210U, 48312U, 200U, "ok",
+                                NULL, NULL, NULL);
+    webrtc_activity_get_snapshot_at(7000U, snap);
+    assert(!snap->events[0].in_flight);
+    assert(snap->events[0].active);
+    assert(snap->events[0].dur_ms == 142U);
+    assert(snap->events[0].resp_bytes == 48312U);
+    assert(strlen(snap->events[0].hash) == 64U);
 
     webrtc_activity_record_t ctrl_rec = view_rec;
     ctrl_rec.now_ms = 8000U;
     ctrl_rec.role = "control";
+    ctrl_rec.tool = "type_text";
+    ctrl_rec.target = "chars=12";
     ctrl_rec.action = "Typed text";
     ctrl_rec.is_input = true;
     ctrl_rec.in_flight = false;
-    (void)webrtc_activity_record(&ctrl_rec, NULL);
-    webrtc_activity_get_snapshot_at(9000U, &snap);
-    assert(snap.has_active_agent);
-    assert(snap.active_agent_is_input);
-    assert(snap.event_count == 2U);
+    ctrl_rec.dur_ms = 88U;
+    ctrl_rec.req_bytes = 96U;
+    ctrl_rec.resp_bytes = 512U;
+    uint32_t seq2 = webrtc_activity_record(&ctrl_rec, NULL);
+    assert(seq2 == 2U);
 
-    char buf[2048];
+    webrtc_activity_record_auth_denied(8500U, 1770000008LL, "mcp", 401U,
+                                       "tailscale", "100.67.196.26", "", "",
+                                       "curl/8.7", "Invalid API token");
+    webrtc_activity_record_auth_denied(9000U, 1770000009LL, "mcp", 401U,
+                                       "tailscale", "100.67.196.26", "", "",
+                                       "curl/8.7", "Invalid API token");
+    webrtc_activity_record_control(9200U, 1770000010LL, "Person took control",
+                                   true);
+
+    webrtc_activity_get_snapshot_at(9500U, snap);
+    assert(snap->totals.agent_calls == 3U);
+    assert(snap->totals.agent_view_calls == 2U);
+    assert(snap->totals.agent_input_calls == 1U);
+    assert(snap->totals.denied_calls == 2U);
+    assert(snap->totals.auth_denied_total == 2U);
+    assert(snap->totals.person_control_takes == 1U);
+
+    char buf[8192];
     uint32_t lines = 0U;
     size_t pending = webrtc_activity_peek_audit(buf, sizeof(buf) - 1U, &lines);
     assert(pending > 0U);
-    assert(lines == 2U);
+    assert(lines == 4U);
     buf[pending] = '\0';
-    assert(strstr(buf, "\"model\":\"Gemini 3.1 Pro\"") != NULL);
 
-    webrtc_activity_consume_audit(pending, lines, true, (uint64_t)pending);
-    webrtc_activity_get_snapshot_at(9500U, &snap);
-    assert(snap.sd_card_available);
-    assert(snap.sd_flushed_lines == 2U);
-    assert(snap.sd_pending_bytes == 0U);
+    webrtc_transport_chain_status_t st;
+    webrtc_activity_verify_jsonl(buf, pending, NULL, &st);
+    assert(st.chain_intact);
+    assert(st.verified_lines == 4U);
+    assert(st.first_seq == 1U);
+    assert(st.last_seq == 4U);
+
+    char tampered[8192];
+    memcpy(tampered, buf, pending + 1U);
+    char *hit = strstr(tampered, "chars=12");
+    assert(hit != NULL);
+    hit[7] = '9';
+    webrtc_activity_verify_jsonl(tampered, pending, NULL, &st);
+    assert(!st.chain_intact);
+    assert(st.broken_seq == 2U);
+
+    webrtc_activity_consume_audit(pending, lines, true, (uint64_t)pending, 1U);
+    webrtc_activity_get_snapshot_at(9600U, snap);
+    assert(snap->sd_card_available);
+    assert(snap->sd_flushed_lines == 4U);
+    assert(snap->sd_pending_bytes == 0U);
 
     webrtc_activity_reset();
     size_t hydrated = webrtc_activity_hydrate_jsonl(buf, pending);
-    assert(hydrated == 2U);
-    webrtc_activity_get_snapshot_at(10000U, &snap);
-    assert(snap.event_count == 2U);
-    assert(!snap.has_active_agent);
-    assert(snap.events[0].from_sd);
-    assert(strcmp(snap.events[0].model, "Gemini 3.1 Pro") == 0);
+    assert(hydrated == 4U);
+    uint32_t seq5 = webrtc_activity_record(&ctrl_rec, NULL);
+    assert(seq5 == 5U);
+
+    char next_buf[4096];
+    size_t next_len = webrtc_activity_peek_audit(next_buf, sizeof(next_buf) - 1U,
+                                                 &lines);
+    assert(lines == 1U);
+    next_buf[next_len] = '\0';
+
+    char combined[12288];
+    memcpy(combined, buf, pending);
+    memcpy(combined + pending, next_buf, next_len + 1U);
+    webrtc_activity_verify_jsonl(combined, pending + next_len, NULL, &st);
+    assert(st.chain_intact);
+    assert(st.verified_lines == 5U);
+    assert(st.last_seq == 5U);
+
+    free(snap);
 }
 
-static void test_rates_and_viewer(void)
+static void test_rates_viewer_and_minute_rollup(void)
 {
     webrtc_activity_reset();
+    webrtc_transport_activity_snapshot_t *snap =
+        calloc(1U, sizeof(*snap));
+    assert(snap != NULL);
+
     webrtc_activity_set_viewer(true, "tailscale", "100.64.0.12", 1000U);
     webrtc_activity_sample_rates(1000U);
 
@@ -131,35 +207,42 @@ static void test_rates_and_viewer(void)
     webrtc_activity_add_api_tx(25000U);
     webrtc_activity_add_api_rx(5000U);
 
-    webrtc_transport_activity_snapshot_t snap;
-    webrtc_activity_get_snapshot_at(2000U, &snap);
-    assert(snap.viewer_connected);
-    assert(strcmp(snap.viewer_source, "tailscale") == 0);
-    assert(strcmp(snap.viewer_peer, "100.64.0.12") == 0);
-    assert(snap.viewer_connected_ms == 1000U);
-    assert(snap.udp_tx_bps == 1000000U);
-    assert(snap.api_tx_bps == 200000U);
-    assert(snap.tx_bps == 1200000U);
-    assert(snap.rx_bps == 80000U);
+    webrtc_activity_get_snapshot_at(2000U, snap);
+    assert(snap->viewer_connected);
+    assert(strcmp(snap->viewer_source, "tailscale") == 0);
+    assert(strcmp(snap->viewer_peer, "100.64.0.12") == 0);
+    assert(snap->viewer_connected_ms == 1000U);
+    assert(snap->udp_tx_bps == 1000000U);
+    assert(snap->api_tx_bps == 200000U);
+    assert(snap->tx_bps == 1200000U);
+    assert(snap->rx_bps == 80000U);
+    assert(snap->totals.person_sessions == 1U);
+    assert(snap->series_60s_count == 1U);
 
-    assert(sizeof(webrtc_transport_activity_summary_t) <= 512U);
+    webrtc_activity_add_udp_tx(10000U);
+    webrtc_activity_sample_rates(62000U);
+    webrtc_activity_get_snapshot_at(62000U, snap);
+    assert(snap->series_60m_count == 1U);
+    assert(snap->series_60m[0].udp_tx_bytes == 135000U);
+
     webrtc_transport_activity_summary_t sum;
-    webrtc_activity_get_summary_at(2000U, &sum);
+    webrtc_activity_get_summary_at(62000U, &sum);
     assert(sum.viewer_connected);
     assert(strcmp(sum.viewer_source, "tailscale") == 0);
-    assert(sum.tx_bps == 1200000U);
-    assert(sum.rx_bps == 80000U);
 
-    webrtc_activity_set_viewer(false, "", "", 3000U);
-    webrtc_activity_get_snapshot_at(3000U, &snap);
-    assert(!snap.viewer_connected);
+    webrtc_activity_set_viewer(false, "", "", 65000U);
+    webrtc_activity_get_snapshot_at(65000U, snap);
+    assert(!snap->viewer_connected);
+
+    free(snap);
 }
 
 int main(void)
 {
+    test_sha256_vectors();
     test_actor_and_model_resolution();
-    test_ring_view_vs_control_and_audit();
-    test_rates_and_viewer();
+    test_ring_chain_hydration_and_tamper();
+    test_rates_viewer_and_minute_rollup();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

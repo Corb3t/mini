@@ -38,6 +38,15 @@ typedef struct {
     char header_ua[65];
     char peer_ip[48];
     uint32_t activity_seq;
+    int64_t start_us;
+    uint32_t req_bytes;
+    uint32_t resp_bytes;
+    uint16_t audit_status;
+    char audit_kind[12];
+    char audit_outcome[10];
+    char audit_tool[32];
+    char audit_target[48];
+    char audit_action[96];
     api_rpc_effects_t effects;
     int rpc_status;
     /* JETKVM_MEMORY_RPC_SCRATCH_BYTES in PSRAM: the reply of a method that
@@ -98,6 +107,12 @@ void api_report_activity(const api_call_t *call, const char *action,
 void api_report_activity_ex(api_call_t *call, const char *action,
                             const jetkvm_api_point_t *pointer, bool click,
                             const jetkvm_api_point_t *drag_from, bool is_input);
+
+void api_note_audit_detail(api_call_t *call, const char *tool,
+                           const char *target, const char *outcome,
+                           uint16_t status, const char *action);
+
+void api_add_resp_bytes(api_call_t *call, size_t bytes);
 
 /* One call of the terminal tool: sends `input` ("" for none) to the shell
  * on the connected computer, and waits for its output. true with the text,

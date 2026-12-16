@@ -103,6 +103,9 @@ bool rpc_get_local_version(const jetkvm_control_context_t *context,
 bool rpc_get_activity_state(const jetkvm_control_context_t *context,
                             const cJSON *params,
                             rpc_dispatch_result_t *dispatch);
+bool rpc_get_audit_ledger(const jetkvm_control_context_t *context,
+                          const cJSON *params,
+                          rpc_dispatch_result_t *dispatch);
 bool rpc_get_device_id(const jetkvm_control_context_t *context,
                        const cJSON *params, rpc_dispatch_result_t *dispatch);
 bool rpc_get_network_settings(const jetkvm_control_context_t *context,
