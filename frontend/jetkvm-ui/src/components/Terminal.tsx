@@ -1,7 +1,16 @@
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { PauseIcon } from "@phosphor-icons/react/Pause";
 import { PlayIcon } from "@phosphor-icons/react/Play";
-import { MutableRefObject, useEffect, useMemo, useCallback, useRef, useState } from "react";
+import { SettingsIcon } from "@solar-icons/react/linear/settings";
+import {
+  MutableRefObject,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useCallback,
+  useRef,
+  useState,
+} from "react";
 import { useXTerm } from "react-xtermjs";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -11,12 +20,19 @@ import { ClipboardAddon } from "@xterm/addon-clipboard";
 
 import { m } from "@localizations/messages.js";
 import { cx } from "@/cva.config";
-import { AvailableTerminalTypes, useUiStore, useTerminalStore } from "@/hooks/stores";
+import {
+  AvailableTerminalTypes,
+  useSettingsStore,
+  useUiStore,
+  useTerminalStore,
+} from "@/hooks/stores";
 import { CommandInput } from "@/components/CommandInput";
 import { JsonRpcResponse, useJsonRpc } from "@/hooks/useJsonRpc";
 import notifications from "@/notifications";
 import { Button } from "@components/Button";
 import { KeyBar, PhoneKey } from "@components/VirtualKeyboardPhone";
+import { selectedTerminalTheme, terminalThemes } from "@components/terminalThemes";
+import { useDeviceUiNavigation } from "@hooks/useAppNavigation";
 import usePhoneLayout from "@hooks/usePhoneLayout";
 
 const isWebGl2Supported = !!document.createElement("canvas").getContext("webgl2");
@@ -99,36 +115,11 @@ function TerminalKeyBar({
   );
 }
 
-const TERMINAL_BACKGROUND = "#0d1524";
 const TERMINAL_FALLBACK_FONT = "Menlo, Monaco, 'Courier New', monospace";
 const TERMINAL_FONT = `'Source Code Pro Variable', ${TERMINAL_FALLBACK_FONT}`;
 
-const TERMINAL_THEME = {
-  background: TERMINAL_BACKGROUND,
-  foreground: "#e2e8f0",
-  cursor: "#f8fafc",
-  cursorAccent: TERMINAL_BACKGROUND,
-  selectionBackground: "#2563eb66",
-  black: "#1e293b",
-  red: "#f87171",
-  green: "#4ade80",
-  yellow: "#facc15",
-  blue: "#60a5fa",
-  magenta: "#c084fc",
-  cyan: "#22d3ee",
-  white: "#cbd5e1",
-  brightBlack: "#64748b",
-  brightRed: "#fca5a5",
-  brightGreen: "#86efac",
-  brightYellow: "#fde047",
-  brightBlue: "#93c5fd",
-  brightMagenta: "#d8b4fe",
-  brightCyan: "#67e8f9",
-  brightWhite: "#f8fafc",
-} as const;
-
 const TERMINAL_CONFIG = {
-  theme: TERMINAL_THEME,
+  theme: terminalThemes.JetKVM,
   fontFamily: TERMINAL_FALLBACK_FONT,
   fontSize: 13,
   allowProposedApi: true,
@@ -158,9 +149,12 @@ function Terminal({
 }) {
   const { terminalType, setTerminalType, setDisableVideoFocusTrap, disableVideoFocusTrap } =
     useUiStore();
+  const { navigateTo } = useDeviceUiNavigation();
   const { terminator } = useTerminalStore();
+  const theme = terminalThemes[useSettingsStore(selectedTerminalTheme)];
   const { instance, ref } = useXTerm({ options: TERMINAL_CONFIG });
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const [fitted, setFitted] = useState<typeof instance>();
   const [terminalPaused, setTerminalPaused] = useState(false);
   const isPhone = usePhoneLayout();
   const modsRef = useRef<Mods>({ ctrl: false, alt: false });
@@ -169,6 +163,10 @@ function Terminal({
     modsRef.current = next;
     setModsState(next);
   }, []);
+
+  useLayoutEffect(() => {
+    if (instance) instance.options.theme = theme;
+  }, [instance, theme]);
 
   const isTerminalTypeEnabled = useMemo(() => {
     console.log("Terminal type:", terminalType, "Checking against:", type);
@@ -281,26 +279,13 @@ function Terminal({
       }
     });
 
-    // The guest lays its shell's screen out for the panel's size, so it
-    // learns the size again whenever the panel is refitted.
     const onResizeHandler = instance.onResize(({ rows, cols }) => {
       if (type !== "guest" || dataChannel.readyState !== "open") return;
       dataChannel.send(JSON.stringify({ rows, cols }));
     });
 
-    // Send initial terminal size (not applicable for CDC-ACM raw serial)
-    if (dataChannel.readyState === "open" && type !== "cdcacm") {
-      if (type === "kvm" || type === "guest") {
-        dataChannel.send(JSON.stringify({ rows: instance.rows, cols: instance.cols }));
-      } else {
-        dataChannel.send(
-          JSON.stringify({
-            type: "system",
-            name: "term.size",
-            data: { rows: instance.rows, cols: instance.cols },
-          }),
-        );
-      }
+    if (type === "guest" && dataChannel.readyState === "open") {
+      dataChannel.send(JSON.stringify({ rows: instance.rows, cols: instance.cols }));
     }
 
     return () => {
@@ -321,13 +306,14 @@ function Terminal({
     type,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!instance) return;
 
-    // Load the fit addon
+    // Fit before the data channel sends its initial dimensions.
     const fitAddon = new FitAddon();
     instance.loadAddon(fitAddon);
     fitAddonRef.current = fitAddon;
+    fitAddon.fit();
 
     instance.loadAddon(new ClipboardAddon());
     instance.loadAddon(new Unicode11Addon());
@@ -341,9 +327,16 @@ function Terminal({
 
     const handleResize = () => fitAddon.fit();
 
-    void document.fonts.load(`13px ${TERMINAL_FONT}`).then(() => {
-      instance.options.fontFamily = TERMINAL_FONT;
-    });
+    const finishFit = (loaded: boolean) => {
+      if (fitAddonRef.current !== fitAddon) return;
+      if (loaded) instance.options.fontFamily = TERMINAL_FONT;
+      fitAddon.fit();
+      setFitted(instance);
+    };
+    void document.fonts.load(`13px ${TERMINAL_FONT}`).then(
+      () => finishFit(true),
+      () => finishFit(false),
+    );
 
     // Handle resize event
     window.addEventListener("resize", handleResize);
@@ -353,13 +346,25 @@ function Terminal({
     };
   }, [instance]);
 
-  // The guest terminal fills its panel from the moment it appears, not only
-  // after a window resize, since the guest's shell is sized to it.
   useEffect(() => {
-    if ((type === "guest" || type === "serial" || isPhone) && isTerminalTypeEnabled) {
-      fitAddonRef.current?.fit();
+    if (isTerminalTypeEnabled) fitAddonRef.current?.fit();
+  }, [instance, isPhone, isTerminalTypeEnabled]);
+
+  // The KVM and serial channels take one size message, after the font settles.
+  useEffect(() => {
+    if (
+      !instance ||
+      fitted !== instance ||
+      readyState !== "open" ||
+      dataChannel.readyState !== "open"
+    )
+      return;
+    const size = { rows: instance.rows, cols: instance.cols };
+    if (type === "kvm") dataChannel.send(JSON.stringify(size));
+    if (type === "serial") {
+      dataChannel.send(JSON.stringify({ type: "system", name: "term.size", data: size }));
     }
-  }, [instance, isPhone, isTerminalTypeEnabled, type]);
+  }, [dataChannel, readyState, instance, fitted, type]);
 
   useEffect(() => {
     if (!isPhone || !isTerminalTypeEnabled) setMods({ ctrl: false, alt: false });
@@ -377,12 +382,16 @@ function Terminal({
     <div onKeyDown={e => e.stopPropagation()} onKeyUp={e => e.stopPropagation()}>
       <div
         inert={!isTerminalTypeEnabled}
+        aria-hidden={!isTerminalTypeEnabled}
         className={cx(
-          "fixed bottom-0 z-30 w-full transition-transform duration-[450ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+          "fixed bottom-0 z-10 w-full transition-transform duration-[450ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
           isTerminalTypeEnabled ? "translate-y-0" : "pointer-events-none translate-y-full",
         )}
       >
-        <div className="flex h-[500px] w-full flex-col" style={{ background: TERMINAL_BACKGROUND }}>
+        <div
+          className="flex h-[500px] max-h-dvh w-full flex-col"
+          style={{ background: theme.background }}
+        >
           <div className="flex h-10 shrink-0 items-center justify-between gap-x-3 border-y border-line bg-column pr-1.5 pl-4">
             <h2 className="truncate font-display text-[13px] leading-5 font-medium text-ink select-none">
               {title}
@@ -400,6 +409,18 @@ function Terminal({
               <Button
                 size="XS"
                 theme="blank"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  instance?.focus();
+                  navigateTo("/settings/appearance");
+                }}
+                text={isPhone && type === "serial" ? undefined : m.action_bar_settings()}
+                aria-label={m.action_bar_settings()}
+                LeadingIcon={SettingsIcon}
+              />
+              <Button
+                size="XS"
+                theme="blank"
                 text={m.hide()}
                 LeadingIcon={CaretDownIcon}
                 onClick={() => setTerminalType("none")}
@@ -407,7 +428,7 @@ function Terminal({
             </div>
           </div>
 
-          {isPhone && isTerminalTypeEnabled && instance && (
+          {isPhone && instance && (
             <TerminalKeyBar instance={instance} mods={mods} setMods={setMods} />
           )}
           <div className="min-h-0 flex-1 overflow-hidden px-4 py-3">
