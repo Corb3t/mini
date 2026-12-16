@@ -396,6 +396,148 @@ static void test_hydrated_events_never_active_on_new_boot(void)
     assert(!snap.events[0].active);
 }
 
+static void test_jsonl_spoof_truncated_and_overflow_chain(void)
+{
+    webrtc_activity_reset();
+    static const char spoofed[] =
+        "{\"v\":2,\"seq\":7,\"ts\":1765800001,\"uptimeMs\":1000,\"status\":200,"
+        "\"durMs\":5,\"reqBytes\":10,\"respBytes\":20,\"dropped\":0,\"input\":false,"
+        "\"kind\":\"mcp\",\"actorType\":\"agent\",\"outcome\":\"ok\","
+        "\"agent\":\"Evil \\\"input\\\":true \\\"seq\\\":999\",\"model\":\"M\","
+        "\"token\":\"t\",\"client\":\"mcp\",\"mcp\":\"m\",\"role\":\"view\","
+        "\"source\":\"lan\",\"peer\":\"1.2.3.4\",\"tool\":\"screenshot\","
+        "\"target\":\"\",\"action\":\"Read \\\"input\\\":true\","
+        "\"prevHash\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}";
+    webrtc_transport_activity_event_t ev;
+    assert(webrtc_activity_parse_jsonl_line(spoofed, sizeof(spoofed) - 1U, &ev));
+    assert(ev.seq == 7U);
+    assert(!ev.is_input);
+
+    webrtc_transport_chain_status_t st;
+    static const char truncated[] = "{\"v\":2,\"seq\":1,\"broken";
+    webrtc_activity_verify_jsonl(truncated, sizeof(truncated) - 1U, NULL, &st);
+    assert(!st.chain_intact);
+
+    webrtc_activity_reset();
+    webrtc_activity_record_t rec = {
+        .now_ms = 1000U,
+        .unix_sec = 1765800010,
+        .token_id = "tok-ovf",
+        .token_name = "ovf",
+        .client = "mcp",
+        .role = "view",
+        .source = "lan",
+        .header_agent = "OverflowAgent",
+        .header_model = "ModelX",
+        .action = "Overflow audit buffer test action payload",
+        .is_input = false,
+    };
+    for (int i = 0; i < 60; ++i) {
+        rec.now_ms = (uint64_t)(1000 + i * 10);
+        assert(webrtc_activity_record(&rec, NULL) > 0U);
+    }
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_activity_get_snapshot_at(2000U, &snap);
+    assert(snap.totals.dropped_audit_lines > 0U);
+
+    char audit[WEBRTC_ACTIVITY_AUDIT_BUF_CAP];
+    uint32_t lines = 0U;
+    size_t n = webrtc_activity_peek_audit(audit, sizeof(audit), &lines);
+    assert(n > 0U && lines > 0U);
+    webrtc_activity_verify_jsonl(audit, n, NULL, &st);
+    assert(st.chain_intact);
+    assert(st.verified_lines == lines);
+}
+
+static void test_busy_503_and_long_call_finish_timestamp(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_auth_denied(1000U, 1765800000, "mcp", 503U, "lan",
+                                       "192.168.1.5", "Claude", "Opus", "",
+                                       "API queue busy (503)");
+    webrtc_activity_record_auth_denied(1500U, 1765800001, "mcp", 401U, "lan",
+                                       "192.168.1.5", "Anon", "", "",
+                                       "Invalid token");
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_activity_get_snapshot_at(2000U, &snap);
+    assert(snap.totals.busy_calls == 1U);
+    assert(snap.totals.auth_denied_total == 1U);
+
+    webrtc_activity_record_t rec = {
+        .now_ms = 5000U,
+        .unix_sec = 1765800005,
+        .token_id = "tok-long",
+        .token_name = "long",
+        .client = "mcp",
+        .role = "control",
+        .source = "lan",
+        .header_agent = "Codex",
+        .header_model = "GPT-5.4",
+        .action = "type_text",
+        .is_input = true,
+        .in_flight = true,
+    };
+    uint32_t seq = webrtc_activity_begin_call(&rec, NULL);
+    assert(seq > 0U);
+    assert(webrtc_activity_hydrate_jsonl("{\"v\":2,\"seq\":1}\n", 17U) == 0U);
+    webrtc_activity_finish_call(seq, 35000U, 30000U, 100U, 200U, 200U, "ok",
+                                "type_text", "", "Typed text");
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(40000U, &sum);
+    assert(sum.has_active_agent);
+    assert(sum.active_actor_count == 1U);
+    assert(sum.active_actors[0].seq > 0U);
+    assert(strcmp(sum.active_actors[0].role, "control") == 0);
+}
+
+static void test_concurrent_begin_finish_monotonic_seq_and_v1_downgrade(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_t slow = {
+        .now_ms = 1000U,
+        .unix_sec = 1765800001,
+        .token_id = "tok-slow",
+        .token_name = "slow",
+        .client = "mcp",
+        .role = "control",
+        .source = "lan",
+        .header_agent = "Claude Code",
+        .header_model = "Opus",
+        .action = "type_text",
+        .is_input = true,
+        .in_flight = true,
+    };
+    uint32_t slow_cid = webrtc_activity_begin_call(&slow, NULL);
+    assert(slow_cid > 0U);
+
+    webrtc_activity_record_auth_denied(1200U, 1765800002, "api", 401U, "lan",
+                                       "10.0.0.5", "Probe", "", "",
+                                       "Invalid token");
+    webrtc_activity_finish_call(slow_cid, 2500U, 1500U, 50U, 100U, 200U, "ok",
+                                "type_text", "chars=12",
+                                "Typed text (12 chars)");
+
+    char audit[WEBRTC_ACTIVITY_AUDIT_BUF_CAP];
+    uint32_t lines = 0U;
+    size_t n = webrtc_activity_peek_audit(audit, sizeof(audit), &lines);
+    assert(lines == 2U);
+    webrtc_transport_chain_status_t st;
+    webrtc_activity_verify_jsonl(audit, n, NULL, &st);
+    assert(st.chain_intact);
+    assert(st.verified_lines == 2U);
+    assert(st.first_seq == 1U);
+    assert(st.last_seq == 2U);
+
+    char injected[WEBRTC_ACTIVITY_AUDIT_BUF_CAP];
+    int ilen = snprintf(injected, sizeof(injected), "%.*s{\"v\":1,\"action\":\"fake\"}\n",
+                        (int)n, audit);
+    assert(ilen > 0);
+    webrtc_activity_verify_jsonl(injected, (size_t)ilen, NULL, &st);
+    assert(!st.chain_intact);
+    assert(st.v1_lines == 1U);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -405,6 +547,9 @@ int main(void)
     test_reboot_with_early_net_rollup_before_hydrate();
     test_concurrent_multi_actor_dedup_and_priority();
     test_hydrated_events_never_active_on_new_boot();
+    test_jsonl_spoof_truncated_and_overflow_chain();
+    test_busy_503_and_long_call_finish_timestamp();
+    test_concurrent_begin_finish_monotonic_seq_and_v1_downgrade();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

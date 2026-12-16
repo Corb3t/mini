@@ -681,10 +681,9 @@ static bool tool_type_text(tool_run_t *run)
             }
         }
         if (pass == 0) {
-            char shown[200];
-            char action[220];
-            jetkvm_api_action_text(text, shown, sizeof(shown));
-            snprintf(action, sizeof(action), "Typed “%s”", shown);
+            char action[64];
+            snprintf(action, sizeof(action), "Typed text (%u chars)",
+                     (unsigned)characters);
             activity(run, action);
         } else if (step_count > 0 && !run_keys(run, steps, step_count)) {
             return false;
@@ -819,10 +818,9 @@ static bool tool_paste_text(tool_run_t *run)
     if (!taken) {
         return false;
     }
-    char shown[200];
-    char action[220];
-    jetkvm_api_action_text(text, shown, sizeof(shown));
-    snprintf(action, sizeof(action), "Pasted “%s”", shown);
+    char action[64];
+    snprintf(action, sizeof(action), "Pasted text (%u chars)",
+             (unsigned)strlen(text));
     activity(run, action);
 
     const char *keys = NULL;
@@ -1235,7 +1233,7 @@ static const tool_t TOOLS[] = {
         },
     },
     {
-        .name = "audit_query", .role = JETKVM_API_ROLE_VIEW,
+        .name = "audit_query", .role = JETKVM_API_ROLE_ADMIN,
         .run = tool_audit_query,
         .description = "Query and cryptographically verify the JetKVM "
             "hash-chained activity and security audit ledger.",

@@ -90,11 +90,15 @@ static EXT_RAM_BSS_ATTR webrtc_transport_net_sample_t
 static EXT_RAM_BSS_ATTR webrtc_transport_net_minute_t
     s_series_60m[WEBRTC_ACTIVITY_SERIES_60M_CAP];
 static EXT_RAM_BSS_ATTR char s_audit_buf[WEBRTC_ACTIVITY_AUDIT_BUF_CAP];
+static EXT_RAM_BSS_ATTR char s_audit_line_buf[1536];
+static EXT_RAM_BSS_ATTR webrtc_transport_activity_event_t
+    s_early_ring[WEBRTC_ACTIVITY_RING_CAP];
 
 static size_t s_ring_head;
 static size_t s_ring_count;
 static uint32_t s_in_flight_count;
 static uint32_t s_next_seq = 1U;
+static uint32_t s_next_call_id = 1U;
 static char s_chain_hash[WEBRTC_ACTIVITY_HASH_HEX_CAP];
 static bool s_chain_initialized;
 static bool s_hydrated;
@@ -502,76 +506,88 @@ static void update_stats_locked(const webrtc_transport_activity_event_t *ev)
 static void queue_audit_line_locked(webrtc_transport_activity_event_t *ev)
 {
     ensure_chain_init_locked();
+    uint32_t assigned_seq = ev->seq;
+    if (assigned_seq == 0U) {
+        assigned_seq = s_next_seq;
+        if (assigned_seq == 0U) {
+            assigned_seq = 1U;
+        }
+    }
     ev->dropped_before = s_dropped_since_last_line;
     memcpy(ev->prev_hash, s_chain_hash, sizeof(ev->prev_hash));
 
-    char line[896];
+    char *line = s_audit_line_buf;
+    const size_t line_cap = sizeof(s_audit_line_buf);
     int n = snprintf(
-        line, sizeof(line),
+        line, line_cap,
         "{\"v\":2,\"seq\":%" PRIu32 ",\"ts\":%" PRId64 ",\"uptimeMs\":%" PRIu64
         ",\"status\":%u,\"durMs\":%" PRIu32 ",\"reqBytes\":%" PRIu32
         ",\"respBytes\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"input\":%s",
-        ev->seq, ev->unix_sec, ev->at_ms, (unsigned)ev->status, ev->dur_ms,
+        assigned_seq, ev->unix_sec, ev->at_ms, (unsigned)ev->status, ev->dur_ms,
         ev->req_bytes, ev->resp_bytes, ev->dropped_before,
         ev->is_input ? "true" : "false");
-    if (n < 0 || (size_t)n >= sizeof(line)) {
+    if (n < 0 || (size_t)n >= line_cap) {
+        ++s_totals.dropped_audit_lines;
+        ++s_dropped_since_last_line;
         return;
     }
     size_t pos = (size_t)n;
-    pos = append_json_field(line, sizeof(line), pos, "kind", ev->kind, true);
-    pos = append_json_field(line, sizeof(line), pos, "actorType",
+    pos = append_json_field(line, line_cap, pos, "kind", ev->kind, true);
+    pos = append_json_field(line, line_cap, pos, "actorType",
                             ev->actor_type, true);
-    pos = append_json_field(line, sizeof(line), pos, "outcome", ev->outcome,
+    pos = append_json_field(line, line_cap, pos, "outcome", ev->outcome,
                             true);
-    pos = append_json_field(line, sizeof(line), pos, "agent", ev->agent, true);
-    pos = append_json_field(line, sizeof(line), pos, "model", ev->model, true);
-    pos = append_json_field(line, sizeof(line), pos, "token", ev->token, true);
-    pos = append_json_field(line, sizeof(line), pos, "client", ev->client,
+    pos = append_json_field(line, line_cap, pos, "agent", ev->agent, true);
+    pos = append_json_field(line, line_cap, pos, "model", ev->model, true);
+    pos = append_json_field(line, line_cap, pos, "token", ev->token, true);
+    pos = append_json_field(line, line_cap, pos, "client", ev->client,
                             true);
-    pos = append_json_field(line, sizeof(line), pos, "mcp", ev->mcp_client,
+    pos = append_json_field(line, line_cap, pos, "mcp", ev->mcp_client,
                             true);
-    pos = append_json_field(line, sizeof(line), pos, "role", ev->role, true);
-    pos = append_json_field(line, sizeof(line), pos, "source", ev->source,
+    pos = append_json_field(line, line_cap, pos, "role", ev->role, true);
+    pos = append_json_field(line, line_cap, pos, "source", ev->source,
                             true);
-    pos = append_json_field(line, sizeof(line), pos, "peer", ev->peer, true);
-    pos = append_json_field(line, sizeof(line), pos, "tool", ev->tool, true);
-    pos = append_json_field(line, sizeof(line), pos, "target", ev->target,
+    pos = append_json_field(line, line_cap, pos, "peer", ev->peer, true);
+    pos = append_json_field(line, line_cap, pos, "tool", ev->tool, true);
+    pos = append_json_field(line, line_cap, pos, "target", ev->target,
                             true);
-    pos = append_json_field(line, sizeof(line), pos, "action", ev->action,
+    pos = append_json_field(line, line_cap, pos, "action", ev->action,
                             true);
-    pos = append_json_field(line, sizeof(line), pos, "prevHash", ev->prev_hash,
+    pos = append_json_field(line, line_cap, pos, "prevHash", ev->prev_hash,
                             true);
-    if (pos + 80U >= sizeof(line)) {
+    if (pos + 80U >= line_cap) {
+        ++s_totals.dropped_audit_lines;
+        ++s_dropped_since_last_line;
         return;
     }
 
-    webrtc_activity_sha256_hex(line, pos, ev->hash);
-    memcpy(s_chain_hash, ev->hash, sizeof(s_chain_hash));
-    s_dropped_since_last_line = 0U;
+    char computed_hash[WEBRTC_ACTIVITY_HASH_HEX_CAP];
+    webrtc_activity_sha256_hex(line, pos, computed_hash);
 
-    n = snprintf(line + pos, sizeof(line) - pos, ",\"hash\":\"%s\"}\n",
-                 ev->hash);
-    if (n < 0 || pos + (size_t)n >= sizeof(line)) {
+    n = snprintf(line + pos, line_cap - pos, ",\"hash\":\"%s\"}\n",
+                 computed_hash);
+    if (n < 0 || pos + (size_t)n >= line_cap) {
+        ++s_totals.dropped_audit_lines;
+        ++s_dropped_since_last_line;
         return;
     }
     pos += (size_t)n;
-    if (pos >= WEBRTC_ACTIVITY_AUDIT_BUF_CAP) {
-        return;
-    }
-    while (s_audit_len + pos > WEBRTC_ACTIVITY_AUDIT_BUF_CAP) {
-        char *nl = memchr(s_audit_buf, '\n', s_audit_len);
-        if (nl == NULL) {
-            s_audit_len = 0U;
-            ++s_totals.dropped_audit_lines;
-            ++s_dropped_since_last_line;
-            break;
-        }
-        size_t drop = (size_t)(nl - s_audit_buf) + 1U;
-        memmove(s_audit_buf, s_audit_buf + drop, s_audit_len - drop);
-        s_audit_len -= drop;
+    if (pos >= WEBRTC_ACTIVITY_AUDIT_BUF_CAP ||
+        s_audit_len + pos > WEBRTC_ACTIVITY_AUDIT_BUF_CAP) {
         ++s_totals.dropped_audit_lines;
         ++s_dropped_since_last_line;
+        return;
     }
+    if (ev->seq == 0U) {
+        ev->seq = assigned_seq;
+        s_next_seq = assigned_seq + 1U;
+        if (s_next_seq == 0U) {
+            s_next_seq = 1U;
+        }
+    }
+    memcpy(ev->hash, computed_hash, sizeof(ev->hash));
+    memcpy(s_chain_hash, computed_hash, sizeof(s_chain_hash));
+    s_dropped_since_last_line = 0U;
     memcpy(s_audit_buf + s_audit_len, line, pos);
     s_audit_len += pos;
 }
@@ -590,6 +606,7 @@ void webrtc_activity_reset(void)
     s_ring_count = 0U;
     s_in_flight_count = 0U;
     s_next_seq = 1U;
+    s_next_call_id = 1U;
     memcpy(s_chain_hash, GENESIS_HASH, sizeof(s_chain_hash));
     s_chain_initialized = true;
     s_hydrated = false;
@@ -727,9 +744,9 @@ static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
     webrtc_activity_actor_t actor = { 0 };
     resolve_actor_locked(&actor_in, &actor, rec->now_ms);
 
-    uint32_t seq = s_next_seq++;
-    if (seq == 0U) {
-        seq = s_next_seq++;
+    uint32_t cid = s_next_call_id++;
+    if (cid == 0U) {
+        cid = s_next_call_id++;
     }
     webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
     if (s_ring_count == WEBRTC_ACTIVITY_RING_CAP && slot->in_flight &&
@@ -737,7 +754,8 @@ static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
         --s_in_flight_count;
     }
     memset(slot, 0, sizeof(*slot));
-    slot->seq = seq;
+    slot->seq = 0U;
+    slot->call_id = cid;
     slot->at_ms = rec->now_ms;
     slot->unix_sec = rec->unix_sec;
     slot->is_input = rec->is_input;
@@ -787,7 +805,7 @@ static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
     if (actor_out != NULL) {
         *actor_out = actor;
     }
-    return seq;
+    return (finalize_now && slot->seq != 0U) ? slot->seq : cid;
 }
 
 uint32_t webrtc_activity_record(const webrtc_activity_record_t *rec,
@@ -825,7 +843,6 @@ void webrtc_activity_finish_call(uint32_t seq,
                                  const char *target_override,
                                  const char *action_override)
 {
-    (void)now_ms;
     if (seq == 0U) {
         return;
     }
@@ -833,12 +850,19 @@ void webrtc_activity_finish_call(uint32_t seq,
     for (size_t i = 0U; i < s_ring_count; ++i) {
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
-        if (s_ring[idx].seq == seq) {
+        if (s_ring[idx].call_id == seq) {
             webrtc_transport_activity_event_t *ev = &s_ring[idx];
             if (ev->in_flight && s_in_flight_count > 0U) {
                 --s_in_flight_count;
             }
             ev->in_flight = false;
+            if (now_ms > 0U) {
+                ev->at_ms = now_ms;
+            }
+            int64_t u = act_unix_sec();
+            if (u > 0) {
+                ev->unix_sec = u;
+            }
             ev->dur_ms = dur_ms;
             if (req_bytes > 0U) {
                 ev->req_bytes = req_bytes;
@@ -873,7 +897,6 @@ void webrtc_activity_finish_call(uint32_t seq,
 
 void webrtc_activity_end_call(uint32_t seq, uint64_t now_ms)
 {
-    (void)now_ms;
     if (seq == 0U) {
         return;
     }
@@ -881,11 +904,18 @@ void webrtc_activity_end_call(uint32_t seq, uint64_t now_ms)
     for (size_t i = 0U; i < s_ring_count; ++i) {
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
-        if (s_ring[idx].seq == seq) {
+        if (s_ring[idx].call_id == seq) {
             if (s_ring[idx].in_flight && s_in_flight_count > 0U) {
                 --s_in_flight_count;
             }
             s_ring[idx].in_flight = false;
+            if (now_ms > 0U) {
+                s_ring[idx].at_ms = now_ms;
+            }
+            int64_t u = act_unix_sec();
+            if (u > 0) {
+                s_ring[idx].unix_sec = u;
+            }
             if (s_ring[idx].hash[0] == '\0') {
                 update_stats_locked(&s_ring[idx]);
                 queue_audit_line_locked(&s_ring[idx]);
@@ -908,7 +938,9 @@ void webrtc_activity_record_auth_denied(uint64_t now_ms,
                                         const char *action)
 {
     ACT_LOCK();
-    ++s_totals.auth_denied_total;
+    if (status != 503U) {
+        ++s_totals.auth_denied_total;
+    }
     if (status == 401U && s_last_auth_denied_ms != 0U &&
         now_ms >= s_last_auth_denied_ms &&
         (now_ms - s_last_auth_denied_ms) < 2000U) {
@@ -1321,8 +1353,10 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
     out->denied_calls = s_totals.denied_calls;
 
     typedef struct {
+        uint32_t seq;
         bool is_input;
         bool in_flight;
+        char role[WEBRTC_ACTIVITY_ROLE_CAP];
         char agent[WEBRTC_ACTIVITY_NAME_CAP];
         char token[WEBRTC_ACTIVITY_NAME_CAP];
         char model[WEBRTC_ACTIVITY_NAME_CAP];
@@ -1374,8 +1408,10 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
             cands[found].in_flight = cands[found].in_flight || ev->in_flight;
         } else if (cand_count < sizeof(cands) / sizeof(cands[0])) {
             memset(&cands[cand_count], 0, sizeof(cands[cand_count]));
+            cands[cand_count].seq = ev->seq;
             cands[cand_count].is_input = ev->is_input;
             cands[cand_count].in_flight = ev->in_flight;
+            memcpy(cands[cand_count].role, ev->role, sizeof(ev->role));
             memcpy(cands[cand_count].agent, ev->agent, sizeof(ev->agent));
             memcpy(cands[cand_count].token, ev->token, sizeof(ev->token));
             memcpy(cands[cand_count].model, ev->model, sizeof(ev->model));
@@ -1413,8 +1449,11 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
                             cand_count :
                             WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX;
         for (size_t i = 0U; i < copy_n; ++i) {
+            out->active_actors[i].seq = cands[i].seq;
             out->active_actors[i].is_input = cands[i].is_input;
             out->active_actors[i].in_flight = cands[i].in_flight;
+            snprintf(out->active_actors[i].role,
+                     sizeof(out->active_actors[i].role), "%s", cands[i].role);
             const char *name = cands[i].agent[0] != '\0' ? cands[i].agent :
                                                            cands[i].token;
             snprintf(out->active_actors[i].agent,
@@ -1511,6 +1550,69 @@ void webrtc_activity_set_sd_status(bool card_available, uint64_t file_bytes,
     ACT_UNLOCK();
 }
 
+static const char *find_top_level_key(const char *line, size_t len,
+                                      const char *key)
+{
+    size_t klen = strlen(key);
+    const char *end = line + len;
+    const char *p = line;
+    int depth = 0;
+    bool expect_key = false;
+
+    while (p < end) {
+        char c = *p;
+        if (c == '{' || c == '[') {
+            ++depth;
+            if (depth == 1 && c == '{') {
+                expect_key = true;
+            }
+            ++p;
+        } else if (c == '}' || c == ']') {
+            --depth;
+            expect_key = false;
+            ++p;
+        } else if (c == ',') {
+            if (depth == 1) {
+                expect_key = true;
+            }
+            ++p;
+        } else if (c == '"') {
+            const char *str_start = p + 1;
+            ++p;
+            while (p < end && *p != '"') {
+                if (*p == '\\' && p + 1 < end) {
+                    p += 2;
+                } else {
+                    ++p;
+                }
+            }
+            if (p >= end) {
+                return NULL;
+            }
+            size_t slen = (size_t)(p - str_start);
+            ++p;
+            if (depth == 1 && expect_key) {
+                expect_key = false;
+                while (p < end && (*p == ' ' || *p == '\t')) {
+                    ++p;
+                }
+                if (p < end && *p == ':') {
+                    ++p;
+                    while (p < end && (*p == ' ' || *p == '\t')) {
+                        ++p;
+                    }
+                    if (slen == klen && memcmp(str_start, key, klen) == 0) {
+                        return p;
+                    }
+                }
+            }
+        } else {
+            ++p;
+        }
+    }
+    return NULL;
+}
+
 static bool extract_json_string(const char *line, size_t len, const char *key,
                                 char *out, size_t cap)
 {
@@ -1518,64 +1620,53 @@ static bool extract_json_string(const char *line, size_t len, const char *key,
         return false;
     }
     out[0] = '\0';
-    char pat[32];
-    int pn = snprintf(pat, sizeof(pat), "\"%s\":\"", key);
-    if (pn <= 0 || (size_t)pn >= sizeof(pat)) {
+    const char *val = find_top_level_key(line, len, key);
+    const char *end = line + len;
+    if (val == NULL || val >= end || *val != '"') {
         return false;
     }
-    const char *end = line + len;
-    const char *p = line;
-    while ((size_t)(end - p) >= (size_t)pn) {
-        if (memcmp(p, pat, (size_t)pn) == 0) {
-            p += pn;
-            size_t o = 0U;
-            while (p < end && *p != '"') {
-                char c = *p++;
-                if (c == '\\' && p < end) {
-                    c = *p++;
-                }
-                if (o + 1U < cap) {
-                    out[o++] = c;
-                }
-            }
-            out[o] = '\0';
-            return true;
+    const char *p = val + 1;
+    size_t o = 0U;
+    while (p < end && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && p < end) {
+            c = *p++;
         }
-        ++p;
+        if (o + 1U < cap) {
+            out[o++] = c;
+        }
     }
-    return false;
+    out[o] = '\0';
+    return p < end && *p == '"';
 }
 
 static int64_t extract_json_i64(const char *line, size_t len, const char *key)
 {
-    char pat[32];
-    int pn = snprintf(pat, sizeof(pat), "\"%s\":", key);
-    if (pn <= 0 || (size_t)pn >= sizeof(pat)) {
+    const char *val = find_top_level_key(line, len, key);
+    const char *end = line + len;
+    if (val == NULL || val >= end) {
         return 0;
     }
-    const char *end = line + len;
-    for (const char *p = line; (size_t)(end - p) >= (size_t)pn; ++p) {
-        if (memcmp(p, pat, (size_t)pn) == 0) {
-            return strtoll(p + pn, NULL, 10);
-        }
+    if (*val != '-' && (*val < '0' || *val > '9')) {
+        return 0;
     }
-    return 0;
+    char numbuf[32];
+    size_t n = 0U;
+    while (val + n < end && n + 1U < sizeof(numbuf) &&
+           (val[n] == '-' || (val[n] >= '0' && val[n] <= '9'))) {
+        numbuf[n] = val[n];
+        ++n;
+    }
+    numbuf[n] = '\0';
+    return strtoll(numbuf, NULL, 10);
 }
 
 static bool extract_json_bool(const char *line, size_t len, const char *key)
 {
-    char pat[32];
-    int pn = snprintf(pat, sizeof(pat), "\"%s\":true", key);
-    if (pn <= 0 || (size_t)pn >= sizeof(pat)) {
-        return false;
-    }
+    const char *val = find_top_level_key(line, len, key);
     const char *end = line + len;
-    for (const char *p = line; (size_t)(end - p) >= (size_t)pn; ++p) {
-        if (memcmp(p, pat, (size_t)pn) == 0) {
-            return true;
-        }
-    }
-    return false;
+    return val != NULL && (size_t)(end - val) >= 4U &&
+           memcmp(val, "true", 4U) == 0;
 }
 
 bool webrtc_activity_parse_jsonl_line(const char *line, size_t len,
@@ -1667,6 +1758,10 @@ void webrtc_activity_verify_jsonl(const char *jsonl, size_t len,
             int64_t ver = extract_json_i64(p, llen, "v");
             if (ver < 2) {
                 ++out->v1_lines;
+                if (out->verified_lines > 0U && out->chain_intact) {
+                    out->chain_intact = false;
+                    out->broken_seq = 0U;
+                }
             } else {
                 uint32_t seq = (uint32_t)extract_json_i64(p, llen, "seq");
                 char line_prev[WEBRTC_ACTIVITY_HASH_HEX_CAP];
@@ -1712,6 +1807,11 @@ void webrtc_activity_verify_jsonl(const char *jsonl, size_t len,
                     have_prev = true;
                 }
             }
+        } else if (llen > 0U) {
+            if (out->chain_intact) {
+                out->chain_intact = false;
+                out->broken_seq = 0U;
+            }
         }
         p = nl != NULL ? nl + 1 : end;
     }
@@ -1725,23 +1825,17 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
     size_t loaded = 0U;
     ACT_LOCK();
     ensure_chain_init_locked();
-    if (s_hydrated) {
+    if (s_hydrated || s_in_flight_count > 0U) {
         ACT_UNLOCK();
         return 0U;
     }
 
-    webrtc_transport_activity_event_t *early = NULL;
     size_t early_count = s_ring_count;
     if (early_count > 0U) {
-        early = calloc(early_count, sizeof(*early));
-        if (early == NULL) {
-            ACT_UNLOCK();
-            return 0U;
-        }
         size_t start = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - early_count) %
                        WEBRTC_ACTIVITY_RING_CAP;
         for (size_t i = 0U; i < early_count; ++i) {
-            early[i] = s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
+            s_early_ring[i] = s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
         }
         s_ring_head = 0U;
         s_ring_count = 0U;
@@ -1751,7 +1845,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
 
     const char *p = jsonl;
     const char *end = jsonl + len;
-    uint32_t last_v2_seq = 0U;
+    uint32_t max_v2_seq = 0U;
     char last_v2_hash[WEBRTC_ACTIVITY_HASH_HEX_CAP] = { 0 };
     while (p < end) {
         const char *nl = memchr(p, '\n', (size_t)(end - p));
@@ -1759,9 +1853,11 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
         webrtc_transport_activity_event_t ev;
         if (webrtc_activity_parse_jsonl_line(p, llen, &ev)) {
             if (strlen(ev.hash) == 64U && ev.seq > 0U) {
-                last_v2_seq = ev.seq;
+                if (ev.seq > max_v2_seq) {
+                    max_v2_seq = ev.seq;
+                }
                 memcpy(last_v2_hash, ev.hash, sizeof(last_v2_hash));
-            } else if (ev.seq == 0U && last_v2_seq == 0U) {
+            } else if (ev.seq == 0U && max_v2_seq == 0U) {
                 ev.seq = s_next_seq++;
             }
             s_ring[s_ring_head] = ev;
@@ -1773,20 +1869,20 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
         }
         p = nl != NULL ? nl + 1 : end;
     }
-    if (last_v2_seq > 0U) {
-        s_next_seq = last_v2_seq + 1U;
+    if (max_v2_seq > 0U) {
+        s_next_seq = max_v2_seq + 1U;
+        if (s_next_seq == 0U) {
+            s_next_seq = 1U;
+        }
         memcpy(s_chain_hash, last_v2_hash, sizeof(s_chain_hash));
     }
 
-    if (early != NULL) {
+    if (early_count > 0U) {
         for (size_t i = 0U; i < early_count; ++i) {
-            uint32_t seq = s_next_seq++;
-            if (seq == 0U) {
-                seq = s_next_seq++;
-            }
-            early[i].seq = seq;
+            s_early_ring[i].seq = 0U;
+            s_early_ring[i].hash[0] = '\0';
             webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
-            *slot = early[i];
+            *slot = s_early_ring[i];
             s_ring_head = (s_ring_head + 1U) % WEBRTC_ACTIVITY_RING_CAP;
             if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
                 ++s_ring_count;
@@ -1797,10 +1893,17 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
                 queue_audit_line_locked(slot);
             }
         }
-        free(early);
     }
 
     s_hydrated = true;
     ACT_UNLOCK();
     return loaded;
+}
+
+bool webrtc_activity_is_hydrated(void)
+{
+    ACT_LOCK();
+    bool h = s_hydrated;
+    ACT_UNLOCK();
+    return h;
 }

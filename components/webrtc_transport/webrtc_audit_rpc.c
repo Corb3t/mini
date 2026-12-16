@@ -265,6 +265,12 @@ static bool populate_lite_activity_json(
                                  (double)sum->sd_file_bytes)) {
         return false;
     }
+    if (sum->has_last_agent) {
+        if (!cJSON_AddStringToObject(result, "lastAgent", sum->last_agent) ||
+            !cJSON_AddStringToObject(result, "lastModel", sum->last_model)) {
+            return false;
+        }
+    }
     size_t count = sum->active_actor_count;
     if (count > WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX) {
         count = WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX;
@@ -275,12 +281,13 @@ static bool populate_lite_activity_json(
         if (!item) {
             return false;
         }
-        bool ok = cJSON_AddNumberToObject(item, "seq", 0) &&
+        bool ok = cJSON_AddNumberToObject(item, "seq", (double)a->seq) &&
                   cJSON_AddNumberToObject(item, "ageMs", 0) &&
                   cJSON_AddNumberToObject(item, "unixSec", 0) &&
                   cJSON_AddBoolToObject(item, "active", true) &&
                   cJSON_AddBoolToObject(item, "inFlight", a->in_flight) &&
                   cJSON_AddBoolToObject(item, "input", a->is_input) &&
+                  cJSON_AddStringToObject(item, "role", a->role) &&
                   cJSON_AddStringToObject(item, "agent", a->agent) &&
                   cJSON_AddStringToObject(item, "model", a->model) &&
                   cJSON_AddStringToObject(item, "token", "") &&
@@ -452,19 +459,23 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
     uint64_t seg0_bytes = snap->sd_file_bytes;
     uint8_t seg_count = snap->sd_segments;
     size_t sd_len = 0U;
+    bool read_error = false;
     webrtc_transport_chain_status_t chain_st = { .chain_intact = true };
     char *sd_buf = NULL;
-    webrtc_transport_activity_event_t *parsed = NULL;
-    size_t parsed_count = 0U;
 
-    bool need_sd = verify_chain || before_seq > 0U || snap->event_count < limit;
+    bool has_filter =
+        (actor_type != NULL && actor_type[0] != '\0' &&
+         strcmp(actor_type, "all") != 0) ||
+        (outcome != NULL && outcome[0] != '\0' &&
+         strcmp(outcome, "all") != 0) ||
+        (mode != NULL && mode[0] != '\0' && strcmp(mode, "all") != 0) ||
+        (query != NULL && query[0] != '\0');
+    bool need_sd =
+        verify_chain || has_filter || before_seq > 0U || snap->event_count <= limit;
     if (need_sd) {
         sd_buf = jetkvm_memory_policy_control_alloc(32768U);
-        parsed = jetkvm_memory_policy_control_alloc(128U * sizeof(*parsed));
-        if (sd_buf == NULL || parsed == NULL) {
+        if (sd_buf == NULL) {
             jetkvm_memory_policy_control_free(snap);
-            jetkvm_memory_policy_control_free(sd_buf);
-            jetkvm_memory_policy_control_free(parsed);
             return false;
         }
         esp_err_t rerr = jetkvm_virtual_media_read_audit_segment(
@@ -472,23 +483,17 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
             &seg_count, &card_available);
         if (rerr == ESP_OK && card_available) {
             webrtc_activity_set_sd_status(true, seg0_bytes, seg_count);
+        } else if (rerr != ESP_OK && rerr != ESP_ERR_NOT_FOUND) {
+            read_error = true;
+            chain_st.chain_intact = false;
         }
-        if (verify_chain && sd_len > 0U) {
-            webrtc_activity_verify_jsonl(sd_buf, sd_len, NULL, &chain_st);
-        }
-        if (sd_len > 0U) {
-            const char *p = sd_buf;
-            const char *end = sd_buf + sd_len;
-            while (p < end) {
-                const char *nl = memchr(p, '\n', (size_t)(end - p));
-                size_t llen = nl != NULL ? (size_t)(nl - p) : (size_t)(end - p);
-                webrtc_transport_activity_event_t ev;
-                if (webrtc_activity_parse_jsonl_line(p, llen, &ev)) {
-                    parsed[parsed_count % 128U] = ev;
-                    ++parsed_count;
-                }
-                p = nl != NULL ? nl + 1 : end;
-            }
+        if (verify_chain && !read_error && sd_len > 0U) {
+            const char *expected_prev =
+                (seg_count <= 1U && seg0_bytes < 32768U) ?
+                    "0000000000000000000000000000000000000000000000000000000000000000" :
+                    NULL;
+            webrtc_activity_verify_jsonl(sd_buf, sd_len, expected_prev,
+                                         &chain_st);
         }
     }
 
@@ -497,6 +502,7 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
     bool ok = chain_obj != NULL && events_arr != NULL;
     if (ok) {
         ok = cJSON_AddBoolToObject(chain_obj, "cardAvailable", card_available) &&
+             cJSON_AddBoolToObject(chain_obj, "readError", read_error) &&
              cJSON_AddBoolToObject(chain_obj, "chainIntact",
                                    chain_st.chain_intact) &&
              cJSON_AddNumberToObject(chain_obj, "verifiedLines",
@@ -528,11 +534,13 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
     uint32_t added = 0U;
     uint32_t last_added_seq = 0U;
     bool has_more = false;
+    uint32_t ram_seqs[WEBRTC_ACTIVITY_RING_CAP];
+    size_t ram_seq_count = 0U;
 
     if (ok) {
         for (size_t i = 0U; i < snap->event_count; ++i) {
             const webrtc_transport_activity_event_t *ev = &snap->events[i];
-            if (ev->from_sd && parsed_count > 0U) {
+            if (ev->from_sd && sd_len > 0U) {
                 continue;
             }
             if (!event_matches_filter(ev, actor_type, outcome, mode, query,
@@ -547,20 +555,50 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
                 ok = false;
                 break;
             }
-            last_added_seq = ev->seq;
+            if (ev->seq > 0U) {
+                if (ram_seq_count < WEBRTC_ACTIVITY_RING_CAP) {
+                    ram_seqs[ram_seq_count++] = ev->seq;
+                }
+                if (last_added_seq == 0U || ev->seq < last_added_seq) {
+                    last_added_seq = ev->seq;
+                }
+            }
             ++added;
         }
     }
 
-    if (ok && parsed_count > 0U) {
-        size_t avail = parsed_count < 128U ? parsed_count : 128U;
-        for (size_t i = 0U; i < avail; ++i) {
-            size_t idx = (parsed_count - 1U - i) % 128U;
-            const webrtc_transport_activity_event_t *ev = &parsed[idx];
-            if (last_added_seq > 0U && ev->seq >= last_added_seq) {
+    if (ok && sd_buf != NULL && sd_len > 0U) {
+        size_t scan = sd_len;
+        while (scan > 0U) {
+            while (scan > 0U &&
+                   (sd_buf[scan - 1U] == '\n' || sd_buf[scan - 1U] == '\r')) {
+                --scan;
+            }
+            if (scan == 0U) {
+                break;
+            }
+            size_t line_end = scan;
+            while (scan > 0U && sd_buf[scan - 1U] != '\n') {
+                --scan;
+            }
+            webrtc_transport_activity_event_t ev;
+            if (!webrtc_activity_parse_jsonl_line(sd_buf + scan,
+                                                  line_end - scan, &ev)) {
                 continue;
             }
-            if (!event_matches_filter(ev, actor_type, outcome, mode, query,
+            bool dup_ram = false;
+            if (ev.seq > 0U) {
+                for (size_t r = 0U; r < ram_seq_count; ++r) {
+                    if (ram_seqs[r] == ev.seq) {
+                        dup_ram = true;
+                        break;
+                    }
+                }
+            }
+            if (dup_ram) {
+                continue;
+            }
+            if (!event_matches_filter(&ev, actor_type, outcome, mode, query,
                                       before_seq)) {
                 continue;
             }
@@ -568,11 +606,14 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
                 has_more = true;
                 break;
             }
-            if (!add_event_json(events_arr, ev)) {
+            if (!add_event_json(events_arr, &ev)) {
                 ok = false;
                 break;
             }
-            last_added_seq = ev->seq;
+            if (ev.seq > 0U &&
+                (last_added_seq == 0U || ev.seq < last_added_seq)) {
+                last_added_seq = ev.seq;
+            }
             ++added;
         }
     }
@@ -585,6 +626,5 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
 
     jetkvm_memory_policy_control_free(snap);
     jetkvm_memory_policy_control_free(sd_buf);
-    jetkvm_memory_policy_control_free(parsed);
     return ok;
 }

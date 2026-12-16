@@ -32,6 +32,7 @@ extern "C" {
 
 typedef struct {
     uint32_t seq;
+    uint32_t call_id;
     uint64_t at_ms;
     int64_t unix_sec;
     uint64_t age_ms;
@@ -168,8 +169,10 @@ void webrtc_transport_get_activity_snapshot(
 #define WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX 3U
 
 typedef struct {
+    uint32_t seq;
     bool is_input;
     bool in_flight;
+    char role[WEBRTC_ACTIVITY_ROLE_CAP];
     char agent[33];
     char model[33];
     char action[40];

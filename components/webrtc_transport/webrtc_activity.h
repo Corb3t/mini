@@ -147,6 +147,8 @@ void webrtc_activity_verify_jsonl(const char *jsonl, size_t len,
 
 size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len);
 
+bool webrtc_activity_is_hydrated(void);
+
 #ifdef __cplusplus
 }
 #endif

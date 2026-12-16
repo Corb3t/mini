@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LuArrowDown,
   LuArrowUp,
@@ -12,6 +12,7 @@ import {
 
 import { cx } from "@/cva.config";
 import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
+import { useUiStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 import {
   AuditEventRecord,
@@ -67,6 +68,7 @@ export interface ActivityMinuteBucket {
 
 interface AuditChainInfo {
   cardAvailable: boolean;
+  readError?: boolean;
   chainIntact: boolean;
   verifiedLines: number;
   v1Lines?: number;
@@ -173,6 +175,9 @@ export default function AuditConsoleModal({
   series60m,
 }: AuditConsoleModalProps) {
   const { send } = useJsonRpc();
+  const setDisableVideoFocusTrap = useUiStore(s => s.setDisableVideoFocusTrap);
+  const reqIdRef = useRef(0);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [actorFilter, setActorFilter] = useState<"all" | "person" | "agent" | "system">("all");
   const [outcomeFilter, setOutcomeFilter] = useState<"all" | "ok" | "denied" | "busy" | "error">(
     "all",
@@ -182,9 +187,43 @@ export default function AuditConsoleModal({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [seriesMode, setSeriesMode] = useState<"60s" | "60m">("60s");
   const [loading, setLoading] = useState(false);
+  const [rpcError, setRpcError] = useState<string | null>(null);
   const [ledger, setLedger] = useState<AuditLedgerResult | null>(null);
   const [events, setEvents] = useState<AuditEventRecord[]>([]);
   const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setDisableVideoFocusTrap(true);
+    const el = modalRef.current;
+    el?.focus();
+    const onCaptureKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (!el || !el.contains(e.target as Node)) {
+        e.stopPropagation();
+      }
+    };
+    const onBubbleKey = (e: KeyboardEvent) => {
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onCaptureKey, true);
+    window.addEventListener("keyup", onCaptureKey, true);
+    el?.addEventListener("keydown", onBubbleKey);
+    el?.addEventListener("keyup", onBubbleKey);
+    return () => {
+      window.removeEventListener("keydown", onCaptureKey, true);
+      window.removeEventListener("keyup", onCaptureKey, true);
+      el?.removeEventListener("keydown", onBubbleKey);
+      el?.removeEventListener("keyup", onBubbleKey);
+      if (useUiStore.getState().terminalType === "none") {
+        setDisableVideoFocusTrap(false);
+      }
+    };
+  }, [open, onClose, setDisableVideoFocusTrap]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -193,7 +232,9 @@ export default function AuditConsoleModal({
 
   const fetchLedger = useCallback(
     (beforeSeq = 0, append = false, verifyChain = false) => {
+      const myReqId = ++reqIdRef.current;
       setLoading(true);
+      setRpcError(null);
       send(
         "getAuditLedger",
         {
@@ -206,20 +247,29 @@ export default function AuditConsoleModal({
           verifyChain,
         },
         (resp: JsonRpcResponse) => {
+          if (myReqId !== reqIdRef.current) return;
           setLoading(false);
-          if ("error" in resp || !resp.result || typeof resp.result !== "object") {
+          if ("error" in resp) {
+            setRpcError(resp.error.message || "Failed to load audit ledger.");
+            return;
+          }
+          if (!resp.result || typeof resp.result !== "object") {
+            setRpcError("Invalid audit ledger response.");
             return;
           }
           const res = resp.result as AuditLedgerResult;
+          if (res.chain.readError) {
+            setRpcError("MicroSD audit storage read failed. Retry when storage is idle.");
+          }
           setLedger(prev =>
             !verifyChain && prev
               ? {
                   ...res,
                   chain: {
                     ...res.chain,
-                    chainIntact: prev.chain.chainIntact,
+                    chainIntact: res.chain.readError ? false : prev.chain.chainIntact,
                     verifiedLines: prev.chain.verifiedLines || res.chain.verifiedLines,
-                    brokenSeq: prev.chain.brokenSeq || res.chain.brokenSeq,
+                    brokenSeq: prev.chain.chainIntact ? 0 : prev.chain.brokenSeq,
                   },
                 }
               : res,
@@ -260,7 +310,8 @@ export default function AuditConsoleModal({
       ? series60s.map(p => p[1])
       : series60m.map(m => m.udpRxBytes + m.apiRxBytes);
 
-  const chainOk = (ledger?.chain.chainIntact ?? true) && clientCheck.intact;
+  const readFailed = Boolean(ledger?.chain.readError || rpcError);
+  const chainOk = !readFailed && (ledger?.chain.chainIntact ?? true) && clientCheck.intact;
   const cardAvail = ledger?.chain.cardAvailable ?? false;
 
   const exportJsonl = () => {
@@ -274,7 +325,11 @@ export default function AuditConsoleModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]"
+      ref={modalRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px] outline-none"
+      onKeyDown={e => e.stopPropagation()}
+      onKeyUp={e => e.stopPropagation()}
       onMouseDown={e => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -298,11 +353,13 @@ export default function AuditConsoleModal({
               ) : (
                 <LuShieldAlert className="h-3.5 w-3.5" />
               )}
-              {!cardAvail
-                ? "RAM Only (No MicroSD)"
-                : chainOk
-                  ? `SHA-256 Verified · ${ledger?.chain.verifiedLines ?? 0} records`
-                  : `Chain break at #${ledger?.chain.brokenSeq || clientCheck.brokenSeq}`}
+              {readFailed
+                ? "MicroSD Read Error"
+                : !cardAvail
+                  ? "RAM Only (No MicroSD)"
+                  : chainOk
+                    ? `SHA-256 Verified · ${ledger?.chain.verifiedLines ?? 0} records${(ledger?.chain.v1Lines ?? 0) > 0 ? ` (${ledger?.chain.v1Lines} legacy)` : ""}`
+                    : `Chain break at #${ledger?.chain.brokenSeq || clientCheck.brokenSeq}`}
             </span>
             {ledger?.chain.headHash && (
               <span className="hidden font-mono text-[10px] text-slate-500 sm:inline dark:text-slate-400">
@@ -346,6 +403,23 @@ export default function AuditConsoleModal({
             </button>
           </div>
         </div>
+
+        {rpcError && (
+          <div className="flex items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-50 px-4 py-2 text-[11px] text-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+            <span className="flex items-center gap-x-1.5 font-medium">
+              <LuShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              {rpcError}
+            </span>
+            <button
+              type="button"
+              onClick={() => fetchLedger(0, false, true)}
+              disabled={loading}
+              className="shrink-0 cursor-pointer rounded-xs border border-rose-400/50 px-2 py-0.5 font-medium hover:bg-rose-100 dark:hover:bg-rose-900/60"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-3 border-b border-slate-800/15 bg-slate-50/70 p-3 md:grid-cols-4 dark:border-slate-300/15 dark:bg-slate-950/40">
           <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">

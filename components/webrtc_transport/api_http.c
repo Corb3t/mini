@@ -252,23 +252,29 @@ static void api_flush_audit(bool force)
     if (buf == NULL) {
         return;
     }
-    uint32_t lines = 0U;
-    size_t pending = webrtc_activity_peek_audit(buf, 4096U, &lines);
-    if (pending == 0U) {
-        jetkvm_memory_policy_control_free(buf);
-        return;
-    }
-    uint64_t file_bytes = 0U;
-    bool card_available = false;
-    esp_err_t err = jetkvm_virtual_media_append_audit(
-        buf, pending, &file_bytes, &card_available);
-    if (err == ESP_OK) {
-        webrtc_activity_consume_audit(pending, lines, card_available,
-                                      file_bytes, 0U);
-        s_last_audit_flush_ms = now_ms;
-    } else if (err == ESP_ERR_NOT_FOUND) {
-        webrtc_activity_set_sd_status(false, 0U, 0U);
-        s_last_audit_flush_ms = now_ms;
+    unsigned max_chunks = force ? 8U : 1U;
+    for (unsigned c = 0U; c < max_chunks; ++c) {
+        uint32_t lines = 0U;
+        size_t pending = webrtc_activity_peek_audit(buf, 4096U, &lines);
+        if (pending == 0U) {
+            break;
+        }
+        uint64_t file_bytes = 0U;
+        bool card_available = false;
+        esp_err_t err = jetkvm_virtual_media_append_audit(
+            buf, pending, &file_bytes, &card_available);
+        if (err == ESP_OK) {
+            webrtc_activity_consume_audit(pending, lines, card_available,
+                                          file_bytes, 0U);
+            s_last_audit_flush_ms = now_ms;
+        } else if (err == ESP_ERR_NOT_FOUND) {
+            webrtc_activity_set_sd_status(false, 0U, 0U);
+            s_last_audit_flush_ms = now_ms;
+            break;
+        } else {
+            s_last_audit_flush_ms = now_ms;
+            break;
+        }
     }
     jetkvm_memory_policy_control_free(buf);
 }
@@ -292,8 +298,12 @@ static void api_try_hydrate_from_sd(void)
                                       file_bytes > 0U ? 1U : 0U);
         if (out_len > 0U) {
             (void)webrtc_activity_hydrate_jsonl(buf, out_len);
+            if (webrtc_activity_is_hydrated()) {
+                s_sd_hydrated = true;
+            }
+        } else {
+            s_sd_hydrated = true;
         }
-        s_sd_hydrated = true;
     } else if (err == ESP_ERR_NOT_FOUND) {
         webrtc_activity_set_sd_status(false, 0U, 0U);
     }
@@ -304,6 +314,9 @@ void api_report_activity_ex(api_call_t *call, const char *action,
                             const jetkvm_api_point_t *pointer, bool click,
                             const jetkvm_api_point_t *drag_from, bool is_input)
 {
+    if (is_input) {
+        call->audit_is_input = true;
+    }
     if (pointer && !click) {
         /* A pointer that a script moves at full rate would fill the event
          * slots of the data channel. */
@@ -792,24 +805,6 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
             report_input_activity(
                 call, method->valuestring,
                 cJSON_GetObjectItemCaseSensitive(request, "params"));
-        } else if (reply_has_result(reply, reply_size)) {
-            webrtc_activity_record_t rec = {
-                .now_ms = (uint64_t)(esp_timer_get_time() / 1000LL),
-                .unix_sec = (int64_t)time(NULL),
-                .token_id = call->identity.id,
-                .token_name = call->identity.name,
-                .client = call->identity.client,
-                .role = jetkvm_api_role_name(call->identity.role),
-                .source = call->through_tailscale ? "tailscale" : "lan",
-                .peer = call->peer_ip,
-                .header_agent = call->header_agent,
-                .header_model = call->header_model,
-                .header_ua = call->header_ua,
-                .action = method->valuestring,
-                .is_input = false,
-                .in_flight = false,
-            };
-            (void)webrtc_activity_record(&rec, NULL);
         }
     } else {
         ESP_LOGW(TAG, "no reply to %s of token %s", method->valuestring,
@@ -879,12 +874,29 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
 
 static void run_audit_export(const api_job_t *job, api_call_t *call)
 {
-    api_note_audit_detail(call, "audit_export", "jsonl", "ok", 200U,
-                          "Exported audit ledger");
+    if (call->identity.role != JETKVM_API_ROLE_ADMIN) {
+        jetkvm_api_error_t err = make_error(
+            403, -32600, "Admin role is required to export the audit ledger.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
     api_flush_audit(true);
     char *chunk = jetkvm_memory_policy_control_alloc(4096U);
     if (chunk == NULL) {
         jetkvm_api_error_t err = make_error(503, -32603, "No memory free.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+    size_t probe_got = 0U;
+    uint64_t probe_size = 0U;
+    uint8_t probe_cnt = 0U;
+    bool probe_card = false;
+    esp_err_t probe_err = jetkvm_virtual_media_read_audit_segment(
+        0U, 0U, chunk, 4096U, &probe_got, &probe_size, &probe_cnt, &probe_card);
+    if (probe_err != ESP_OK && probe_err != ESP_ERR_NOT_FOUND) {
+        jetkvm_memory_policy_control_free(chunk);
+        jetkvm_api_error_t err = make_error(
+            503, -32603, "MicroSD audit storage is busy. Try again.");
         api_send_error(job->req, NULL, &err, call);
         return;
     }
@@ -907,7 +919,14 @@ static void run_audit_export(const api_job_t *job, api_call_t *call)
             esp_err_t err = jetkvm_virtual_media_read_audit_segment(
                 (uint8_t)seg, off, chunk, 4096U, &got, &seg_size, &seg_cnt,
                 &card_avail);
-            if (err != ESP_OK || !card_avail || got == 0U) {
+            if (err == ESP_ERR_NOT_FOUND || !card_avail) {
+                break;
+            }
+            if (err != ESP_OK) {
+                ok = false;
+                break;
+            }
+            if (got == 0U) {
                 break;
             }
             if (httpd_resp_send_chunk(job->req, chunk, (ssize_t)got) != ESP_OK) {
@@ -923,19 +942,33 @@ static void run_audit_export(const api_job_t *job, api_call_t *call)
         }
     }
     if (ok && !sent_any) {
+        char *ram_buf =
+            jetkvm_memory_policy_control_alloc(WEBRTC_ACTIVITY_AUDIT_BUF_CAP);
+        char *src = ram_buf != NULL ? ram_buf : chunk;
+        size_t cap = ram_buf != NULL ? WEBRTC_ACTIVITY_AUDIT_BUF_CAP : 4095U;
         uint32_t lines = 0U;
-        size_t pending = webrtc_activity_peek_audit(chunk, 4095U, &lines);
+        size_t pending = webrtc_activity_peek_audit(src, cap, &lines);
         if (pending > 0U) {
-            if (httpd_resp_send_chunk(job->req, chunk, (ssize_t)pending) ==
+            if (httpd_resp_send_chunk(job->req, src, (ssize_t)pending) ==
                 ESP_OK) {
                 api_add_resp_bytes(call, pending);
             } else {
                 ok = false;
             }
         }
+        jetkvm_memory_policy_control_free(ram_buf);
     }
     if (ok) {
+        api_note_audit_detail(call, "audit_export", "jsonl", "ok", 200U,
+                              "Exported audit ledger");
         (void)httpd_resp_send_chunk(job->req, NULL, 0);
+    } else if (!sent_any) {
+        jetkvm_api_error_t err = make_error(
+            503, -32603, "MicroSD audit storage read failed. Try again.");
+        api_send_error(job->req, NULL, &err, call);
+    } else {
+        api_note_audit_detail(call, "audit_export", "jsonl", "error", 503U,
+                              "Audit export interrupted");
     }
     jetkvm_memory_policy_control_free(chunk);
 }
@@ -971,6 +1004,7 @@ static void run_job(api_job_t *job, api_call_t *call)
         call->req_bytes = (uint32_t)job->body_size;
         call->resp_bytes = 0U;
         call->audit_status = 0U;
+        call->audit_is_input = false;
         call->audit_outcome[0] = '\0';
         call->audit_tool[0] = '\0';
         call->audit_target[0] = '\0';
@@ -1038,7 +1072,7 @@ static void run_job(api_job_t *job, api_call_t *call)
                               (strcmp(outcome, "denied") == 0 ?
                                    "API call denied" :
                                    "API call"),
-                .is_input = false,
+                .is_input = call->audit_is_input,
                 .in_flight = false,
             };
             (void)webrtc_activity_record(&rec, NULL);
@@ -1252,7 +1286,6 @@ static esp_err_t api_handler(httpd_req_t *req)
             ts ? "tailscale" : "lan", peer, h_agent, h_model, h_ua,
             error.status == 401 ? "Invalid or missing API token" :
                                   "API access denied");
-        (void)ensure_task();
         api_send_error(req, NULL, &error, NULL);
         return ESP_OK;
     }

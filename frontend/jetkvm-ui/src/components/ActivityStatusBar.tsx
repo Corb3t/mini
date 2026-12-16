@@ -64,6 +64,8 @@ interface ActivityStateResult {
   actors?: ActivityActorRollup[];
   series60s?: [number, number, number, number][];
   series60m?: ActivityMinuteBucket[];
+  lastAgent?: string;
+  lastModel?: string;
   agents: ActivityAgentEvent[];
 }
 
@@ -126,7 +128,7 @@ export default function ActivityStatusBar() {
   useEffect(() => {
     if (!connected || !supported) return;
     let cancelled = false;
-    const lite = openPanel === null && !consoleOpen;
+    const lite = openPanel === null;
     const poll = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
@@ -162,7 +164,21 @@ export default function ActivityStatusBar() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [connected, supported, send, openPanel, consoleOpen]);
+  }, [connected, supported, send, openPanel]);
+
+  useEffect(() => {
+    if (!connected || !supported || !consoleOpen) return;
+    let cancelled = false;
+    send("getActivityState", {}, (resp: JsonRpcResponse) => {
+      if (cancelled || "error" in resp) return;
+      if (resp.result && typeof resp.result === "object") {
+        setState(resp.result as ActivityStateResult);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, supported, send, consoleOpen]);
 
   useEffect(() => {
     if (!openPanel) return;
@@ -200,6 +216,8 @@ export default function ActivityStatusBar() {
   })();
 
   const latestEvent = state?.agents[0] ?? null;
+  const lastActorName = latestEvent?.agent || latestEvent?.token || state?.lastAgent || "";
+  const lastActorModel = latestEvent?.model || state?.lastModel || "";
   const primaryActive = distinctActiveAgents[0] ?? null;
   const activeActorName = liveAgentActive
     ? liveAgent?.agent || liveAgent?.token || ""
@@ -225,8 +243,8 @@ export default function ActivityStatusBar() {
         : `${activeActorName}${activeActorModel ? ` (${activeActorModel})` : ""}`
     : viewerSource
       ? `You (${viewerSource})`
-      : latestEvent
-        ? `Last: ${latestEvent.agent || latestEvent.token}`
+      : lastActorName
+        ? `Last: ${lastActorName}`
         : "Idle";
 
   return (
@@ -284,10 +302,10 @@ export default function ActivityStatusBar() {
                 className="h-3.5 w-3.5 shrink-0"
               />
             )
-          ) : !viewerSource && latestEvent ? (
+          ) : !viewerSource && lastActorName ? (
             <ModelAgentIcon
-              model={latestEvent.model}
-              agent={latestEvent.agent || latestEvent.token}
+              model={lastActorModel}
+              agent={lastActorName}
               className="h-3.5 w-3.5 shrink-0 opacity-80"
             />
           ) : !viewerSource ? (
@@ -467,9 +485,9 @@ export default function ActivityStatusBar() {
           </div>
           {state && state.agents.length > 0 ? (
             <div className="mt-1 max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
-              {state.agents.map(ev => (
+              {state.agents.map((ev, idx) => (
                 <div
-                  key={`${ev.seq}-${ev.unixSec}-${ev.action}`}
+                  key={`${ev.seq}-${idx}-${ev.agent}-${ev.action}`}
                   className="rounded-sm border border-slate-800/10 px-2 py-1.5 dark:border-slate-300/10"
                 >
                   <div className="flex items-center justify-between gap-x-2">

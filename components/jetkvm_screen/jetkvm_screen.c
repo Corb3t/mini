@@ -854,18 +854,26 @@ static void apply_cloud_state(const jetkvm_screen_state_t *state)
         break;
     case JETKVM_SCREEN_CLOUD_DISCONNECTED:
         s_cloud_blink_active = false;
-        set_visible(objects.cloud_status_icon, true);
-        lv_image_set_src(objects.cloud_status_icon, &img_cloud_disconnected);
-        lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
+        if (state->activity_badge_kind == 0U ||
+            state->activity_icon_id == JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+            set_visible(objects.cloud_status_icon, true);
+            lv_image_set_src(objects.cloud_status_icon, &img_cloud_disconnected);
+            lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
+        }
         break;
     case JETKVM_SCREEN_CLOUD_CONNECTING:
-        set_visible(objects.cloud_status_icon, true);
-        lv_image_set_src(objects.cloud_status_icon, &img_cloud);
-        if (s_rendered_cloud_state != JETKVM_SCREEN_CLOUD_CONNECTING) {
-            s_cloud_blink_active = true;
-            s_cloud_blink_started_ms = lv_tick_get();
-            s_cloud_blink_last_opacity = LV_OPA_COVER;
-            lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
+        if (state->activity_badge_kind == 0U ||
+            state->activity_icon_id == JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+            set_visible(objects.cloud_status_icon, true);
+            lv_image_set_src(objects.cloud_status_icon, &img_cloud);
+            if (s_rendered_cloud_state != JETKVM_SCREEN_CLOUD_CONNECTING) {
+                s_cloud_blink_active = true;
+                s_cloud_blink_started_ms = lv_tick_get();
+                s_cloud_blink_last_opacity = LV_OPA_COVER;
+                lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
+            }
+        } else {
+            s_cloud_blink_active = false;
         }
         break;
     case JETKVM_SCREEN_CLOUD_CONNECTED:
@@ -1146,10 +1154,14 @@ static void apply_state(const jetkvm_screen_state_t *state)
     set_visible(objects.menu_btn_network, JETKVM_BOARD_WIFI);
     set_visible(objects.menu_btn_access, false);
 
-    set_connection_label(objects.usb_status_label, state->usb_connected);
+    if (state->usb_detail[0] == '\0') {
+        set_connection_label(objects.usb_status_label, state->usb_connected);
+    }
     __atomic_store_n(&s_rendered_usb_connected, state->usb_connected,
                      __ATOMIC_RELEASE);
-    set_connection_label(objects.hdmi_status_label, state->hdmi_connected);
+    if (state->hdmi_detail[0] == '\0') {
+        set_connection_label(objects.hdmi_status_label, state->hdmi_connected);
+    }
     jetkvm_screen_usb_debugging_apply(state->usb_debugging_enabled, state->usb_debugging_active);
     jetkvm_screen_activity_view_t act_view = {
         .badge_kind = state->activity_badge_kind,
