@@ -373,6 +373,7 @@ static esp_err_t session_create_with_role(
     ctx->session_role = role;
     ctx->local_access_epoch = access_epoch;
     ctx->session_through_tailscale = false;
+    ctx->session_peer[0] = '\0';
     ctx->cloud_signal_cb = role == WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED ?
                                cloud_signal_cb : NULL;
     ctx->cloud_lifecycle_cb =
@@ -434,6 +435,22 @@ void webrtc_transport_session_set_through_tailscale(uint32_t session_id, bool th
     if (ctx->session_active && ctx->session_id == session_id &&
         ctx->session_role != WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED) {
         ctx->session_through_tailscale = through_tailscale;
+    }
+    portEXIT_CRITICAL(&ctx->lock);
+}
+
+void webrtc_transport_session_set_peer(uint32_t session_id, const char *peer_ip)
+{
+    transport_ctx_t *ctx = webrtc_transport_context();
+    portENTER_CRITICAL(&ctx->lock);
+    if (ctx->session_active && ctx->session_id == session_id &&
+        ctx->session_role != WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED) {
+        if (peer_ip != NULL) {
+            snprintf(ctx->session_peer, sizeof(ctx->session_peer), "%s",
+                     peer_ip);
+        } else {
+            ctx->session_peer[0] = '\0';
+        }
     }
     portEXIT_CRITICAL(&ctx->lock);
 }

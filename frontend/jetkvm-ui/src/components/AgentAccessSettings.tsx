@@ -795,6 +795,17 @@ function ConnectFlow({
                 tabs={index === 0 ? addressTabs : undefined}
               />
             ))}
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              MCP clients identify themselves automatically. Add optional header{" "}
+              <code className="rounded-xs bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
+                X-Agent-Model
+              </code>{" "}
+              (and{" "}
+              <code className="rounded-xs bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
+                X-Agent-Name
+              </code>
+              ) to display the active model on the JetKVM screen and web UI.
+            </p>
             {client.note && (
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 {client.note.text}{" "}

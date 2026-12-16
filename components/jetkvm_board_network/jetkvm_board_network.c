@@ -452,6 +452,108 @@ static void screen_fill_static_state(jetkvm_screen_state_t *state,
     }
 }
 
+static void format_rate_compact(uint32_t bps, char *out, size_t cap)
+{
+    if (bps >= 1000000U) {
+        snprintf(out, cap, "%.1fM", (double)bps / 1000000.0);
+    } else if (bps >= 1000U) {
+        snprintf(out, cap, "%" PRIu32 "k", (bps + 500U) / 1000U);
+    } else if (bps > 0U) {
+        snprintf(out, cap, "%" PRIu32 "b", bps);
+    } else {
+        snprintf(out, cap, "0");
+    }
+}
+
+static void screen_apply_activity(jetkvm_screen_state_t *state)
+{
+    webrtc_transport_activity_snapshot_t act;
+    webrtc_transport_get_activity_snapshot(&act);
+
+    char tx_str[16];
+    char rx_str[16];
+    format_rate_compact(act.tx_bps, tx_str, sizeof(tx_str));
+    format_rate_compact(act.rx_bps, rx_str, sizeof(rx_str));
+
+    if (act.viewer_connected) {
+        if (strcmp(act.viewer_source, "cloud") == 0) {
+            snprintf(state->status_viewer, sizeof(state->status_viewer), "Cloud");
+        } else if (strcmp(act.viewer_source, "tailscale") == 0) {
+            snprintf(state->status_viewer, sizeof(state->status_viewer),
+                     act.viewer_peer[0] != '\0' ? "Tailscale %s" : "Tailscale",
+                     act.viewer_peer);
+        } else if (strcmp(act.viewer_source, "hotspot") == 0) {
+            snprintf(state->status_viewer, sizeof(state->status_viewer),
+                     act.viewer_peer[0] != '\0' ? "Hotspot %s" : "Hotspot",
+                     act.viewer_peer);
+        } else {
+            snprintf(state->status_viewer, sizeof(state->status_viewer),
+                     act.viewer_peer[0] != '\0' ? "LAN %s" : "LAN",
+                     act.viewer_peer);
+        }
+    } else {
+        snprintf(state->status_viewer, sizeof(state->status_viewer), "None");
+    }
+
+    if (act.has_active_agent) {
+        const char *name = act.active_agent.agent[0] != '\0' ?
+                               act.active_agent.agent :
+                               act.active_agent.token;
+        if (act.active_agent.model[0] != '\0') {
+            snprintf(state->status_agent, sizeof(state->status_agent),
+                     "%s (%s)", name, act.active_agent.model);
+        } else {
+            snprintf(state->status_agent, sizeof(state->status_agent), "%s",
+                     name);
+        }
+        state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
+        snprintf(state->header_status, sizeof(state->header_status), "MCP: %s",
+                 name);
+        if (act.active_agent.model[0] != '\0') {
+            snprintf(state->home_activity, sizeof(state->home_activity),
+                     "%s - %s", name, act.active_agent.model);
+        } else {
+            snprintf(state->home_activity, sizeof(state->home_activity),
+                     "%s: %s", name, act.active_agent.action);
+        }
+    } else {
+        if (act.event_count > 0U && act.events[0].agent[0] != '\0') {
+            if (act.events[0].model[0] != '\0') {
+                snprintf(state->status_agent, sizeof(state->status_agent),
+                         "Last: %s (%s)", act.events[0].agent,
+                         act.events[0].model);
+            } else {
+                snprintf(state->status_agent, sizeof(state->status_agent),
+                         "Last: %s", act.events[0].agent);
+            }
+        } else {
+            snprintf(state->status_agent, sizeof(state->status_agent), "None");
+        }
+        if (act.viewer_connected) {
+            state->activity_badge_kind = 3U;
+            if (strcmp(act.viewer_source, "tailscale") == 0) {
+                snprintf(state->header_status, sizeof(state->header_status),
+                         "View: Tailscale");
+            } else if (strcmp(act.viewer_source, "cloud") == 0) {
+                snprintf(state->header_status, sizeof(state->header_status),
+                         "View: Cloud");
+            } else {
+                snprintf(state->header_status, sizeof(state->header_status),
+                         "View: LAN");
+            }
+        } else {
+            state->activity_badge_kind = 0U;
+            state->header_status[0] = '\0';
+        }
+        snprintf(state->home_activity, sizeof(state->home_activity),
+                 "TX %s  RX %s", tx_str, rx_str);
+    }
+
+    snprintf(state->status_traffic, sizeof(state->status_traffic),
+             act.sd_card_available ? "TX %s / RX %s (SD)" : "TX %s / RX %s",
+             tx_str, rx_str);
+}
+
 static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
 {
     screen_network_apply(state);
@@ -474,6 +576,7 @@ static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
         /* The P4 transport intentionally owns at most one browser session. */
         state->active_sessions = 1;
     }
+    screen_apply_activity(state);
 
     jetkvm_device_cloud_public_state_t public_state;
     if (jetkvm_device_state_cloud_public_snapshot(&public_state) != ESP_OK) {

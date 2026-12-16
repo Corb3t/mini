@@ -25,6 +25,7 @@ static const char *const s_view_methods[] = {
     "getLocalVersion", "getUsbEmulationState", "getVirtualMediaState",
     "getStorageSpace", "listStorageFiles", "getStorageDownloadState",
     "getKeyboardLayout", "getKeyboardTargetSystem", "getDeviceHealth",
+    "getActivityState",
 };
 
 static const char *const s_input_methods[] = {

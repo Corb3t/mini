@@ -33,6 +33,11 @@ typedef struct {
 typedef struct {
     jetkvm_api_identity_t identity;
     bool through_tailscale;
+    char header_agent[49];
+    char header_model[49];
+    char header_ua[65];
+    char peer_ip[48];
+    uint32_t activity_seq;
     api_rpc_effects_t effects;
     int rpc_status;
     /* JETKVM_MEMORY_RPC_SCRATCH_BYTES in PSRAM: the reply of a method that
@@ -89,6 +94,10 @@ const char *api_screenshot_view_region(
 void api_report_activity(const api_call_t *call, const char *action,
                          const jetkvm_api_point_t *pointer, bool click,
                          const jetkvm_api_point_t *drag_from);
+
+void api_report_activity_ex(api_call_t *call, const char *action,
+                            const jetkvm_api_point_t *pointer, bool click,
+                            const jetkvm_api_point_t *drag_from, bool is_input);
 
 /* One call of the terminal tool: sends `input` ("" for none) to the shell
  * on the connected computer, and waits for its output. true with the text,

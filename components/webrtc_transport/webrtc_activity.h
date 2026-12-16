@@ -1,0 +1,96 @@
+/*
+ * SPDX-FileCopyrightText: 2026
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "webrtc_activity_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define WEBRTC_ACTIVITY_TOKEN_SLOTS 16U
+#define WEBRTC_ACTIVITY_AUDIT_BUF_CAP 8192U
+
+typedef struct {
+    const char *token_id;
+    const char *token_name;
+    const char *header_agent;
+    const char *header_model;
+    const char *header_ua;
+} webrtc_activity_actor_input_t;
+
+typedef struct {
+    char agent[WEBRTC_ACTIVITY_NAME_CAP];
+    char model[WEBRTC_ACTIVITY_NAME_CAP];
+    char mcp_client[WEBRTC_ACTIVITY_NAME_CAP];
+} webrtc_activity_actor_t;
+
+typedef struct {
+    uint64_t now_ms;
+    int64_t unix_sec;
+    const char *token_id;
+    const char *token_name;
+    const char *client;
+    const char *role;
+    const char *source;
+    const char *peer;
+    const char *header_agent;
+    const char *header_model;
+    const char *header_ua;
+    const char *action;
+    bool is_input;
+    bool in_flight;
+} webrtc_activity_record_t;
+
+void webrtc_activity_reset(void);
+
+void webrtc_activity_note_mcp_initialize(const char *token_id,
+                                         const char *client_name,
+                                         const char *client_version,
+                                         const char *model,
+                                         uint64_t now_ms);
+
+void webrtc_activity_infer_ua(const char *ua, char *out, size_t cap);
+
+void webrtc_activity_resolve_actor(const webrtc_activity_actor_input_t *in,
+                                   webrtc_activity_actor_t *out,
+                                   uint64_t now_ms);
+
+uint32_t webrtc_activity_record(const webrtc_activity_record_t *rec,
+                                webrtc_activity_actor_t *resolved_out);
+
+void webrtc_activity_end_call(uint32_t seq, uint64_t now_ms);
+
+void webrtc_activity_set_viewer(bool connected, const char *source,
+                                const char *peer, uint64_t now_ms);
+
+void webrtc_activity_add_udp_tx(size_t bytes);
+void webrtc_activity_add_udp_rx(size_t bytes);
+void webrtc_activity_add_api_tx(size_t bytes);
+void webrtc_activity_add_api_rx(size_t bytes);
+
+void webrtc_activity_sample_rates(uint64_t now_ms);
+
+void webrtc_activity_get_snapshot_at(uint64_t now_ms,
+                                     webrtc_transport_activity_snapshot_t *out);
+
+size_t webrtc_activity_peek_audit(char *out, size_t cap,
+                                  uint32_t *lines_out);
+
+void webrtc_activity_consume_audit(size_t bytes, uint32_t lines,
+                                   bool card_available, uint64_t file_bytes);
+
+void webrtc_activity_set_sd_status(bool card_available, uint64_t file_bytes);
+
+size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len);
+
+#ifdef __cplusplus
+}
+#endif

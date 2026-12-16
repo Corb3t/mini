@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "webrtc_activity_types.h"
 #include "webrtc_guest_channels.h"
 
 #ifdef __cplusplus

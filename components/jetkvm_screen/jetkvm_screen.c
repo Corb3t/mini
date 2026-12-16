@@ -32,6 +32,7 @@
 #include "jetkvm_screen_orientation.h"
 #include "jetkvm_screen_regulatory.h"
 #include "jetkvm_screen_access_point.h"
+#include "jetkvm_screen_activity.h"
 #include "jetkvm_screen_usb_debugging.h"
 #include "jetkvm_screen_tailscale_only.h"
 #include "jetkvm_board_config.h"
@@ -809,6 +810,11 @@ static void normalize_state(jetkvm_screen_state_t *destination,
     destination->runtime_version[JETKVM_SCREEN_METADATA_CAPACITY - 1U] = '\0';
     destination->kernel_version[JETKVM_SCREEN_METADATA_CAPACITY - 1U] = '\0';
     destination->cpu_serial[JETKVM_SCREEN_METADATA_CAPACITY - 1U] = '\0';
+    destination->header_status[sizeof(destination->header_status) - 1U] = '\0';
+    destination->home_activity[sizeof(destination->home_activity) - 1U] = '\0';
+    destination->status_viewer[sizeof(destination->status_viewer) - 1U] = '\0';
+    destination->status_agent[sizeof(destination->status_agent) - 1U] = '\0';
+    destination->status_traffic[sizeof(destination->status_traffic) - 1U] = '\0';
 
     if ((int)destination->cloud_state < (int)JETKVM_SCREEN_CLOUD_NOT_CONFIGURED ||
         destination->cloud_state > JETKVM_SCREEN_CLOUD_CONNECTED) {
@@ -823,9 +829,23 @@ static void normalize_state(jetkvm_screen_state_t *destination,
 
 static void apply_cloud_state(const jetkvm_screen_state_t *state)
 {
-    char sessions[32];
-    (void)snprintf(sessions, sizeof(sessions), "%" PRIu32 " active", state->active_sessions);
-    set_label_text(objects.cloud_status_label, sessions);
+    if (state->header_status[0] != '\0') {
+        set_label_text(objects.cloud_status_label, state->header_status);
+        uint32_t color = 0xffffff;
+        if (state->activity_badge_kind == 1U) {
+            color = 0x38bdf8;
+        } else if (state->activity_badge_kind == 2U) {
+            color = 0xc084fc;
+        }
+        lv_obj_set_style_text_color(objects.cloud_status_label,
+                                    lv_color_hex(color), LV_PART_MAIN);
+    } else {
+        char sessions[32];
+        (void)snprintf(sessions, sizeof(sessions), "%" PRIu32 " active", state->active_sessions);
+        set_label_text(objects.cloud_status_label, sessions);
+        lv_obj_set_style_text_color(objects.cloud_status_label,
+                                    lv_color_hex(0xffffff), LV_PART_MAIN);
+    }
 
     switch (state->cloud_state) {
     case JETKVM_SCREEN_CLOUD_NOT_CONFIGURED:
@@ -1128,6 +1148,10 @@ static void apply_state(const jetkvm_screen_state_t *state)
                      __ATOMIC_RELEASE);
     set_connection_label(objects.hdmi_status_label, state->hdmi_connected);
     jetkvm_screen_usb_debugging_apply(state->usb_debugging_enabled, state->usb_debugging_active);
+    jetkvm_screen_activity_apply(state->activity_badge_kind,
+                                 state->home_activity, state->status_viewer,
+                                 state->status_agent, state->status_traffic,
+                                 state->ipv6[0] != '\0', access_point);
     if (jetkvm_screen_tailscale_only_apply(state->tailscale_only)) {
         jetkvm_screen_buttons_set_tailscale_only(state->tailscale_only);
     }
@@ -1468,6 +1492,7 @@ static esp_err_t screen_hardware_init(screen_context_t *screen)
     ui_set_rpc_handler(screen_rpc_handler);
     about_rows_init();
     wifi_status_init();
+    jetkvm_screen_activity_init();
     wifi_setup_menu_init();
     jetkvm_screen_usb_debugging_init();
     jetkvm_screen_tailscale_only_init();
@@ -1740,7 +1765,8 @@ esp_err_t jetkvm_screen_update(const jetkvm_screen_state_t *state)
     }
 
     static uint32_t previous_connection_state;
-    uint32_t connection_state = (state->active_sessions << 2) |
+    uint32_t connection_state = ((uint32_t)state->activity_badge_kind << 8) |
+        (state->active_sessions << 2) |
         ((uint32_t)state->hdmi_connected << 1) | state->network_connected;
     if (__atomic_exchange_n(&previous_connection_state, connection_state, __ATOMIC_ACQ_REL) != connection_state)
         local_display_notice();

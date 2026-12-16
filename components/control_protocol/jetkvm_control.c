@@ -257,6 +257,7 @@ static const rpc_method_t s_rpc_methods[] = {
     { "getVideoLogStatus", rpc_get_video_log_status },
     { "getLocalVersion", rpc_get_local_version },
     { "getDeviceHealth", rpc_get_device_health },
+    { "getActivityState", rpc_get_activity_state },
     { "getNetworkState", rpc_get_network_state },
     { "getWifiSettings", rpc_get_wifi_settings },
     { "setWifiBand", rpc_set_wifi_band },

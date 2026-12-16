@@ -9,6 +9,7 @@ import {
   useVideoStore,
   VideoState,
 } from "@hooks/stores";
+import ActivityStatusBar from "@components/ActivityStatusBar";
 import { useHidRpc } from "@hooks/useHidRpc";
 import useKeyboard from "@hooks/useKeyboard";
 import { downKeyNames, keys } from "@/keyboardMappings";
@@ -72,6 +73,7 @@ export default function InfoBar() {
     <div className="border-t border-t-slate-800/30 bg-white text-slate-800 dark:border-t-slate-300/20 dark:bg-slate-900 dark:text-slate-300">
       <div className="flex flex-wrap items-stretch justify-between gap-1">
         <div className="flex items-center">
+          <ActivityStatusBar />
           <div className="flex flex-wrap items-center gap-x-4 pl-2">
             {debugMode ? (
               <div className="flex">

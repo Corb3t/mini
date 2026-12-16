@@ -137,6 +137,13 @@ typedef struct {
     char kernel_version[JETKVM_SCREEN_METADATA_CAPACITY];
     char cpu_serial[JETKVM_SCREEN_METADATA_CAPACITY];
 
+    uint8_t activity_badge_kind;
+    char header_status[24];
+    char home_activity[48];
+    char status_viewer[48];
+    char status_agent[64];
+    char status_traffic[48];
+
     jetkvm_screen_page_t page;
 } jetkvm_screen_state_t;
 

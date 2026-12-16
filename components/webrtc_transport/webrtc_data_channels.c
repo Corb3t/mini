@@ -5,6 +5,7 @@
 #include "jetkvm_camera.h"
 #include "jetkvm_microphone.h"
 /* WebRTC DataChannel, JSON-RPC, and HIDRPC control plane. */
+#include "webrtc_activity.h"
 #include "webrtc_data_channels_internal.h"
 #include "rpc_worker.h"
 
@@ -746,6 +747,89 @@ typedef struct {
  * token alike. The caller adds what belongs to the origin of the request:
  * the login activity, the Tailscale origin, the restart request, the HID
  * events and the API access methods. */
+static bool rpc_get_activity_state_json(void *result_cjson, void *unused)
+{
+    (void)unused;
+    cJSON *result = (cJSON *)result_cjson;
+    if (result == NULL) {
+        return false;
+    }
+    webrtc_transport_sync_viewer_activity();
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_transport_get_activity_snapshot(&snap);
+
+    cJSON *viewer = cJSON_AddObjectToObject(result, "viewer");
+    cJSON *network = cJSON_AddObjectToObject(result, "network");
+    cJSON *audit = cJSON_AddObjectToObject(result, "storageAudit");
+    cJSON *agents = cJSON_AddArrayToObject(result, "agents");
+    if (!viewer || !network || !audit || !agents) {
+        return false;
+    }
+    if (!cJSON_AddBoolToObject(viewer, "connected", snap.viewer_connected) ||
+        !cJSON_AddStringToObject(viewer, "source", snap.viewer_source) ||
+        !cJSON_AddStringToObject(viewer, "peer", snap.viewer_peer) ||
+        !cJSON_AddNumberToObject(viewer, "connectedMs",
+                                 (double)snap.viewer_connected_ms)) {
+        return false;
+    }
+    if (!cJSON_AddNumberToObject(network, "txBps", (double)snap.tx_bps) ||
+        !cJSON_AddNumberToObject(network, "rxBps", (double)snap.rx_bps) ||
+        !cJSON_AddNumberToObject(network, "udpTxBps", (double)snap.udp_tx_bps) ||
+        !cJSON_AddNumberToObject(network, "udpRxBps", (double)snap.udp_rx_bps) ||
+        !cJSON_AddNumberToObject(network, "apiTxBps", (double)snap.api_tx_bps) ||
+        !cJSON_AddNumberToObject(network, "apiRxBps", (double)snap.api_rx_bps) ||
+        !cJSON_AddNumberToObject(network, "udpTxBytes",
+                                 (double)snap.udp_tx_bytes) ||
+        !cJSON_AddNumberToObject(network, "udpRxBytes",
+                                 (double)snap.udp_rx_bytes) ||
+        !cJSON_AddNumberToObject(network, "apiTxBytes",
+                                 (double)snap.api_tx_bytes) ||
+        !cJSON_AddNumberToObject(network, "apiRxBytes",
+                                 (double)snap.api_rx_bytes)) {
+        return false;
+    }
+    if (!cJSON_AddBoolToObject(audit, "cardAvailable", snap.sd_card_available) ||
+        !cJSON_AddBoolToObject(audit, "enabled", snap.sd_card_available) ||
+        !cJSON_AddNumberToObject(audit, "fileBytes", (double)snap.sd_file_bytes) ||
+        !cJSON_AddNumberToObject(audit, "flushedLines",
+                                 (double)snap.sd_flushed_lines) ||
+        !cJSON_AddNumberToObject(audit, "pendingBytes",
+                                 (double)snap.sd_pending_bytes) ||
+        !cJSON_AddStringToObject(audit, "path", "/jetkvm/audit/activity.jsonl")) {
+        return false;
+    }
+    for (size_t i = 0U; i < snap.event_count; ++i) {
+        const webrtc_transport_activity_event_t *ev = &snap.events[i];
+        cJSON *item = cJSON_CreateObject();
+        if (!item) {
+            return false;
+        }
+        bool ok =
+            cJSON_AddNumberToObject(item, "seq", (double)ev->seq) &&
+            cJSON_AddNumberToObject(item, "ageMs", (double)ev->age_ms) &&
+            cJSON_AddNumberToObject(item, "unixSec", (double)ev->unix_sec) &&
+            cJSON_AddBoolToObject(item, "active", ev->active) &&
+            cJSON_AddBoolToObject(item, "inFlight", ev->in_flight) &&
+            cJSON_AddBoolToObject(item, "persisted", ev->from_sd) &&
+            cJSON_AddStringToObject(item, "token", ev->token) &&
+            cJSON_AddStringToObject(item, "agent", ev->agent) &&
+            cJSON_AddStringToObject(item, "model", ev->model) &&
+            cJSON_AddStringToObject(item, "client", ev->client) &&
+            cJSON_AddStringToObject(item, "mcpClient", ev->mcp_client) &&
+            cJSON_AddStringToObject(item, "role", ev->role) &&
+            cJSON_AddStringToObject(item, "source", ev->source) &&
+            cJSON_AddStringToObject(item, "peer", ev->peer) &&
+            cJSON_AddBoolToObject(item, "input", ev->is_input) &&
+            cJSON_AddStringToObject(item, "action", ev->action);
+        if (!ok) {
+            cJSON_Delete(item);
+            return false;
+        }
+        cJSON_AddItemToArray(agents, item);
+    }
+    return true;
+}
+
 static void rpc_context_build(transport_ctx_t *ctx,
                               rpc_context_storage_t *storage,
                               jetkvm_control_context_t *context)
@@ -834,6 +918,8 @@ static void rpc_context_build(transport_ctx_t *ctx,
     context->get_mac_address_settings = jetkvm_mac_address_settings_get;
     context->set_mac_address_settings = jetkvm_mac_address_settings_set;
     context->get_public_ip = jetkvm_cloud_public_ip_get;
+    context->get_activity_state_json = rpc_get_activity_state_json;
+    context->activity_state_ctx = NULL;
     /* Methods that block (USB re-enumeration, HTTP(S), flash, the card
      * work of an upload's start) run on the RPC worker; here they only
      * report BUSY or unavailable. */

@@ -43,6 +43,8 @@ esp_err_t webrtc_transport_websocket_session_create(uint32_t access_epoch, uint3
  * session and a session from the local network never have it. Only such a
  * session may turn on "Web interface through Tailscale only". */
 void webrtc_transport_session_set_through_tailscale(uint32_t session_id, bool through_tailscale);
+void webrtc_transport_session_set_peer(uint32_t session_id, const char *peer_ip);
+void webrtc_transport_sync_viewer_activity(void);
 esp_err_t webrtc_transport_session_poll(uint32_t session_id, webrtc_signal_event_t *event,
                                         uint32_t *current_generation);
 esp_err_t webrtc_transport_websocket_session_poll(uint32_t session_id,

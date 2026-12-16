@@ -29,6 +29,7 @@ add_library(jetkvm_ui STATIC
     "${COMPONENT_DIR}/jetkvm_screen_tailscale_only.c"
     "${COMPONENT_DIR}/jetkvm_screen_regulatory.c"
     "${COMPONENT_DIR}/jetkvm_screen_access_point.c"
+    "${COMPONENT_DIR}/jetkvm_screen_activity.c"
     "${COMPONENT_DIR}/regulatory.c"
     "${UI_DIR}/actions.c"
     "${UI_DIR}/images.c"

@@ -93,6 +93,13 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   "${component_dir}/tests/test_guest_channels.c" \
   -o "${guest_channels_binary}"
 "${guest_channels_binary}"
+activity_binary="${TMPDIR:-/tmp}/kvm-p4-test-webrtc-activity"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I"${component_dir}" -I"${component_dir}/include" \
+  "${component_dir}/webrtc_activity.c" \
+  "${component_dir}/tests/test_webrtc_activity.c" \
+  -o "${activity_binary}"
+"${activity_binary}"
 node "${component_dir}/tests/check_controlled_session.mjs"
 node "${component_dir}/tests/check_reboot_ordering.mjs"
 node "${component_dir}/tests/check_acceptance_page.mjs"

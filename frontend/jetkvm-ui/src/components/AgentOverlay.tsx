@@ -10,9 +10,10 @@ export interface AgentPointer {
 }
 
 interface AgentOverlayProps {
-  readonly state: "idle" | "agent" | "person";
+  readonly state: "idle" | "view" | "agent" | "person";
   readonly kind?: "agent" | "api";
   readonly tokenName: string;
+  readonly modelName?: string;
   readonly otherTokens?: number;
   readonly lastAction?: string;
   readonly pointer?: AgentPointer | null;
@@ -22,12 +23,14 @@ interface AgentOverlayProps {
 }
 
 const agentAccent = "#7c3aed";
+const viewAccent = "#0284c7";
 const personAccent = "#475569";
 
 export default function AgentOverlay({
   state,
   kind = "agent",
   tokenName,
+  modelName,
   otherTokens = 0,
   lastAction,
   pointer,
@@ -37,11 +40,14 @@ export default function AgentOverlay({
 }: AgentOverlayProps) {
   const visible = state !== "idle";
   const person = state === "person";
-  const color = person ? personAccent : agentAccent;
-  const tokens = `${tokenName}${otherTokens > 0 ? ` +${otherTokens}` : ""}`;
+  const viewing = state === "view";
+  const color = person ? personAccent : viewing ? viewAccent : agentAccent;
+  const actor = `${tokenName}${modelName ? ` (${modelName})` : ""}${otherTokens > 0 ? ` +${otherTokens}` : ""}`;
   const label = person
     ? "You have control"
-    : `${kind === "api" ? "Token" : "Agent"} has control · ${tokens}`;
+    : viewing
+      ? `Viewing · ${actor}`
+      : `${kind === "api" ? "Token" : "Agent"} has control · ${actor}`;
 
   return (
     <div
@@ -55,16 +61,17 @@ export default function AgentOverlay({
       <div
         className={cx(
           "absolute inset-0 rounded-md border-2 border-(--agent) shadow-[inset_0_0_24px_-6px_var(--agent)] transition-opacity duration-300",
-          person && "opacity-0",
+          (person || viewing) && "opacity-0",
         )}
       />
 
       <div
         className={cx(
-          "absolute top-0 left-1/2 flex h-9 max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-x-2 rounded-b-md bg-(--agent) pr-1 pl-3 text-xs text-white shadow-md transition-colors duration-300",
-          !person && "w-[30rem]",
+          "absolute top-0 left-1/2 flex h-9 max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-x-2 rounded-b-md bg-(--agent) pl-3 text-xs text-white shadow-md transition-colors duration-300",
+          viewing ? "pr-3 opacity-90" : "pr-1",
+          !person && !viewing && "w-[32rem]",
           person && "opacity-80 hover:opacity-100",
-          visible && "pointer-events-auto",
+          visible && !viewing && "pointer-events-auto",
         )}
         onKeyDown={event => event.stopPropagation()}
         onKeyUp={event => event.stopPropagation()}
@@ -75,37 +82,39 @@ export default function AgentOverlay({
           )}
           <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
         </span>
-        <span className={cx("shrink-0 truncate font-semibold", person ? "pr-2" : "max-w-[45%]")}>
+        <span className={cx("shrink-0 truncate font-semibold", person ? "pr-2" : "max-w-[55%]")}>
           {label}
         </span>
-        {!person && (
+        {!person && lastAction && (
           <span className="min-w-0 grow truncate border-l border-white/30 pl-2 text-white/85">
             {lastAction}
           </span>
         )}
-        <span className="relative shrink-0">
-          {nudge > 0 && !person && (
-            <span
-              key={nudge}
-              className="absolute -inset-1 animate-agentFade rounded-md ring-4 ring-white"
-            />
-          )}
-          <button
-            type="button"
-            disabled={!visible}
-            onClick={event => {
-              event.currentTarget.blur();
-              (person ? onResume : onTakeControl)();
-            }}
-            className="relative flex h-7 w-32 items-center justify-center gap-x-1.5 rounded-sm bg-white text-xs font-semibold text-(--agent) shadow-sm hover:bg-white/90 active:bg-white/80"
-          >
-            {person ? <LuPlay className="h-3.5 w-3.5" /> : <LuPause className="h-3.5 w-3.5" />}
-            {person ? "Resume" : "Take control"}
-          </button>
-        </span>
+        {!viewing && (
+          <span className="relative shrink-0">
+            {nudge > 0 && !person && (
+              <span
+                key={nudge}
+                className="absolute -inset-1 animate-agentFade rounded-md ring-4 ring-white"
+              />
+            )}
+            <button
+              type="button"
+              disabled={!visible}
+              onClick={event => {
+                event.currentTarget.blur();
+                (person ? onResume : onTakeControl)();
+              }}
+              className="relative flex h-7 w-32 items-center justify-center gap-x-1.5 rounded-sm bg-white text-xs font-semibold text-(--agent) shadow-sm hover:bg-white/90 active:bg-white/80"
+            >
+              {person ? <LuPlay className="h-3.5 w-3.5" /> : <LuPause className="h-3.5 w-3.5" />}
+              {person ? "Resume" : "Take control"}
+            </button>
+          </span>
+        )}
       </div>
 
-      {pointer?.dragFrom && !person && (
+      {pointer?.dragFrom && !person && !viewing && (
         <div key={pointer.clicks} className="absolute inset-0">
           <svg
             viewBox="0 0 100 100"

@@ -1536,6 +1536,8 @@ typedef struct {
      *  device's Tailscale address. False for a cloud session, for a session
      *  from the local network and for a call that has no session. */
     bool session_through_tailscale;
+    bool (*get_activity_state_json)(void *result_cjson, void *ctx);
+    void *activity_state_ctx;
 } jetkvm_control_context_t;
 
 /** `context` supplies the providers the capability list is derived from;

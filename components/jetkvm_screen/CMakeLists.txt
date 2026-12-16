@@ -12,6 +12,7 @@ idf_component_register(
         "jetkvm_screen_tailscale_only.c"
         "jetkvm_screen_regulatory.c"
         "jetkvm_screen_access_point.c"
+        "jetkvm_screen_activity.c"
         "regulatory.c"
         "ui/actions.c"
         "ui/images.c"

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -21,6 +22,10 @@
 #include "jetkvm_access.h"
 #include "jetkvm_hid_input.h"
 #include "jetkvm_memory_policy.h"
+#include "jetkvm_virtual_media.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include "webrtc_activity.h"
 #include "webrtc_transport.h"
 
 #define API_QUEUE_LENGTH 3U
@@ -51,6 +56,10 @@ typedef struct {
     api_route_t route;
     jetkvm_api_identity_t identity;
     bool through_tailscale;
+    char header_agent[49];
+    char header_model[49];
+    char header_ua[65];
+    char peer_ip[48];
     char *body;
     size_t body_size;
     bool has_region;
@@ -63,6 +72,8 @@ static QueueHandle_t s_queue;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_task_running;
 static int64_t s_last_pointer_event_us;
+static int64_t s_last_audit_flush_ms;
+static bool s_sd_hydrated;
 
 void api_delay_ms(uint32_t milliseconds)
 {
@@ -114,15 +125,20 @@ void api_send_json(httpd_req_t *req, int status, cJSON *response,
     if (response && call && call->reply &&
         cJSON_PrintPreallocated(response, call->reply,
                                 (int)JETKVM_MEMORY_RPC_SCRATCH_BYTES, false)) {
-        (void)httpd_resp_send(req, call->reply, HTTPD_RESP_USE_STRLEN);
+        size_t len = strlen(call->reply);
+        (void)httpd_resp_send(req, call->reply, (ssize_t)len);
+        webrtc_activity_add_api_tx(len);
     } else {
         char *text = response ? cJSON_PrintUnformatted(response) : NULL;
         if (text) {
-            (void)httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
+            size_t len = strlen(text);
+            (void)httpd_resp_send(req, text, (ssize_t)len);
+            webrtc_activity_add_api_tx(len);
             cJSON_free(text);
         } else {
             httpd_resp_set_status(req, status_line(500));
             (void)httpd_resp_send(req, "{}", 2);
+            webrtc_activity_add_api_tx(2U);
         }
     }
     cJSON_Delete(response);
@@ -172,9 +188,65 @@ static bool add_pointer(cJSON *params, const char *name,
                                 (double)point->pointer_y_ppm / 1000000.0);
 }
 
-void api_report_activity(const api_call_t *call, const char *action,
-                         const jetkvm_api_point_t *pointer, bool click,
-                         const jetkvm_api_point_t *drag_from)
+static void api_flush_audit(bool force)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000LL;
+    char *buf = jetkvm_memory_policy_control_alloc(4096U);
+    if (buf == NULL) {
+        return;
+    }
+    uint32_t lines = 0U;
+    size_t pending = webrtc_activity_peek_audit(buf, 4096U, &lines);
+    if (pending == 0U ||
+        (!force && pending < 3072U && s_last_audit_flush_ms != 0 &&
+         now_ms - s_last_audit_flush_ms < 5000LL)) {
+        jetkvm_memory_policy_control_free(buf);
+        return;
+    }
+    uint64_t file_bytes = 0U;
+    bool card_available = false;
+    esp_err_t err = jetkvm_virtual_media_append_audit(
+        buf, pending, &file_bytes, &card_available);
+    if (err == ESP_OK) {
+        webrtc_activity_consume_audit(pending, lines, card_available,
+                                      file_bytes);
+        s_last_audit_flush_ms = now_ms;
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        webrtc_activity_set_sd_status(false, 0U);
+        s_last_audit_flush_ms = now_ms;
+    }
+    jetkvm_memory_policy_control_free(buf);
+}
+
+static void api_try_hydrate_from_sd(void)
+{
+    if (s_sd_hydrated) {
+        return;
+    }
+    char *buf = jetkvm_memory_policy_control_alloc(4096U);
+    if (buf == NULL) {
+        return;
+    }
+    size_t out_len = 0U;
+    uint64_t file_bytes = 0U;
+    bool card_available = false;
+    esp_err_t err = jetkvm_virtual_media_read_audit_tail(
+        buf, 4096U, &out_len, &file_bytes, &card_available);
+    if (err == ESP_OK) {
+        webrtc_activity_set_sd_status(card_available, file_bytes);
+        if (out_len > 0U) {
+            (void)webrtc_activity_hydrate_jsonl(buf, out_len);
+        }
+        s_sd_hydrated = true;
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        webrtc_activity_set_sd_status(false, 0U);
+    }
+    jetkvm_memory_policy_control_free(buf);
+}
+
+void api_report_activity_ex(api_call_t *call, const char *action,
+                            const jetkvm_api_point_t *pointer, bool click,
+                            const jetkvm_api_point_t *drag_from, bool is_input)
 {
     if (pointer && !click) {
         /* A pointer that a script moves at full rate would fill the event
@@ -191,6 +263,30 @@ void api_report_activity(const api_call_t *call, const char *action,
             return;
         }
     }
+    const char *role_name = jetkvm_api_role_name(call->identity.role);
+    const char *source_name = call->through_tailscale ? "tailscale" : "lan";
+    webrtc_activity_record_t rec = {
+        .now_ms = (uint64_t)(esp_timer_get_time() / 1000LL),
+        .unix_sec = (int64_t)time(NULL),
+        .token_id = call->identity.id,
+        .token_name = call->identity.name,
+        .client = call->identity.client,
+        .role = role_name,
+        .source = source_name,
+        .peer = call->peer_ip,
+        .header_agent = call->header_agent,
+        .header_model = call->header_model,
+        .header_ua = call->header_ua,
+        .action = action,
+        .is_input = is_input,
+        .in_flight = true,
+    };
+    webrtc_activity_actor_t actor = { 0 };
+    uint32_t seq = webrtc_activity_record(&rec, &actor);
+    if (call != NULL) {
+        call->activity_seq = seq;
+    }
+
     cJSON *event = cJSON_CreateObject();
     cJSON *params = NULL;
     bool built = event &&
@@ -199,16 +295,30 @@ void api_report_activity(const api_call_t *call, const char *action,
         (params = cJSON_AddObjectToObject(event, "params")) &&
         cJSON_AddStringToObject(params, "token", call->identity.name) &&
         cJSON_AddStringToObject(params, "client", call->identity.client) &&
+        cJSON_AddStringToObject(params, "agent", actor.agent) &&
+        cJSON_AddStringToObject(params, "model", actor.model) &&
+        cJSON_AddStringToObject(params, "mcpClient", actor.mcp_client) &&
+        cJSON_AddStringToObject(params, "role", role_name) &&
+        cJSON_AddBoolToObject(params, "input", is_input) &&
+        cJSON_AddStringToObject(params, "source", source_name) &&
         cJSON_AddStringToObject(params, "action", action) &&
         (!pointer || add_pointer(params, "pointer", pointer)) &&
         (!click || cJSON_AddBoolToObject(params, "click", true)) &&
         (!drag_from || add_pointer(params, "dragFrom", drag_from));
-    char text[768];
+    char text[1024];
     if (built && cJSON_PrintPreallocated(event, text, sizeof(text), false)) {
         (void)webrtc_transport_send_rpc_notification((const uint8_t *)text,
                                                      strlen(text));
     }
     cJSON_Delete(event);
+}
+
+void api_report_activity(const api_call_t *call, const char *action,
+                         const jetkvm_api_point_t *pointer, bool click,
+                         const jetkvm_api_point_t *drag_from)
+{
+    api_report_activity_ex((api_call_t *)call, action, pointer, click,
+                           drag_from, true);
 }
 
 static void api_state_changed(bool enabled, bool person_control)
@@ -577,11 +687,30 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
     if (ready && api_rpc_run(call, text, size, &reply, &reply_size)) {
         api_set_json_headers(job->req, call->rpc_status);
         (void)httpd_resp_send(job->req, reply, (ssize_t)reply_size);
+        webrtc_activity_add_api_tx(reply_size);
         if (jetkvm_api_method_is_input(method->valuestring) &&
             reply_has_result(reply, reply_size)) {
             report_input_activity(
                 call, method->valuestring,
                 cJSON_GetObjectItemCaseSensitive(request, "params"));
+        } else if (reply_has_result(reply, reply_size)) {
+            webrtc_activity_record_t rec = {
+                .now_ms = (uint64_t)(esp_timer_get_time() / 1000LL),
+                .unix_sec = (int64_t)time(NULL),
+                .token_id = call->identity.id,
+                .token_name = call->identity.name,
+                .client = call->identity.client,
+                .role = jetkvm_api_role_name(call->identity.role),
+                .source = call->through_tailscale ? "tailscale" : "lan",
+                .peer = call->peer_ip,
+                .header_agent = call->header_agent,
+                .header_model = call->header_model,
+                .header_ua = call->header_ua,
+                .action = method->valuestring,
+                .is_input = false,
+                .in_flight = false,
+            };
+            (void)webrtc_activity_record(&rec, NULL);
         }
     } else {
         ESP_LOGW(TAG, "no reply to %s of token %s", method->valuestring,
@@ -637,11 +766,12 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
         api_send_error(job->req, NULL, &error, call);
         return;
     }
-    api_report_activity(call, "Took a screenshot", NULL, false, NULL);
+    api_report_activity_ex(call, "Took a screenshot", NULL, false, NULL, false);
     httpd_resp_set_type(job->req, "image/jpeg");
     httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
     (void)httpd_resp_send(job->req, (const char *)screenshot.jpeg,
                           (ssize_t)screenshot.jpeg_size);
+    webrtc_activity_add_api_tx(screenshot.jpeg_size);
     jetkvm_video_screenshot_free(&screenshot);
 }
 
@@ -665,8 +795,16 @@ static void run_job(api_job_t *job, api_call_t *call)
     } else {
         call->identity = job->identity;
         call->through_tailscale = job->through_tailscale;
+        memcpy(call->header_agent, job->header_agent,
+               sizeof(call->header_agent));
+        memcpy(call->header_model, job->header_model,
+               sizeof(call->header_model));
+        memcpy(call->header_ua, job->header_ua, sizeof(call->header_ua));
+        memcpy(call->peer_ip, job->peer_ip, sizeof(call->peer_ip));
+        call->activity_seq = 0U;
         call->effects = (api_rpc_effects_t) { 0 };
         call->worker_held = false;
+        api_try_hydrate_from_sd();
         switch (job->route) {
         case API_ROUTE_RPC:
             run_rpc(job, call);
@@ -678,6 +816,11 @@ static void run_job(api_job_t *job, api_call_t *call)
             api_mcp_handle(call, job->req, job->body, job->body_size);
             break;
         }
+        if (call->activity_seq != 0U) {
+            webrtc_activity_end_call(call->activity_seq,
+                                     (uint64_t)(esp_timer_get_time() / 1000LL));
+        }
+        api_flush_audit(false);
     }
     (void)httpd_req_async_handler_complete(job->req);
     free_job(job);
@@ -710,6 +853,7 @@ static void api_task(void *arg)
             run_job(job, call);
             continue;
         }
+        api_flush_audit(true);
         portENTER_CRITICAL(&s_lock);
         bool stop = uxQueueMessagesWaiting(s_queue) == 0;
         if (stop) {
@@ -799,6 +943,48 @@ static void percent_decode(char *text)
     *out = '\0';
 }
 
+static void copy_optional_header(httpd_req_t *req, const char *name, char *dst,
+                                 size_t dst_cap)
+{
+    if (dst == NULL || dst_cap == 0U || dst[0] != '\0') {
+        return;
+    }
+    char tmp[128];
+    size_t len = httpd_req_get_hdr_value_len(req, name);
+    if (len == 0U || len >= sizeof(tmp)) {
+        return;
+    }
+    if (httpd_req_get_hdr_value_str(req, name, tmp, sizeof(tmp)) == ESP_OK) {
+        snprintf(dst, dst_cap, "%s", tmp);
+    }
+}
+
+static void extract_peer_ip(int sockfd, char *dst, size_t dst_cap)
+{
+    if (dst == NULL || dst_cap == 0U) {
+        return;
+    }
+    dst[0] = '\0';
+    if (sockfd < 0) {
+        return;
+    }
+    struct sockaddr_storage addr;
+    socklen_t addr_len = sizeof(addr);
+    if (getpeername(sockfd, (struct sockaddr *)&addr, &addr_len) != 0) {
+        return;
+    }
+    char raw[INET6_ADDRSTRLEN] = { 0 };
+    if (addr.ss_family == AF_INET) {
+        const struct sockaddr_in *in = (const struct sockaddr_in *)&addr;
+        (void)inet_ntop(AF_INET, &in->sin_addr, raw, sizeof(raw));
+    } else if (addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)&addr;
+        (void)inet_ntop(AF_INET6, &in6->sin6_addr, raw, sizeof(raw));
+    }
+    const char *src = strncmp(raw, "::ffff:", 7) == 0 ? raw + 7 : raw;
+    snprintf(dst, dst_cap, "%s", src);
+}
+
 static esp_err_t api_handler(httpd_req_t *req)
 {
     if (jetkvm_access_check_host(req) != ESP_OK) {
@@ -832,8 +1018,22 @@ static esp_err_t api_handler(httpd_req_t *req)
     memset(job, 0, sizeof(*job));
     job->route = route;
     job->identity = identity;
-    job->through_tailscale =
-        jetkvm_access_socket_through_tailscale(httpd_req_to_sockfd(req));
+    int sockfd = httpd_req_to_sockfd(req);
+    job->through_tailscale = jetkvm_access_socket_through_tailscale(sockfd);
+    extract_peer_ip(sockfd, job->peer_ip, sizeof(job->peer_ip));
+    copy_optional_header(req, "X-Agent-Name", job->header_agent,
+                         sizeof(job->header_agent));
+    copy_optional_header(req, "X-MCP-Agent", job->header_agent,
+                         sizeof(job->header_agent));
+    copy_optional_header(req, "X-Agent-Model", job->header_model,
+                         sizeof(job->header_model));
+    copy_optional_header(req, "X-Model", job->header_model,
+                         sizeof(job->header_model));
+    copy_optional_header(req, "User-Agent", job->header_ua,
+                         sizeof(job->header_ua));
+    if (req->content_len > 0U) {
+        webrtc_activity_add_api_rx(req->content_len);
+    }
     if (route == API_ROUTE_SCREENSHOT) {
         char query[96];
         if (httpd_req_get_url_query_len(req) >= sizeof(query)) {
