@@ -142,6 +142,14 @@ static void test_rates_and_viewer(void)
     assert(snap.tx_bps == 1200000U);
     assert(snap.rx_bps == 80000U);
 
+    assert(sizeof(webrtc_transport_activity_summary_t) <= 512U);
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(2000U, &sum);
+    assert(sum.viewer_connected);
+    assert(strcmp(sum.viewer_source, "tailscale") == 0);
+    assert(sum.tx_bps == 1200000U);
+    assert(sum.rx_bps == 80000U);
+
     webrtc_activity_set_viewer(false, "", "", 3000U);
     webrtc_activity_get_snapshot_at(3000U, &snap);
     assert(!snap.viewer_connected);

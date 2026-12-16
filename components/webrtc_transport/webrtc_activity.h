@@ -81,6 +81,9 @@ void webrtc_activity_sample_rates(uint64_t now_ms);
 void webrtc_activity_get_snapshot_at(uint64_t now_ms,
                                      webrtc_transport_activity_snapshot_t *out);
 
+void webrtc_activity_get_summary_at(uint64_t now_ms,
+                                    webrtc_transport_activity_summary_t *out);
+
 size_t webrtc_activity_peek_audit(char *out, size_t cap,
                                   uint32_t *lines_out);
 

@@ -150,8 +150,8 @@ void webrtc_transport_set_guest_video_source(bool (*source)(cJSON *object))
 
 static void add_activity(cJSON *root)
 {
-    webrtc_transport_activity_snapshot_t snap;
-    webrtc_transport_get_activity_snapshot(&snap);
+    webrtc_transport_activity_summary_t snap;
+    webrtc_transport_get_activity_summary(&snap);
     cJSON *activity = cJSON_AddObjectToObject(root, "activity");
     if (!activity) {
         return;
@@ -160,9 +160,9 @@ static void add_activity(cJSON *root)
     cJSON_AddStringToObject(activity, "viewerSource", snap.viewer_source);
     cJSON_AddStringToObject(activity, "viewerPeer", snap.viewer_peer);
     cJSON_AddStringToObject(activity, "activeAgent",
-                            snap.has_active_agent ? snap.active_agent.agent : "");
+                            snap.has_active_agent ? snap.active_agent : "");
     cJSON_AddStringToObject(activity, "activeModel",
-                            snap.has_active_agent ? snap.active_agent.model : "");
+                            snap.has_active_agent ? snap.active_model : "");
     cJSON_AddNumberToObject(activity, "txBps", (double)snap.tx_bps);
     cJSON_AddNumberToObject(activity, "rxBps", (double)snap.rx_bps);
     cJSON_AddBoolToObject(activity, "sdAuditAvailable", snap.sd_card_available);

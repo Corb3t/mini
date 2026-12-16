@@ -71,6 +71,30 @@ typedef struct {
 void webrtc_transport_get_activity_snapshot(
     webrtc_transport_activity_snapshot_t *out);
 
+typedef struct {
+    uint64_t now_ms;
+    bool viewer_connected;
+    char viewer_source[WEBRTC_ACTIVITY_SOURCE_CAP];
+    char viewer_peer[WEBRTC_ACTIVITY_NAME_CAP];
+    uint64_t viewer_connected_ms;
+    uint32_t tx_bps;
+    uint32_t rx_bps;
+    bool sd_card_available;
+    uint64_t sd_file_bytes;
+    bool has_active_agent;
+    bool active_agent_is_input;
+    char active_agent[WEBRTC_ACTIVITY_NAME_CAP];
+    char active_token[WEBRTC_ACTIVITY_NAME_CAP];
+    char active_model[WEBRTC_ACTIVITY_NAME_CAP];
+    char active_action[WEBRTC_ACTIVITY_ACTION_CAP];
+    bool has_last_agent;
+    char last_agent[WEBRTC_ACTIVITY_NAME_CAP];
+    char last_model[WEBRTC_ACTIVITY_NAME_CAP];
+} webrtc_transport_activity_summary_t;
+
+void webrtc_transport_get_activity_summary(
+    webrtc_transport_activity_summary_t *out);
+
 #ifdef __cplusplus
 }
 #endif

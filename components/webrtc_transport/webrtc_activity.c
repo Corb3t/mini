@@ -647,6 +647,59 @@ void webrtc_transport_get_activity_snapshot(
     webrtc_activity_get_snapshot_at(act_now_ms(), out);
 }
 
+void webrtc_activity_get_summary_at(uint64_t now_ms,
+                                    webrtc_transport_activity_summary_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->now_ms = now_ms;
+
+    ACT_LOCK();
+    sample_rates_locked(now_ms);
+    out->viewer_connected = s_viewer_connected;
+    memcpy(out->viewer_source, s_viewer_source, sizeof(out->viewer_source));
+    memcpy(out->viewer_peer, s_viewer_peer, sizeof(out->viewer_peer));
+    if (s_viewer_connected && now_ms >= s_viewer_connected_at_ms) {
+        out->viewer_connected_ms = now_ms - s_viewer_connected_at_ms;
+    }
+    out->tx_bps = s_tx_bps;
+    out->rx_bps = s_rx_bps;
+    out->sd_card_available = s_sd_card_available;
+    out->sd_file_bytes = s_sd_file_bytes;
+
+    for (size_t i = 0U; i < s_ring_count; ++i) {
+        size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
+                     WEBRTC_ACTIVITY_RING_CAP;
+        const webrtc_transport_activity_event_t *ev = &s_ring[idx];
+        if (i == 0U && ev->agent[0] != '\0') {
+            out->has_last_agent = true;
+            memcpy(out->last_agent, ev->agent, sizeof(out->last_agent));
+            memcpy(out->last_model, ev->model, sizeof(out->last_model));
+        }
+        bool active = ev->in_flight ||
+                      (ev->at_ms > 0U && now_ms >= ev->at_ms &&
+                       (now_ms - ev->at_ms) <= WEBRTC_ACTIVITY_ACTIVE_WINDOW_MS);
+        if (active && (!out->has_active_agent ||
+                       (ev->is_input && !out->active_agent_is_input))) {
+            out->has_active_agent = true;
+            out->active_agent_is_input = ev->is_input;
+            memcpy(out->active_agent, ev->agent, sizeof(out->active_agent));
+            memcpy(out->active_token, ev->token, sizeof(out->active_token));
+            memcpy(out->active_model, ev->model, sizeof(out->active_model));
+            memcpy(out->active_action, ev->action, sizeof(out->active_action));
+        }
+    }
+    ACT_UNLOCK();
+}
+
+void webrtc_transport_get_activity_summary(
+    webrtc_transport_activity_summary_t *out)
+{
+    webrtc_activity_get_summary_at(act_now_ms(), out);
+}
+
 size_t webrtc_activity_peek_audit(char *out, size_t cap, uint32_t *lines_out)
 {
     if (lines_out != NULL) {

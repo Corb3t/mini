@@ -467,12 +467,12 @@ static void format_rate_compact(uint32_t bps, char *out, size_t cap)
 
 static void screen_apply_activity(jetkvm_screen_state_t *state)
 {
-    webrtc_transport_activity_snapshot_t act;
-    webrtc_transport_get_activity_snapshot(&act);
+    webrtc_transport_activity_summary_t act;
+    webrtc_transport_get_activity_summary(&act);
 
     char tx_str[16];
     char rx_str[16];
-    char tmp[256];
+    char tmp[192];
     format_rate_compact(act.tx_bps, tx_str, sizeof(tx_str));
     format_rate_compact(act.rx_bps, rx_str, sizeof(rx_str));
 
@@ -505,11 +505,11 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
     }
 
     if (act.has_active_agent) {
-        const char *name = act.active_agent.agent[0] != '\0' ?
-                               act.active_agent.agent :
-                               act.active_agent.token;
-        if (act.active_agent.model[0] != '\0') {
-            snprintf(tmp, sizeof(tmp), "%s (%s)", name, act.active_agent.model);
+        const char *name = act.active_agent[0] != '\0' ?
+                               act.active_agent :
+                               act.active_token;
+        if (act.active_model[0] != '\0') {
+            snprintf(tmp, sizeof(tmp), "%s (%s)", name, act.active_model);
         } else {
             snprintf(tmp, sizeof(tmp), "%s", name);
         }
@@ -517,19 +517,19 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
         state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
         snprintf(tmp, sizeof(tmp), "MCP: %s", name);
         screen_copy_text(state->header_status, sizeof(state->header_status), tmp);
-        if (act.active_agent.model[0] != '\0') {
-            snprintf(tmp, sizeof(tmp), "%s - %s", name, act.active_agent.model);
+        if (act.active_model[0] != '\0') {
+            snprintf(tmp, sizeof(tmp), "%s - %s", name, act.active_model);
         } else {
-            snprintf(tmp, sizeof(tmp), "%s: %s", name, act.active_agent.action);
+            snprintf(tmp, sizeof(tmp), "%s: %s", name, act.active_action);
         }
         screen_copy_text(state->home_activity, sizeof(state->home_activity), tmp);
     } else {
-        if (act.event_count > 0U && act.events[0].agent[0] != '\0') {
-            if (act.events[0].model[0] != '\0') {
-                snprintf(tmp, sizeof(tmp), "Last: %s (%s)", act.events[0].agent,
-                         act.events[0].model);
+        if (act.has_last_agent && act.last_agent[0] != '\0') {
+            if (act.last_model[0] != '\0') {
+                snprintf(tmp, sizeof(tmp), "Last: %s (%s)", act.last_agent,
+                         act.last_model);
             } else {
-                snprintf(tmp, sizeof(tmp), "Last: %s", act.events[0].agent);
+                snprintf(tmp, sizeof(tmp), "Last: %s", act.last_agent);
             }
             screen_copy_text(state->status_agent, sizeof(state->status_agent),
                              tmp);
