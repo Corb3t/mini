@@ -1171,16 +1171,16 @@ static bool tool_device_status(tool_run_t *run)
     cJSON *mem = cJSON_AddObjectToObject(root, "memory");
     if (mem != NULL) {
         size_t free_internal =
-            esp_heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        size_t min_internal = esp_heap_caps_get_minimum_free_size(
+            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t min_internal = heap_caps_get_minimum_free_size(
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         size_t free_dma =
-            esp_heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-        size_t min_dma = esp_heap_caps_get_minimum_free_size(
+            heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        size_t min_dma = heap_caps_get_minimum_free_size(
             MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-        size_t free_psram = esp_heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
         size_t min_psram =
-            esp_heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+            heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
         bool floors_ok = free_internal >= 49152U && free_dma >= 49152U &&
                          free_psram >= 2097152U;
         cJSON_AddNumberToObject(mem, "freeInternal", (double)free_internal);
