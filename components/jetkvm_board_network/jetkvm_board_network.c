@@ -816,13 +816,14 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
         state->usb_tone = 1U;
     }
 
-    if (state->wifi_connected) {
+    if (state->wifi_connection && state->wifi_signal_valid) {
         snprintf(tmp, sizeof(tmp), "%d", (int)state->wifi_rssi);
         screen_copy_text(state->link_badge, sizeof(state->link_badge), tmp);
         state->link_tone = state->wifi_rssi >= -65 ? 1U :
                            state->wifi_rssi >= -75 ? 4U : 5U;
-    } else if (state->link_up) {
-        screen_copy_text(state->link_badge, sizeof(state->link_badge), "ETH");
+    } else if (state->network_connected) {
+        screen_copy_text(state->link_badge, sizeof(state->link_badge),
+                         state->wifi_connection ? "WiFi" : "ETH");
         state->link_tone = 1U;
     } else {
         screen_copy_text(state->link_badge, sizeof(state->link_badge), "Down");
@@ -852,7 +853,7 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
     screen_copy_text(state->ram_pill, sizeof(state->ram_pill), tmp);
     state->ram_tone = free_kb >= 100U ? 1U : (free_kb >= 60U ? 4U : 5U);
 
-    uint64_t up_s = (uint64_t)(esp_timer_get_time() / 1000000LL);
+    uint64_t up_s = act.now_ms / 1000ULL;
     if (act.denied_calls > 0U && ((up_s / 4ULL) % 2ULL) == 0ULL) {
         snprintf(tmp, sizeof(tmp), "!%" PRIu32, act.denied_calls);
         screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
