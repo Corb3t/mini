@@ -1316,6 +1316,9 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
     out->rx_bps = s_rx_bps;
     out->sd_card_available = s_sd_card_available;
     out->sd_file_bytes = s_sd_file_bytes;
+    out->agent_calls = s_totals.agent_calls;
+    out->agent_input_calls = s_totals.agent_input_calls;
+    out->denied_calls = s_totals.denied_calls;
 
     typedef struct {
         bool is_input;

@@ -46,10 +46,10 @@ static void check_home_row_case(const char *layout,
         return;
     }
     lv_area_t container_box, row_box;
-    lv_obj_get_content_coords(objects.home_info_container, &container_box);
 
     jetkvm_screen_activity_apply(view);
     lv_obj_update_layout(objects.home_screen);
+    lv_obj_get_content_coords(objects.home_info_container, &container_box);
     lv_obj_get_coords(row, &row_box);
     if (lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) ||
         row_box.x2 > container_box.x2 || row_box.y2 > container_box.y2) {
@@ -111,6 +111,19 @@ static void check_home_row_fit(const char *layout)
         .home_rx = "620k",
         .status_viewer = "Tailscale 100.64.0.12",
         .status_traffic = "TX 14.2M / RX 620k (SD)",
+        .hdmi_detail = "1080p60",
+        .hdmi_tone = 1U,
+        .usb_detail = "HID+USB",
+        .usb_tone = 1U,
+        .link_badge = "-52",
+        .link_tone = 1U,
+        .sd_pill = "120K",
+        .sd_tone = 1U,
+        .ram_pill = "188K",
+        .ram_tone = 1U,
+        .sec_pill = "4h12m",
+        .sec_tone = 2U,
+        .sec_is_uptime = true,
     };
     check_home_row_case(layout, "3-icon +2 multi-actor row", &multi_overflow);
 }

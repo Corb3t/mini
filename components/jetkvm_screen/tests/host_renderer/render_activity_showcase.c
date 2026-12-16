@@ -88,22 +88,40 @@ int main(int argc, char **argv)
         const char *home_act;
         const char *tx;
         const char *rx;
+        const char *hdmi;
+        uint8_t hdmi_tone;
+        const char *usb;
+        uint8_t usb_tone;
+        const char *link;
+        uint8_t link_tone;
+        const char *sd;
+        uint8_t sd_tone;
+        const char *ram;
+        uint8_t ram_tone;
+        const char *sec;
+        uint8_t sec_tone;
+        bool sec_up;
     } cases[] = {
         {"01-copilot-spotlight-claude", 2U, JETKVM_ACT_ICON_TAILSCALE, "Ctrl +2",
          {JETKVM_ACT_ICON_TAILSCALE, JETKVM_ACT_ICON_CLAUDE, JETKVM_ACT_ICON_GEMINI},
-         3U, 1U, 0U, "Ctrl: Claude Opus 4.6", "14.2M", "620k"},
+         3U, 1U, 0U, "Ctrl: Claude Opus 4.6", "14.2M", "620k",
+         "1080p60", 1U, "HID+USB", 1U, "-52", 1U, "120K", 1U, "188K", 1U, "48", 3U, false},
         {"02-copilot-spotlight-you", 2U, JETKVM_ACT_ICON_TAILSCALE, "Ctrl +2",
          {JETKVM_ACT_ICON_TAILSCALE, JETKVM_ACT_ICON_CLAUDE, JETKVM_ACT_ICON_GEMINI},
-         3U, 0U, 0U, "Tailscale 14.2M/620k", "14.2M", "620k"},
+         3U, 0U, 0U, "Tailscale 14.2M/620k", "14.2M", "620k",
+         "1440p30", 1U, "HID+USB", 1U, "-54", 1U, "120K", 1U, "188K", 1U, "4h12m", 2U, true},
         {"03-three-mcps-viewing", 1U, JETKVM_ACT_ICON_GEMINI, "3 View",
          {JETKVM_ACT_ICON_GEMINI, JETKVM_ACT_ICON_OPENAI, JETKVM_ACT_ICON_CODEX},
-         3U, 0U, 0U, "Gemini 3.1 Pro", "640k", "92k"},
+         3U, 0U, 0U, "Gemini 3.1 Pro", "640k", "92k",
+         "1080p30", 1U, "HID", 1U, "ETH", 1U, "86K", 1U, "172K", 1U, "92", 2U, false},
         {"04-four-mcps-overflow", 2U, JETKVM_ACT_ICON_CLAUDE, "Ctrl +3",
          {JETKVM_ACT_ICON_CLAUDE, JETKVM_ACT_ICON_GEMINI, JETKVM_ACT_ICON_CURSOR},
-         3U, 0U, 1U, "Ctrl: Claude Opus 4.6", "1.8M", "340k"},
+         3U, 0U, 1U, "Ctrl: Claude Opus 4.6", "1.8M", "340k",
+         "4K30", 1U, "HID+USB", 1U, "-68", 4U, "240K", 1U, "92K", 4U, "!3", 5U, false},
         {"05-cloud-plus-two-mcps", 1U, JETKVM_ACT_ICON_CLOUD, "You +2",
          {JETKVM_ACT_ICON_CLOUD, JETKVM_ACT_ICON_ANTIGRAVITY, JETKVM_ACT_ICON_LOCAL},
-         3U, 2U, 0U, "DeepSeek-R1", "8.6M", "310k"},
+         3U, 2U, 0U, "DeepSeek-R1", "8.6M", "310k",
+         "No Sync", 4U, "Off", 5U, "-81", 5U, "RAM", 4U, "184K", 1U, "12m", 2U, true},
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -123,6 +141,19 @@ int main(int argc, char **argv)
             .home_rx = cases[i].rx,
             .status_viewer = "Tailscale 100.64.0.12",
             .status_traffic = "TX 14.2M / RX 620k (SD)",
+            .hdmi_detail = cases[i].hdmi,
+            .hdmi_tone = cases[i].hdmi_tone,
+            .usb_detail = cases[i].usb,
+            .usb_tone = cases[i].usb_tone,
+            .link_badge = cases[i].link,
+            .link_tone = cases[i].link_tone,
+            .sd_pill = cases[i].sd,
+            .sd_tone = cases[i].sd_tone,
+            .ram_pill = cases[i].ram,
+            .ram_tone = cases[i].ram_tone,
+            .sec_pill = cases[i].sec,
+            .sec_tone = cases[i].sec_tone,
+            .sec_is_uptime = cases[i].sec_up,
         };
         jetkvm_screen_activity_apply(&view);
         if (dump_frame(dir, cases[i].file) != 0) {

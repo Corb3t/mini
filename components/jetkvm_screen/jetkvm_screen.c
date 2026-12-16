@@ -820,6 +820,12 @@ static void normalize_state(jetkvm_screen_state_t *destination,
         destination->status_agents[i][sizeof(destination->status_agents[i]) - 1U] = '\0';
     }
     destination->status_traffic[sizeof(destination->status_traffic) - 1U] = '\0';
+    destination->hdmi_detail[sizeof(destination->hdmi_detail) - 1U] = '\0';
+    destination->usb_detail[sizeof(destination->usb_detail) - 1U] = '\0';
+    destination->link_badge[sizeof(destination->link_badge) - 1U] = '\0';
+    destination->sd_pill[sizeof(destination->sd_pill) - 1U] = '\0';
+    destination->ram_pill[sizeof(destination->ram_pill) - 1U] = '\0';
+    destination->sec_pill[sizeof(destination->sec_pill) - 1U] = '\0';
 
     if ((int)destination->cloud_state < (int)JETKVM_SCREEN_CLOUD_NOT_CONFIGURED ||
         destination->cloud_state > JETKVM_SCREEN_CLOUD_CONNECTED) {
@@ -1161,6 +1167,19 @@ static void apply_state(const jetkvm_screen_state_t *state)
         .status_viewer = state->status_viewer,
         .status_agent = state->status_agent,
         .status_traffic = state->status_traffic,
+        .hdmi_detail = state->hdmi_detail,
+        .hdmi_tone = state->hdmi_tone,
+        .usb_detail = state->usb_detail,
+        .usb_tone = state->usb_tone,
+        .link_badge = state->link_badge,
+        .link_tone = state->link_tone,
+        .sd_pill = state->sd_pill,
+        .sd_tone = state->sd_tone,
+        .ram_pill = state->ram_pill,
+        .ram_tone = state->ram_tone,
+        .sec_pill = state->sec_pill,
+        .sec_tone = state->sec_tone,
+        .sec_is_uptime = state->sec_is_uptime,
         .ipv6_active = state->ipv6[0] != '\0',
         .hotspot_active = access_point,
     };

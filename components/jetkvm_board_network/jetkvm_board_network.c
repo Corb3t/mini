@@ -15,6 +15,7 @@
 #include "esp_eth_phy_ip101.h"
 #include "esp_event.h"
 #include "esp_idf_version.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
@@ -775,6 +776,107 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
              act.sd_card_available ? "TX %s / RX %s (SD)" : "TX %s / RX %s",
              tx_str, rx_str);
     screen_copy_text(state->status_traffic, sizeof(state->status_traffic), tmp);
+
+    webrtc_transport_hdmi_receiver_t hdmi_rx = {0};
+    jetkvm_video_get_hdmi_receiver_stats(&hdmi_rx);
+    if (!state->hdmi_connected) {
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), "Off");
+        state->hdmi_tone = 0U;
+    } else if (hdmi_rx.detect_ran && hdmi_rx.detected_height > 0U) {
+        if (hdmi_rx.detected_height >= 2100U) {
+            snprintf(tmp, sizeof(tmp), "4K%u",
+                     (unsigned)(hdmi_rx.detected_fps > 0U ? hdmi_rx.detected_fps : 30U));
+        } else if (hdmi_rx.detected_fps > 0U) {
+            snprintf(tmp, sizeof(tmp), "%up%u",
+                     (unsigned)hdmi_rx.detected_height,
+                     (unsigned)hdmi_rx.detected_fps);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%ux%u",
+                     (unsigned)hdmi_rx.detected_width,
+                     (unsigned)hdmi_rx.detected_height);
+        }
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), tmp);
+        state->hdmi_tone = 1U;
+    } else if (hdmi_rx.status_read && !hdmi_rx.sync) {
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), "No Sync");
+        state->hdmi_tone = 4U;
+    } else {
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), "Active");
+        state->hdmi_tone = 1U;
+    }
+
+    if (!state->usb_connected) {
+        screen_copy_text(state->usb_detail, sizeof(state->usb_detail), "Off");
+        state->usb_tone = 5U;
+    } else if (state->usb_debugging_active) {
+        screen_copy_text(state->usb_detail, sizeof(state->usb_detail), "HID+USB");
+        state->usb_tone = 1U;
+    } else {
+        screen_copy_text(state->usb_detail, sizeof(state->usb_detail), "HID");
+        state->usb_tone = 1U;
+    }
+
+    if (state->wifi_connected) {
+        snprintf(tmp, sizeof(tmp), "%d", (int)state->wifi_rssi);
+        screen_copy_text(state->link_badge, sizeof(state->link_badge), tmp);
+        state->link_tone = state->wifi_rssi >= -65 ? 1U :
+                           state->wifi_rssi >= -75 ? 4U : 5U;
+    } else if (state->link_up) {
+        screen_copy_text(state->link_badge, sizeof(state->link_badge), "ETH");
+        state->link_tone = 1U;
+    } else {
+        screen_copy_text(state->link_badge, sizeof(state->link_badge), "Down");
+        state->link_tone = 5U;
+    }
+
+    if (act.sd_card_available) {
+        if (act.sd_file_bytes >= 1048576ULL) {
+            snprintf(tmp, sizeof(tmp), "%.1fM",
+                     (double)act.sd_file_bytes / 1048576.0);
+        } else if (act.sd_file_bytes >= 1024ULL) {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "K",
+                     act.sd_file_bytes / 1024ULL);
+        } else {
+            snprintf(tmp, sizeof(tmp), "SD");
+        }
+        screen_copy_text(state->sd_pill, sizeof(state->sd_pill), tmp);
+        state->sd_tone = 1U;
+    } else {
+        screen_copy_text(state->sd_pill, sizeof(state->sd_pill), "RAM");
+        state->sd_tone = 4U;
+    }
+
+    size_t free_kb =
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024U;
+    snprintf(tmp, sizeof(tmp), "%uK", (unsigned)free_kb);
+    screen_copy_text(state->ram_pill, sizeof(state->ram_pill), tmp);
+    state->ram_tone = free_kb >= 100U ? 1U : (free_kb >= 60U ? 4U : 5U);
+
+    uint64_t up_s = (uint64_t)(esp_timer_get_time() / 1000000LL);
+    if (act.denied_calls > 0U && ((up_s / 4ULL) % 2ULL) == 0ULL) {
+        snprintf(tmp, sizeof(tmp), "!%" PRIu32, act.denied_calls);
+        screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
+        state->sec_tone = 5U;
+        state->sec_is_uptime = false;
+    } else if (((up_s / 6ULL) % 2ULL) == 0ULL && act.agent_calls > 0U) {
+        snprintf(tmp, sizeof(tmp), "%" PRIu32, act.agent_calls);
+        screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
+        state->sec_tone = act.agent_input_calls > 0U ? 3U : 2U;
+        state->sec_is_uptime = false;
+    } else {
+        if (up_s >= 86400ULL) {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "d%" PRIu64 "h",
+                     up_s / 86400ULL, (up_s % 86400ULL) / 3600ULL);
+        } else if (up_s >= 3600ULL) {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "h%" PRIu64 "m",
+                     up_s / 3600ULL, (up_s % 3600ULL) / 60ULL);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "m", up_s / 60ULL);
+        }
+        screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
+        state->sec_tone = 2U;
+        state->sec_is_uptime = true;
+    }
 }
 
 static void screen_update_dynamic_state(jetkvm_screen_state_t *state)

@@ -185,6 +185,9 @@ typedef struct {
     uint32_t rx_bps;
     bool sd_card_available;
     uint64_t sd_file_bytes;
+    uint32_t agent_calls;
+    uint32_t agent_input_calls;
+    uint32_t denied_calls;
     bool has_active_agent;
     bool active_agent_is_input;
     char active_agent[WEBRTC_ACTIVITY_NAME_CAP];

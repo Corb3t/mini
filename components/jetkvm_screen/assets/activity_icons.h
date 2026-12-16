@@ -51,5 +51,9 @@ extern const lv_image_dsc_t img_act_local;
 extern const lv_image_dsc_t img_act_tailscale;
 extern const lv_image_dsc_t img_act_cloud;
 extern const lv_image_dsc_t img_act_hotspot;
+extern const lv_image_dsc_t img_act_sd;
+extern const lv_image_dsc_t img_act_ram;
+extern const lv_image_dsc_t img_act_shield;
+extern const lv_image_dsc_t img_act_clock;
 
 const lv_image_dsc_t *jetkvm_activity_icon_image(uint8_t icon_id);

@@ -172,6 +172,19 @@ typedef struct {
     char status_agent[64];
     char status_agents[JETKVM_SCREEN_STATUS_AGENTS_MAX][64];
     char status_traffic[48];
+    char hdmi_detail[16];
+    uint8_t hdmi_tone;
+    char usb_detail[16];
+    uint8_t usb_tone;
+    char link_badge[12];
+    uint8_t link_tone;
+    char sd_pill[10];
+    uint8_t sd_tone;
+    char ram_pill[10];
+    uint8_t ram_tone;
+    char sec_pill[10];
+    uint8_t sec_tone;
+    bool sec_is_uptime;
 
     jetkvm_screen_page_t page;
 } jetkvm_screen_state_t;
