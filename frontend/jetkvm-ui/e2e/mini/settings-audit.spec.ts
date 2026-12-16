@@ -78,6 +78,9 @@ const OS_SERVICES_RPCS: Record<string, string[]> = {
 const TAILSCALE_RPCS: Record<string, string[]> = {
   "/settings/tailscale": ["getTailscaleStatus"],
 };
+const WIREGUARD_RPCS: Record<string, string[]> = {
+  "/settings/wireguard": ["getWireguardSettings", "getWireguardStatus"],
+};
 // Pages the navigation must also list; they send no getters of their own.
 const ERROR_ONLY_ROUTES = ["/settings/appearance", "/settings/macros"];
 
@@ -150,6 +153,7 @@ test("every settings page loads without browser, request or RPC errors", async (
     ...REQUIRED_RPCS,
     ...(capabilities.includes("os_services") ? OS_SERVICES_RPCS : {}),
     ...(capabilities.includes("tailscale") ? TAILSCALE_RPCS : {}),
+    ...(capabilities.includes("wireguard") ? WIREGUARD_RPCS : {}),
     // Only a device that reports usb_debugging shows the USB Debugging switch.
     ...(capabilities.includes("usb_debugging")
       ? {
@@ -161,7 +165,7 @@ test("every settings page loads without browser, request or RPC errors", async (
       ? { "/settings/access": [...REQUIRED_RPCS["/settings/access"], "getTLSState"] }
       : {}),
   };
-  // The navigation shows OS Services and Tailscale once the
+  // The navigation shows OS Services, Tailscale and WireGuard once the
   // deviceCapabilities event has arrived, which can be after WebRTC is ready.
   let routes: string[] = [];
   await expect

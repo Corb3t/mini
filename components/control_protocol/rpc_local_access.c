@@ -23,6 +23,20 @@ static bool tailscale_counts(const jetkvm_control_context_t *context)
     return counts;
 }
 
+static bool wireguard_counts(void)
+{
+    jetkvm_wireguard_status_t *status = s_default_wireguard.get_status ? calloc(1, sizeof(*status)) : NULL;
+    bool up = status && s_default_wireguard.get_status(status, s_default_wireguard.ctx) &&
+        status->enabled && status->up && !status->error[0];
+    bool counts = false;
+    /* WireGuard makes new keys at least this often while a peer answers. */
+    for (size_t i = 0; up && i < status->peer_count; ++i)
+        counts |= status->peers[i].seconds_since_handshake >= 0 &&
+            status->peers[i].seconds_since_handshake < 180;
+    free(status);
+    return counts;
+}
+
 static bool cloud_counts(void)
 {
     return s_default_local_access.cloud_connected &&
@@ -32,25 +46,28 @@ static bool cloud_counts(void)
 /* A removal counts itself here before it reads the setting, and turning the
  * setting off reads these after it stored the setting, so of a removal and
  * a turn-off that run at once at least one sees the other. */
-static atomic_int s_removing[2];
+static atomic_int s_removing[REMOTE_WAY_COUNT];
 
 static bool way_counts(const jetkvm_control_context_t *context, remote_way_t way)
 {
     return atomic_load(&s_removing[way]) == 0 &&
-        (way == REMOTE_WAY_TAILSCALE ? tailscale_counts(context) : cloud_counts());
+        (way == REMOTE_WAY_TAILSCALE ? tailscale_counts(context) :
+         way == REMOTE_WAY_WIREGUARD ? wireguard_counts() : cloud_counts());
 }
 
-static bool some_way_counts(const jetkvm_control_context_t *context)
+/* `except`: a way that is about to go, or REMOTE_WAY_COUNT. */
+static bool some_way_counts(const jetkvm_control_context_t *context, remote_way_t except)
 {
-    return way_counts(context, REMOTE_WAY_TAILSCALE) || way_counts(context, REMOTE_WAY_CLOUD);
+    for (remote_way_t way = 0; way < REMOTE_WAY_COUNT; ++way)
+        if (way != except && way_counts(context, way)) return true;
+    return false;
 }
 
 bool local_access_begin_removal(const jetkvm_control_context_t *context, remote_way_t way,
                                 rpc_dispatch_result_t *dispatch)
 {
     atomic_fetch_add(&s_removing[way], 1);
-    remote_way_t other = way == REMOTE_WAY_TAILSCALE ? REMOTE_WAY_CLOUD : REMOTE_WAY_TAILSCALE;
-    if (local_access_on() || way_counts(context, other)) return true;
+    if (local_access_on() || some_way_counts(context, way)) return true;
     local_access_end_removal(way);
     (void)set_invalid_hid_params(dispatch,
         "Turn on local network access first: this is the last remote way in");
@@ -99,17 +116,17 @@ bool rpc_set_local_access(const jetkvm_control_context_t *context, const cJSON *
     if (cJSON_IsFalse(enabled)) {
         if (!(context && context->session_remote))
             return set_invalid_hid_params(dispatch,
-                "Open the web interface through Tailscale or JetKVM Cloud to turn this off");
-        if (!some_way_counts(context))
-            return set_invalid_hid_params(dispatch, "Connect Tailscale or JetKVM Cloud first");
+                "Open the web interface through Tailscale, WireGuard or JetKVM Cloud to turn this off");
+        if (!some_way_counts(context, REMOTE_WAY_COUNT))
+            return set_invalid_hid_params(dispatch, "Connect Tailscale, WireGuard or JetKVM Cloud first");
     }
     const char *error = s_default_local_access.set(cJSON_IsTrue(enabled), s_default_local_access.ctx);
     if (error) return set_hid_unavailable(dispatch, error);
-    if (cJSON_IsFalse(enabled) && !some_way_counts(context)) {
+    if (cJSON_IsFalse(enabled) && !some_way_counts(context, REMOTE_WAY_COUNT)) {
         if (s_default_local_access.set(true, s_default_local_access.ctx))
             return set_hid_unavailable(dispatch,
                 "No remote way works, and local network access could not be turned on again");
-        return set_invalid_hid_params(dispatch, "Connect Tailscale or JetKVM Cloud first");
+        return set_invalid_hid_params(dispatch, "Connect Tailscale, WireGuard or JetKVM Cloud first");
     }
     return result(context, dispatch);
 }

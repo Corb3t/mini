@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import net from 'node:net';
 import { test } from 'node:test';
 import { diagnostics, pageRpc } from '../../combined_load/runner/page.mjs';
 import { tailnetPath } from '../../combined_load/runner/tailscale.mjs';
+import { localAnswer } from '../lib/local_answer.mjs';
 import { connect, until } from '../lib/mini.mjs';
 import { KEY_FILE, cleanState, join, status, tailnetAddress, tunnelHttp } from '../lib/tailscale.mjs';
 import { localAccessOnThroughHost } from '../lib/tailscale_host.mjs';
@@ -11,34 +11,8 @@ import { localAccessOnThroughHost } from '../lib/tailscale_host.mjs';
 // Mini's Tailscale address only. Only a remote session may turn it off; any
 // session, and the Mini's screen, may turn it on. While it is off, the Mini
 // keeps its last remote way in.
-const NEEDS_REMOTE = /Open the web interface through Tailscale or JetKVM Cloud to turn this off/;
+const NEEDS_REMOTE = /Open the web interface through Tailscale, WireGuard or JetKVM Cloud to turn this off/;
 const LAST_WAY = /Turn on local network access first: this is the last remote way in/;
-
-// What one request on a new connection to the Mini's local address gets: the
-// HTTP status, null when the Mini closed the connection without an answer, or
-// 'nothing' when it did neither in time. The Mini keeps an answered
-// connection open, so the status line ends the wait.
-const localAnswer = (url, timeoutMs = 5000) => new Promise(resolve => {
-  const { hostname, port } = new URL(url);
-  const socket = net.connect({ host: hostname, port: Number(port) || 80 });
-  let received = '';
-  let answered = false;
-  const done = value => {
-    if (answered) return;
-    answered = true;
-    socket.destroy();
-    resolve(value);
-  };
-  const ended = () => done(received ? Number(received.split(' ')[1]) : null);
-  socket.setTimeout(timeoutMs, () => done('nothing'));
-  socket.on('connect', () => socket.write(`GET /device/status HTTP/1.1\r\nHost: ${hostname}\r\n\r\n`));
-  socket.on('data', chunk => {
-    received += chunk;
-    if (received.includes('\r\n')) ended();
-  });
-  socket.on('error', ended);
-  socket.on('close', ended);
-});
 
 test('a session from the local network reads local network access and cannot turn it off', { timeout: 120_000 }, async t => {
   const mini = await connect();

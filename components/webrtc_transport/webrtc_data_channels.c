@@ -737,7 +737,7 @@ typedef struct {
 
 /* The control context of one JSON-RPC request, of a session and of an API
  * token alike. The caller adds what belongs to the origin of the request:
- * the login activity, the Tailscale origin, the restart request, the HID
+ * the login activity, the VPN origin, the restart request, the HID
  * events and the API access methods. */
 static void rpc_context_build(transport_ctx_t *ctx,
                               rpc_context_storage_t *storage,
@@ -1606,7 +1606,7 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
         rpc_input_generation = ctx->active_peer_generation;
         rpc_access_epoch = ctx->local_access_epoch;
         rpc_cloud_authority = ctx->active_peer_role == WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED;
-        rpc_remote = rpc_cloud_authority || ctx->session_through_tailscale;
+        rpc_remote = rpc_cloud_authority || ctx->session_through_vpn;
         input_session_id = ctx->active_peer_session;
     }
     if ((is_rpc || is_hidrpc) &&
@@ -1924,7 +1924,7 @@ bool webrtc_transport_rpc_session_remote(void)
     portENTER_CRITICAL(&ctx->lock);
     bool remote = rpc_event_session_current_locked(ctx) &&
         (ctx->active_peer_role == WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED ||
-         ctx->session_through_tailscale);
+         ctx->session_through_vpn);
     portEXIT_CRITICAL(&ctx->lock);
     return remote;
 }

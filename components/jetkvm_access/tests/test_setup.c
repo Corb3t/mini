@@ -863,17 +863,17 @@ int main(void) {
 
     enum { REQUEST = 1, LAN, TAILSCALE, LAN_V6, TAILSCALE_MAPPED, OTHER_TAILNET_HOST };
     assert(jetkvm_access_register((void *)1, &device) == ESP_OK);
-    jetkvm_access_set_tailscale_address(tailscale_address);
+    jetkvm_access_set_vpn_address(tailscale_address);
     tailscale_ip = "100.101.102.103";
     socket_ips[LAN] = "192.0.2.10"; socket_ips[TAILSCALE] = "100.101.102.103";
     socket_ips[LAN_V6] = "2001:db8::10"; socket_ips[TAILSCALE_MAPPED] = "::ffff:100.101.102.103";
     socket_ips[OTHER_TAILNET_HOST] = "100.101.102.104";
     assert(jetkvm_access_get_local_access());
     for (int fd = LAN; fd <= OTHER_TAILNET_HOST; ++fd) assert(jetkvm_access_admits_socket(fd));
-    assert(!jetkvm_access_socket_through_tailscale(LAN) && jetkvm_access_socket_through_tailscale(TAILSCALE) &&
-           !jetkvm_access_socket_through_tailscale(LAN_V6) &&
-           jetkvm_access_socket_through_tailscale(TAILSCALE_MAPPED) &&
-           !jetkvm_access_socket_through_tailscale(OTHER_TAILNET_HOST));
+    assert(!jetkvm_access_socket_through_vpn(LAN) && jetkvm_access_socket_through_vpn(TAILSCALE) &&
+           !jetkvm_access_socket_through_vpn(LAN_V6) &&
+           jetkvm_access_socket_through_vpn(TAILSCALE_MAPPED) &&
+           !jetkvm_access_socket_through_vpn(OTHER_TAILNET_HOST));
     host_header = "192.0.2.10";
     assert(request("/device", HTTP_GET, "", NULL, NULL) == 200 && !strcmp(response, "{}"));
     fail_save = true;
@@ -903,7 +903,7 @@ int main(void) {
     host_header = "mini.local";
     assert(request("/device", HTTP_GET, "", NULL, NULL) == 200 && !strcmp(response, "{}"));
     tailscale_ip = NULL;
-    assert(!jetkvm_access_admits_socket(TAILSCALE) && !jetkvm_access_socket_through_tailscale(TAILSCALE));
+    assert(!jetkvm_access_admits_socket(TAILSCALE) && !jetkvm_access_socket_through_vpn(TAILSCALE));
     assert(request("/device", HTTP_GET, "", NULL, NULL) == 200 && !response[0]);
     tailscale_ip = "100.101.102.103";
     reboot_runtime(); start_access();

@@ -1468,7 +1468,7 @@ static const char *const local_access_off =
     "{\"jsonrpc\":\"2.0\",\"method\":\"setLocalAccess\",\"params\":{\"enabled\":false},\"id\":3}";
 static const char *const local_access_no_way =
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"Invalid params\","
-    "\"data\":\"Connect Tailscale or JetKVM Cloud first\"}}";
+    "\"data\":\"Connect Tailscale, WireGuard or JetKVM Cloud first\"}}";
 static bool local_access_get(void *ctx) { assert(ctx == &stored_local_access); return stored_local_access; }
 static const char *local_access_set(bool enabled, void *ctx)
 {
@@ -1529,6 +1529,32 @@ static jetkvm_cloud_config_change_result_t local_access_set_cloud_urls(
     ++local_access_cloud_url_sets;
     return JETKVM_CLOUD_CONFIG_CHANGE_ACCEPTED;
 }
+static jetkvm_wireguard_status_t wireguard_now;
+static unsigned wireguard_sets;
+static bool wireguard_status(jetkvm_wireguard_status_t *status, void *ctx)
+{
+    (void)ctx;
+    *status = wireguard_now;
+    return true;
+}
+static bool wireguard_set(const jetkvm_wireguard_config_t *config, char *error, void *ctx)
+{
+    (void)config; (void)error; (void)ctx;
+    ++wireguard_sets;
+    return true;
+}
+static bool wireguard_get(jetkvm_wireguard_config_t *masked, void *ctx)
+{
+    (void)ctx;
+    memset(masked, 0, sizeof(*masked));
+    return true;
+}
+static bool wireguard_parse(const char *text, jetkvm_wireguard_config_t *config, bool *ipv6_left_out,
+                            char *error, void *ctx)
+{
+    (void)text; (void)config; (void)ipv6_left_out; (void)error; (void)ctx;
+    return false;
+}
 static void expect_call(const jetkvm_control_context_t *context, const char *call, const char *outcome)
 {
     char request[256], response[320];
@@ -1570,7 +1596,7 @@ static void test_local_access_contract(void)
 
     expect_rpc_context(&local, off,
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"Invalid params\","
-        "\"data\":\"Open the web interface through Tailscale or JetKVM Cloud to turn this off\"}}");
+        "\"data\":\"Open the web interface through Tailscale, WireGuard or JetKVM Cloud to turn this off\"}}");
     char display[192];
     size_t display_length = 0;
     assert(jetkvm_control_handle_rpc((const uint8_t *)off, strlen(off), display, sizeof(display),
@@ -1679,7 +1705,42 @@ static void test_local_access_contract(void)
     assert(!stored_local_access);
     stored_local_access = true;
     tailscale_ipv4 = "100.101.102.103";
+
     jetkvm_control_set_default_tailscale_context(NULL);
+    jetkvm_control_set_default_wireguard_context(&(jetkvm_wireguard_context_t){
+        .get_settings = wireguard_get, .set_settings = wireguard_set,
+        .get_status = wireguard_status, .parse_config = wireguard_parse});
+    const char *const wireguard_off =
+        "\"setWireguardSettings\",\"params\":{\"settings\":{\"enabled\":false,\"addresses\":[],\"peers\":[]}}";
+    const jetkvm_wireguard_status_t answered = {.enabled = true, .up = true, .peer_count = 2,
+        .peers = {{.seconds_since_handshake = -1}, {.seconds_since_handshake = 20}}};
+    cloud_up = false;
+    jetkvm_wireguard_status_t no_answer = answered, old_answer = answered, off_now = answered, failed = answered;
+    no_answer.peer_count = 1;
+    old_answer.peers[1].seconds_since_handshake = 180;
+    off_now.enabled = false;
+    snprintf(failed.error, sizeof(failed.error), "failed");
+    const jetkvm_wireguard_status_t *useless[] = {&no_answer, &old_answer, &off_now, &failed};
+    for (size_t i = 0; i < sizeof(useless) / sizeof(useless[0]); ++i) {
+        wireguard_now = *useless[i];
+        expect_rpc_context(&tailnet, off, no_way);
+    }
+    wireguard_now = answered;
+    expect_rpc_context(&tailnet, off,
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"enabled\":false,\"remoteSession\":true}}");
+    expect_call(&tailnet, wireguard_off, last);
+    assert(wireguard_sets == 0);
+    cloud_up = true;
+    expect_call(&tailnet, "\"deregisterDevice\"", passed);
+    expect_call(&tailnet, wireguard_off, passed);
+    assert(wireguard_sets == 1);
+    wireguard_now = old_answer;
+    expect_call(&tailnet, "\"deregisterDevice\"", last);
+    stored_local_access = true;
+    cloud_up = false;
+    expect_call(&local, wireguard_off, passed);
+    assert(wireguard_sets == 2);
+    jetkvm_control_set_default_wireguard_context(NULL);
     jetkvm_control_set_default_local_access_context(NULL);
     puts("Local network access RPCs and the last remote way: OK");
 }

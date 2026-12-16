@@ -21,8 +21,8 @@ int main(void)
     assert(!jetkvm_access_local_access_admits(false, NULL, tailscale));
     assert(!jetkvm_access_local_access_admits(false, lan, NULL));
     assert(!jetkvm_access_local_access_admits(false, tailscale, NULL));
-    assert(jetkvm_access_arrived_through_tailscale(tailscale, tailscale));
-    assert(!jetkvm_access_arrived_through_tailscale(lan, tailscale));
-    assert(!jetkvm_access_arrived_through_tailscale(tailscale, NULL));
+    assert(jetkvm_access_arrived_through_vpn(tailscale, tailscale));
+    assert(!jetkvm_access_arrived_through_vpn(lan, tailscale));
+    assert(!jetkvm_access_arrived_through_vpn(tailscale, NULL));
     puts("Password JSON escapes, seven-day token lifetime and the local network access rule: OK");
 }

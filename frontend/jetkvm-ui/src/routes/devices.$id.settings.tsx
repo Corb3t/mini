@@ -7,6 +7,7 @@ import {
   LuKeyboard,
   LuVideo,
   LuCpu,
+  LuShield,
   LuShieldCheck,
   LuWrench,
   LuArrowLeft,
@@ -39,6 +40,7 @@ export default function SettingsRoute() {
   const isNativeDisabled = isFailsafeMode && failsafeReason === "native";
   const osServices = useCapability("os_services");
   const tailscale = useCapability("tailscale");
+  const wireguard = useCapability("wireguard");
 
   // Handle scroll position to show/hide gradients
   const handleScroll = () => {
@@ -248,6 +250,19 @@ export default function SettingsRoute() {
                       <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
                         <LuWaypoints className="h-4 w-4 shrink-0" />
                         <h1>{m.tailscale_title()}</h1>
+                      </div>
+                    </NavLink>
+                  </div>
+                )}
+                {wireguard && (
+                  <div className="shrink-0">
+                    <NavLink
+                      to="wireguard"
+                      className={({ isActive }) => (isActive ? "active" : "")}
+                    >
+                      <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
+                        <LuShield className="h-4 w-4 shrink-0" />
+                        <h1>{m.wireguard_title()}</h1>
                       </div>
                     </NavLink>
                   </div>

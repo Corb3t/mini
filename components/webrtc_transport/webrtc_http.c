@@ -249,11 +249,14 @@ static esp_err_t session_handler(httpd_req_t *req)
         httpd_resp_set_status(req, "503 Service Unavailable");
         return httpd_resp_sendstr(req, "transport is not running");
     }
-    webrtc_transport_session_set_through_tailscale(
-        session_id, jetkvm_access_socket_through_tailscale(httpd_req_to_sockfd(req)));
+    webrtc_transport_session_set_through_vpn(
+        session_id, jetkvm_access_socket_through_vpn(httpd_req_to_sockfd(req)));
     webrtc_http_candidate_policy_begin(
         candidate_policy(req), session_id, have_peer ? &peer : NULL,
         have_device ? &device : NULL);
+    if (have_device && webrtc_transport_is_tunnel_address(device.octet)) {
+        webrtc_http_candidate_policy_use_tunnel(candidate_policy(req), &device);
+    }
     cJSON *root = cJSON_CreateObject();
     if (!root) {
         webrtc_transport_session_close(session_id);
@@ -760,7 +763,7 @@ static esp_err_t http_session_opened(httpd_handle_t server, int fd)
 {
     (void)server;
     /* With local network access off, a connection that did not arrive on
-     * the Tailscale address ends here, before any HTTP exchange and, on the
+     * the address in a VPN ends here, before any HTTP exchange and, on the
      * HTTPS port, before its TLS session is made. */
     if (!jetkvm_access_admits_socket(fd)) {
         s_refused_fd = fd;

@@ -68,7 +68,7 @@ static size_t (*s_host_names)(char (*names)[JETKVM_ACCESS_HOST_NAME_CAPACITY], s
 static EXT_RAM_BSS_ATTR char s_extra_names[JETKVM_ACCESS_EXTRA_HOST_NAMES][JETKVM_ACCESS_HOST_NAME_CAPACITY];
 static size_t s_extra_count;
 static atomic_bool s_local_access_off;
-static bool (*s_tailscale_address)(uint8_t ipv4[4]);
+static bool (*s_vpn_address)(uint8_t ipv4[4]);
 
 /* Use the socket peer, never a caller-supplied forwarding header. Keep active
  * lockouts when the bounded table fills; reclaim only idle entries. */
@@ -258,11 +258,11 @@ static bool is_local_address(httpd_req_t *req, int family, const uint8_t *addres
     }
     return own_family == family && memcmp(own, address, family == AF_INET ? 4 : 16) == 0;
 }
-void jetkvm_access_set_tailscale_address(bool (*address)(uint8_t ipv4[4]))
+void jetkvm_access_set_vpn_address(bool (*address)(uint8_t ipv4[4]))
 {
-    s_tailscale_address = address;
+    s_vpn_address = address;
 }
-bool jetkvm_access_socket_through_tailscale(int fd)
+bool jetkvm_access_socket_through_vpn(int fd)
 {
     struct sockaddr_storage local;
     socklen_t size = sizeof(local);
@@ -274,13 +274,13 @@ bool jetkvm_access_socket_through_tailscale(int fd)
                IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&local)->sin6_addr)) {
         own = (const uint8_t *)&((struct sockaddr_in6 *)&local)->sin6_addr + 12;
     }
-    uint8_t tailscale[4];
-    bool known = s_tailscale_address && s_tailscale_address(tailscale);
-    return jetkvm_access_arrived_through_tailscale(own, known ? tailscale : NULL);
+    uint8_t vpn[4];
+    bool known = s_vpn_address && s_vpn_address(vpn);
+    return jetkvm_access_arrived_through_vpn(own, known ? vpn : NULL);
 }
 bool jetkvm_access_admits_socket(int fd)
 {
-    return !atomic_load(&s_local_access_off) || jetkvm_access_socket_through_tailscale(fd);
+    return !atomic_load(&s_local_access_off) || jetkvm_access_socket_through_vpn(fd);
 }
 bool jetkvm_access_get_local_access(void) { return !atomic_load(&s_local_access_off); }
 /* HTTPD's open sockets per listener (configure_http() in webrtc_http.c sets

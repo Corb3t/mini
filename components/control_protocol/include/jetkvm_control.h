@@ -1308,6 +1308,66 @@ typedef struct {
     void *ctx;
 } jetkvm_local_access_context_t;
 void jetkvm_control_set_default_local_access_context(const jetkvm_local_access_context_t *context);
+/* WireGuard as a VPN client (getWireguardSettings, setWireguardSettings,
+ * getWireguardStatus, parseWireguardConfig). The JSON matches upstream
+ * JetKVM. IPv4 only, with one address of the device in the VPN. */
+#define JETKVM_WIREGUARD_PEERS_MAX 8U
+#define JETKVM_WIREGUARD_ALLOWED_IPS_MAX 8U
+#define JETKVM_WIREGUARD_KEY_CAPACITY 45U
+#define JETKVM_WIREGUARD_NAME_CAPACITY 65U
+#define JETKVM_WIREGUARD_ENDPOINT_CAPACITY 136U
+#define JETKVM_WIREGUARD_PREFIX_CAPACITY 20U
+#define JETKVM_WIREGUARD_ERROR_CAPACITY 256U
+/* Stands for a stored key in the settings that leave the device. Saving it
+ * keeps the stored key. */
+#define JETKVM_WIREGUARD_SECRET_MASK "********"
+typedef struct {
+    char name[JETKVM_WIREGUARD_NAME_CAPACITY];
+    char public_key[JETKVM_WIREGUARD_KEY_CAPACITY];
+    char preshared_key[JETKVM_WIREGUARD_KEY_CAPACITY];
+    char endpoint[JETKVM_WIREGUARD_ENDPOINT_CAPACITY];
+    char allowed_ips[JETKVM_WIREGUARD_ALLOWED_IPS_MAX][JETKVM_WIREGUARD_PREFIX_CAPACITY];
+    uint8_t allowed_ip_count;
+    uint16_t persistent_keepalive;
+} jetkvm_wireguard_peer_t;
+typedef struct {
+    bool enabled;
+    char private_key[JETKVM_WIREGUARD_KEY_CAPACITY];
+    char address[JETKVM_WIREGUARD_PREFIX_CAPACITY];
+    uint16_t listen_port;
+    uint16_t mtu;
+    uint8_t peer_count;
+    jetkvm_wireguard_peer_t peers[JETKVM_WIREGUARD_PEERS_MAX];
+} jetkvm_wireguard_config_t;
+typedef struct {
+    char name[JETKVM_WIREGUARD_NAME_CAPACITY];
+    char public_key[JETKVM_WIREGUARD_KEY_CAPACITY];
+    char endpoint[JETKVM_WIREGUARD_ENDPOINT_CAPACITY];
+    char unresolved_host[JETKVM_WIREGUARD_ENDPOINT_CAPACITY];
+    bool unanswered;
+    /* -1 before the first handshake. */
+    int64_t seconds_since_handshake;
+    uint64_t rx_bytes, tx_bytes;
+} jetkvm_wireguard_peer_status_t;
+typedef struct {
+    bool enabled, up;
+    char public_key[JETKVM_WIREGUARD_KEY_CAPACITY];
+    uint16_t listen_port;
+    char error[96];
+    uint8_t peer_count;
+    jetkvm_wireguard_peer_status_t peers[JETKVM_WIREGUARD_PEERS_MAX];
+} jetkvm_wireguard_status_t;
+/* set_settings and parse_config write why they refused to `error`, which holds
+ * JETKVM_WIREGUARD_ERROR_CAPACITY bytes, and return false. */
+typedef struct {
+    bool (*get_settings)(jetkvm_wireguard_config_t *masked, void *ctx);
+    bool (*set_settings)(const jetkvm_wireguard_config_t *config, char *error, void *ctx);
+    bool (*get_status)(jetkvm_wireguard_status_t *status, void *ctx);
+    bool (*parse_config)(const char *text, jetkvm_wireguard_config_t *config,
+                         bool *ipv6_left_out, char *error, void *ctx);
+    void *ctx;
+} jetkvm_wireguard_context_t;
+void jetkvm_control_set_default_wireguard_context(const jetkvm_wireguard_context_t *context);
 bool jetkvm_control_render_network_notification(const jetkvm_network_state_t *state,
     char *output, size_t capacity, size_t *length);
 /** The localVersion and deviceCapabilities events, sent once each time the
@@ -1524,7 +1584,7 @@ typedef struct {
      *  (jetkvm_control_rpc_counts_as_activity); set for local sessions. */
     void (*note_local_activity)(void);
     /** Per request: a JetKVM Cloud session, or a session whose signaling
-     *  connection arrived on the device's Tailscale address. */
+     *  connection arrived on the device's address in a VPN. */
     bool session_remote;
 } jetkvm_control_context_t;
 

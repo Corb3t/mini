@@ -67,19 +67,20 @@ bool jetkvm_access_expire_idle(void);
 bool jetkvm_access_epoch_expired(uint32_t epoch);
 /* Local network access, stored in NVS and on by default. While it is off,
  * the web server admits a connection only when it arrived on the device's
- * Tailscale address (jetkvm_access_local_access_admits()). A factory reset
+ * address in a VPN (jetkvm_access_local_access_admits()). A factory reset
  * turns it on, as it erases every setting. */
 bool jetkvm_access_get_local_access(void);
 /* Returns NULL, or why the value was not stored. Turning it off also closes
  * the open connections that the rule does not admit. The caller decides who
  * may turn it off. */
 const char *jetkvm_access_set_local_access(bool enabled);
-/* `address` fills the 4 bytes of the device's Tailscale IPv4 address and
+/* `address` fills the 4 bytes of the IPv4 address that the device has through Tailscale or
+ * WireGuard, of which one is on at a time, and
  * returns true, or returns false while the device has none. Without a
- * provider the device has no Tailscale address. */
-void jetkvm_access_set_tailscale_address(bool (*address)(uint8_t ipv4[4]));
-/* True when the connection of `fd` arrived on the device's Tailscale address. */
-bool jetkvm_access_socket_through_tailscale(int fd);
+ * provider the device has no such address. */
+void jetkvm_access_set_vpn_address(bool (*address)(uint8_t ipv4[4]));
+/* True when the connection of `fd` arrived on that address. */
+bool jetkvm_access_socket_through_vpn(int fd);
 /* False for a connection that local network access off does not admit. The
  * web server closes such a connection when it opens; the Host check closes
  * one that was open before the setting turned off. */

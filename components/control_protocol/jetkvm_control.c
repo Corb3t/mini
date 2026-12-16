@@ -91,6 +91,11 @@ void jetkvm_control_set_default_tailscale_context(const jetkvm_tailscale_context
 {
     s_default_tailscale = context ? *context : (jetkvm_tailscale_context_t){0};
 }
+jetkvm_wireguard_context_t s_default_wireguard;
+void jetkvm_control_set_default_wireguard_context(const jetkvm_wireguard_context_t *context)
+{
+    s_default_wireguard = context ? *context : (jetkvm_wireguard_context_t){0};
+}
 void jetkvm_control_set_default_extra_hostnames_context(const jetkvm_extra_hostnames_context_t *context)
 {
     s_default_extra_hostnames = context ? *context : (jetkvm_extra_hostnames_context_t){0};
@@ -269,6 +274,10 @@ static const rpc_method_t s_rpc_methods[] = {
     { "logoutTailscale", rpc_logout_tailscale },
     { "getLocalAccess", rpc_get_local_access },
     { "setLocalAccess", rpc_set_local_access },
+    { "getWireguardSettings", rpc_get_wireguard_settings },
+    { "setWireguardSettings", rpc_set_wireguard_settings },
+    { "getWireguardStatus", rpc_get_wireguard_status },
+    { "parseWireguardConfig", rpc_parse_wireguard_config },
     { "setNetworkSettings", rpc_set_network_settings },
     { "renewDHCPLease", rpc_renew_dhcp_lease },
     { "getMacAddressSettings", rpc_get_mac_address_settings },

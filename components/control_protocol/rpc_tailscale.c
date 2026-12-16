@@ -124,10 +124,18 @@ bool rpc_set_tailscale_control_url(const jetkvm_control_context_t *context, cons
         !copy_json_string(rpc_param(params, "controlURL"), config.control_url,
             sizeof(config.control_url), true))
         return set_invalid_hid_params(dispatch, "Expected controlURL string");
-    if (same_control_server(config.control_url, current)) return update(ts, &config, dispatch);
-    if (!local_access_begin_removal(context, REMOTE_WAY_TAILSCALE, dispatch)) return true;
-    bool answered = update(ts, &config, dispatch);
-    local_access_end_removal(REMOTE_WAY_TAILSCALE);
+    /* The update stores `enabled` as it was read above, so it counts as an
+     * enable: WireGuard can have turned on since. */
+    const char *blocked = config.enabled ? tailscale_begin_enable() : NULL;
+    if (blocked) return set_invalid_hid_params(dispatch, blocked);
+    bool answered = true;
+    if (same_control_server(config.control_url, current)) {
+        answered = update(ts, &config, dispatch);
+    } else if (local_access_begin_removal(context, REMOTE_WAY_TAILSCALE, dispatch)) {
+        answered = update(ts, &config, dispatch);
+        local_access_end_removal(REMOTE_WAY_TAILSCALE);
+    }
+    if (config.enabled) tailscale_end_enable();
     return answered;
 }
 
@@ -145,11 +153,17 @@ bool rpc_set_tailscale_config(const jetkvm_control_context_t *context, const cJS
         return set_invalid_hid_params(dispatch, "Expected enabled boolean and optional authKey string");
     /* Enabling without a key changes nothing for a device that is in its
      * tailnet; a key enrolls it again, possibly into another tailnet. */
+    const char *blocked = cJSON_IsTrue(enabled) ? tailscale_begin_enable() : NULL;
+    if (blocked) return set_invalid_hid_params(dispatch, blocked);
     config.enabled = cJSON_IsTrue(enabled);
-    if (cJSON_IsTrue(enabled) && !key) return update(ts, &config, dispatch);
-    if (!local_access_begin_removal(context, REMOTE_WAY_TAILSCALE, dispatch)) return true;
-    bool answered = update(ts, &config, dispatch);
-    local_access_end_removal(REMOTE_WAY_TAILSCALE);
+    bool answered = true;
+    if (cJSON_IsTrue(enabled) && !key) {
+        answered = update(ts, &config, dispatch);
+    } else if (local_access_begin_removal(context, REMOTE_WAY_TAILSCALE, dispatch)) {
+        answered = update(ts, &config, dispatch);
+        local_access_end_removal(REMOTE_WAY_TAILSCALE);
+    }
+    if (cJSON_IsTrue(enabled)) tailscale_end_enable();
     return answered;
 }
 

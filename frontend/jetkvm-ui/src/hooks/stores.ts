@@ -863,6 +863,7 @@ export type Capability =
   | "local_loopback" // web UI can be limited to the loopback interface
   | "log_level" // default log level can be changed
   | "tailscale" // Tailscale client
+  | "wireguard" // WireGuard client
   | "os_services" // USB link to the OS Services sender on the remote host (clipboard, file drop, shell)
   | "display_buttons" // side buttons wake the local display
   | "usb_debugging" // the USB debugging switch (the Mini's USB Serial/JTAG port)

@@ -53,6 +53,7 @@
 #include "jetkvm_memory_policy.h"
 #include "jetkvm_mqtt.h"
 #include "jetkvm_tailscale.h"
+#include "jetkvm_wireguard.h"
 #include "jetkvm_oidc.h"
 #include "jetkvm_ota.h"
 #include "jetkvm_settings.h"
@@ -117,6 +118,10 @@ static bool tailscale_address(uint8_t ipv4[4])
         inet_pton(AF_INET, tailnet->ipv4, ipv4) == 1;
     free(tailnet);
     return known;
+}
+static bool vpn_address(uint8_t ipv4[4])
+{
+    return jetkvm_wireguard_address(ipv4) || tailscale_address(ipv4);
 }
 static bool local_access_get(void *ctx)
 {
@@ -1465,7 +1470,16 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "Tailscale unavailable: %s", esp_err_to_name(ret));
     }
-    jetkvm_access_set_tailscale_address(tailscale_address);
+    ret = jetkvm_wireguard_init();
+    if (ret == ESP_OK) {
+        jetkvm_wireguard_context_t wireguard;
+        jetkvm_wireguard_fill_control_context(&wireguard);
+        jetkvm_control_set_default_wireguard_context(&wireguard);
+        webrtc_transport_set_tunnel_address(jetkvm_wireguard_address);
+    } else {
+        ESP_LOGW(TAG, "WireGuard unavailable: %s", esp_err_to_name(ret));
+    }
+    jetkvm_access_set_vpn_address(vpn_address);
     jetkvm_control_set_default_local_access_context(&(jetkvm_local_access_context_t){
         .get = local_access_get, .set = local_access_set,
         .cloud_connected = local_access_cloud_connected});
