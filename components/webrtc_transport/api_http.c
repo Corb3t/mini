@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "esp_heap_caps.h"
@@ -983,7 +984,7 @@ static void extract_peer_ip(int sockfd, char *dst, size_t dst_cap)
         const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)&addr;
         (void)inet_ntop(AF_INET6, &in6->sin6_addr, raw, sizeof(raw));
     }
-    const char *src = strncmp(raw, "::ffff:", 7) == 0 ? raw + 7 : raw;
+    const char *src = strncasecmp(raw, "::ffff:", 7) == 0 ? raw + 7 : raw;
     size_t n = strlen(src);
     if (n >= dst_cap) {
         n = dst_cap - 1U;

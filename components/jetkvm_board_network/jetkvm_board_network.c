@@ -3,6 +3,7 @@
 #include "jetkvm_network_settings.h"
 #include "jetkvm_mac_address.h"
 
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -465,6 +466,67 @@ static void format_rate_compact(uint32_t bps, char *out, size_t cap)
     }
 }
 
+static bool contains_icase(const char *haystack, const char *needle)
+{
+    if (haystack == NULL || needle == NULL || needle[0] == '\0') {
+        return false;
+    }
+    for (const char *h = haystack; *h != '\0'; ++h) {
+        const char *p = h;
+        const char *q = needle;
+        while (*p != '\0' && *q != '\0' &&
+               tolower((unsigned char)*p) == tolower((unsigned char)*q)) {
+            ++p;
+            ++q;
+        }
+        if (*q == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint8_t match_activity_icon(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+    }
+    if (contains_icase(text, "claude") || contains_icase(text, "opus") ||
+        contains_icase(text, "sonnet") || contains_icase(text, "haiku") ||
+        contains_icase(text, "anthropic")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CLAUDE;
+    }
+    if (contains_icase(text, "gemini") || contains_icase(text, "gemma")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_GEMINI;
+    }
+    if (contains_icase(text, "gpt") || contains_icase(text, "openai") ||
+        contains_icase(text, "codex") || contains_icase(text, "o1") ||
+        contains_icase(text, "o3") || contains_icase(text, "o4")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_OPENAI;
+    }
+    if (contains_icase(text, "antigravity") || contains_icase(text, "agy")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_ANTIGRAVITY;
+    }
+    return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+}
+
+static uint8_t resolve_activity_icon_id(const char *model, const char *agent)
+{
+    uint8_t icon = match_activity_icon(model);
+    if (icon != JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+        return icon;
+    }
+    icon = match_activity_icon(agent);
+    if (icon != JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+        return icon;
+    }
+    if ((model != NULL && model[0] != '\0') ||
+        (agent != NULL && agent[0] != '\0')) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_MCP;
+    }
+    return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+}
+
 static void screen_apply_activity(jetkvm_screen_state_t *state)
 {
     webrtc_transport_activity_summary_t act;
@@ -475,6 +537,8 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
     char tmp[192];
     format_rate_compact(act.tx_bps, tx_str, sizeof(tx_str));
     format_rate_compact(act.rx_bps, rx_str, sizeof(rx_str));
+    screen_copy_text(state->home_tx, sizeof(state->home_tx), tx_str);
+    screen_copy_text(state->home_rx, sizeof(state->home_rx), rx_str);
 
     if (act.viewer_connected) {
         if (strcmp(act.viewer_source, "cloud") == 0) {
@@ -515,8 +579,11 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
         }
         screen_copy_text(state->status_agent, sizeof(state->status_agent), tmp);
         state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
-        snprintf(tmp, sizeof(tmp), "MCP: %s", name);
-        screen_copy_text(state->header_status, sizeof(state->header_status), tmp);
+        state->activity_icon_id =
+            resolve_activity_icon_id(act.active_model, name);
+        state->status_agent_icon_id = state->activity_icon_id;
+        screen_copy_text(state->header_status, sizeof(state->header_status),
+                         act.active_agent_is_input ? "Control" : "View");
         if (act.active_model[0] != '\0') {
             snprintf(tmp, sizeof(tmp), "%s - %s", name, act.active_model);
         } else {
@@ -533,29 +600,32 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
             }
             screen_copy_text(state->status_agent, sizeof(state->status_agent),
                              tmp);
+            state->status_agent_icon_id =
+                resolve_activity_icon_id(act.last_model, act.last_agent);
         } else {
             screen_copy_text(state->status_agent, sizeof(state->status_agent),
                              "None");
+            state->status_agent_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;
         }
         if (act.viewer_connected) {
             state->activity_badge_kind = 3U;
+            state->activity_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_EYE;
             if (strcmp(act.viewer_source, "tailscale") == 0) {
                 screen_copy_text(state->header_status,
-                                 sizeof(state->header_status),
-                                 "View: Tailscale");
+                                 sizeof(state->header_status), "Tailscale");
             } else if (strcmp(act.viewer_source, "cloud") == 0) {
                 screen_copy_text(state->header_status,
-                                 sizeof(state->header_status), "View: Cloud");
+                                 sizeof(state->header_status), "Cloud");
             } else {
                 screen_copy_text(state->header_status,
-                                 sizeof(state->header_status), "View: LAN");
+                                 sizeof(state->header_status), "LAN");
             }
         } else {
             state->activity_badge_kind = 0U;
+            state->activity_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;
             state->header_status[0] = '\0';
         }
-        snprintf(tmp, sizeof(tmp), "TX %s  RX %s", tx_str, rx_str);
-        screen_copy_text(state->home_activity, sizeof(state->home_activity), tmp);
+        state->home_activity[0] = '\0';
     }
 
     snprintf(tmp, sizeof(tmp),

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { LuActivity, LuBot, LuEye, LuHardDrive } from "react-icons/lu";
+import { LuActivity, LuArrowDown, LuArrowUp, LuEye, LuHardDrive } from "react-icons/lu";
 
 import { cx } from "@/cva.config";
 import { useConnectionStatsStore } from "@/connection/store";
+import { ModelAgentIcon } from "@components/ModelAgentIcon";
 import { useAgentStore, useRTCStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 
@@ -188,9 +189,15 @@ export default function ActivityStatusBar() {
         title="JetKVM network activity and MicroSD audit status"
       >
         <LuActivity className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-        <span>↑ {formatRate(txBps)}</span>
+        <span className="inline-flex items-center gap-x-0.5">
+          <LuArrowUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+          {formatRate(txBps)}
+        </span>
         <span className="text-slate-400 dark:text-slate-500">/</span>
-        <span>↓ {formatRate(rxBps)}</span>
+        <span className="inline-flex items-center gap-x-0.5">
+          <LuArrowDown className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+          {formatRate(rxBps)}
+        </span>
       </button>
 
       <button
@@ -204,16 +211,19 @@ export default function ActivityStatusBar() {
         title="Active viewers and MCP agent history"
       >
         {hasActiveAgent ? (
-          <LuBot
-            className={cx(
-              "h-3.5 w-3.5",
-              isControl
-                ? "text-violet-600 dark:text-violet-400"
-                : "text-sky-600 dark:text-sky-400",
-            )}
+          <ModelAgentIcon
+            model={activeActorModel}
+            agent={activeActorName}
+            className="h-3.5 w-3.5 shrink-0"
+          />
+        ) : !viewerSource && latestEvent ? (
+          <ModelAgentIcon
+            model={latestEvent.model}
+            agent={latestEvent.agent || latestEvent.token}
+            className="h-3.5 w-3.5 shrink-0 opacity-80"
           />
         ) : (
-          <LuEye className="h-3.5 w-3.5 text-slate-600 dark:text-slate-400" />
+          <LuEye className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
         )}
         <span className="max-w-[200px] truncate font-medium">{viewerSummary}</span>
         {hasActiveAgent && (
@@ -239,22 +249,44 @@ export default function ActivityStatusBar() {
           <div className="space-y-1.5 tabular-nums">
             <div className="flex justify-between">
               <span className="text-slate-500 dark:text-slate-400">Total TX / RX</span>
-              <span>
-                ↑ {formatRate(txBps)} / ↓ {formatRate(rxBps)}
+              <span className="inline-flex items-center gap-x-1">
+                <span className="inline-flex items-center gap-x-0.5">
+                  <LuArrowUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                  {formatRate(txBps)}
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">/</span>
+                <span className="inline-flex items-center gap-x-0.5">
+                  <LuArrowDown className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                  {formatRate(rxBps)}
+                </span>
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500 dark:text-slate-400">WebRTC UDP</span>
-              <span>
-                ↑ {formatBytes(state?.network.udpTxBytes)} / ↓{" "}
-                {formatBytes(state?.network.udpRxBytes)}
+              <span className="inline-flex items-center gap-x-1">
+                <span className="inline-flex items-center gap-x-0.5">
+                  <LuArrowUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                  {formatBytes(state?.network.udpTxBytes)}
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">/</span>
+                <span className="inline-flex items-center gap-x-0.5">
+                  <LuArrowDown className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                  {formatBytes(state?.network.udpRxBytes)}
+                </span>
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500 dark:text-slate-400">MCP / HTTP API</span>
-              <span>
-                ↑ {formatBytes(state?.network.apiTxBytes)} / ↓{" "}
-                {formatBytes(state?.network.apiRxBytes)}
+              <span className="inline-flex items-center gap-x-1">
+                <span className="inline-flex items-center gap-x-0.5">
+                  <LuArrowUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                  {formatBytes(state?.network.apiTxBytes)}
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">/</span>
+                <span className="inline-flex items-center gap-x-0.5">
+                  <LuArrowDown className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                  {formatBytes(state?.network.apiRxBytes)}
+                </span>
               </span>
             </div>
           </div>
@@ -331,12 +363,18 @@ export default function ActivityStatusBar() {
                             : "bg-slate-400",
                         )}
                       />
+                      <ModelAgentIcon
+                        model=""
+                        agent={ev.agent || ev.mcpClient || ev.token}
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
                       <span className="truncate font-semibold">
                         {ev.agent || ev.token || "API"}
                       </span>
                       {ev.model && (
-                        <span className="truncate rounded-xs bg-slate-200 px-1 text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
-                          {ev.model}
+                        <span className="inline-flex items-center gap-x-1 truncate rounded-xs bg-slate-200 px-1 text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                          <ModelAgentIcon model={ev.model} className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">{ev.model}</span>
                         </span>
                       )}
                     </div>

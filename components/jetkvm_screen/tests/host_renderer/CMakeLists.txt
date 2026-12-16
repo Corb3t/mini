@@ -55,6 +55,7 @@ add_library(jetkvm_ui STATIC
     "${UI_DIR}/images/ui_image_jetkvm.c"
     "${UI_DIR}/images/ui_image_logo.c"
     "${COMPONENT_DIR}/assets/setup_browser.c"
+    "${COMPONENT_DIR}/assets/activity_icons.c"
     "${COMPONENT_DIR}/assets/font_home_address_small.c"
     "${COMPONENT_DIR}/assets/font_bold20.c"
     "${UI_DIR}/images/ui_image_usb.c"
@@ -73,6 +74,7 @@ target_compile_definitions(jetkvm_ui PUBLIC CONFIG_JETKVM_SCREEN_BUTTONS=1)
 # A font outside ui/fonts keeps the include block of lv_font_conv
 # (ui/fonts/regenerate.sh).
 set_source_files_properties("${COMPONENT_DIR}/assets/font_home_address_small.c"
+    "${COMPONENT_DIR}/assets/activity_icons.c"
     PROPERTIES COMPILE_DEFINITIONS LV_LVGL_H_INCLUDE_SIMPLE=1)
 
 set(JETKVM_BOARD_VARIANT "wifi" CACHE STRING "Board UI variant")
@@ -104,3 +106,6 @@ target_link_libraries(jetkvm_tailscale_only_menu_test PRIVATE jetkvm_ui)
 
 add_executable(jetkvm_access_point_screen_test test_access_point_screen.c)
 target_link_libraries(jetkvm_access_point_screen_test PRIVATE jetkvm_ui)
+
+add_executable(jetkvm_activity_screen_fit_test test_activity_screen_fit.c)
+target_link_libraries(jetkvm_activity_screen_fit_test PRIVATE jetkvm_ui)

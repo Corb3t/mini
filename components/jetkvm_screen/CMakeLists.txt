@@ -38,6 +38,7 @@ idf_component_register(
         "ui/images/ui_image_jetkvm.c"
         "ui/images/ui_image_logo.c"
         "assets/setup_browser.c"
+        "assets/activity_icons.c"
         "assets/font_bold20.c"
         "assets/font_home_address_small.c"
         "ui/images/ui_image_usb.c"
