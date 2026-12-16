@@ -472,27 +472,36 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
 
     char tx_str[16];
     char rx_str[16];
+    char tmp[256];
     format_rate_compact(act.tx_bps, tx_str, sizeof(tx_str));
     format_rate_compact(act.rx_bps, rx_str, sizeof(rx_str));
 
     if (act.viewer_connected) {
         if (strcmp(act.viewer_source, "cloud") == 0) {
-            snprintf(state->status_viewer, sizeof(state->status_viewer), "Cloud");
+            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                             "Cloud");
         } else if (strcmp(act.viewer_source, "tailscale") == 0) {
-            snprintf(state->status_viewer, sizeof(state->status_viewer),
+            snprintf(tmp, sizeof(tmp),
                      act.viewer_peer[0] != '\0' ? "Tailscale %s" : "Tailscale",
                      act.viewer_peer);
+            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                             tmp);
         } else if (strcmp(act.viewer_source, "hotspot") == 0) {
-            snprintf(state->status_viewer, sizeof(state->status_viewer),
+            snprintf(tmp, sizeof(tmp),
                      act.viewer_peer[0] != '\0' ? "Hotspot %s" : "Hotspot",
                      act.viewer_peer);
+            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                             tmp);
         } else {
-            snprintf(state->status_viewer, sizeof(state->status_viewer),
+            snprintf(tmp, sizeof(tmp),
                      act.viewer_peer[0] != '\0' ? "LAN %s" : "LAN",
                      act.viewer_peer);
+            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                             tmp);
         }
     } else {
-        snprintf(state->status_viewer, sizeof(state->status_viewer), "None");
+        screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                         "None");
     }
 
     if (act.has_active_agent) {
@@ -500,58 +509,59 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
                                act.active_agent.agent :
                                act.active_agent.token;
         if (act.active_agent.model[0] != '\0') {
-            snprintf(state->status_agent, sizeof(state->status_agent),
-                     "%s (%s)", name, act.active_agent.model);
+            snprintf(tmp, sizeof(tmp), "%s (%s)", name, act.active_agent.model);
         } else {
-            snprintf(state->status_agent, sizeof(state->status_agent), "%s",
-                     name);
+            snprintf(tmp, sizeof(tmp), "%s", name);
         }
+        screen_copy_text(state->status_agent, sizeof(state->status_agent), tmp);
         state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
-        snprintf(state->header_status, sizeof(state->header_status), "MCP: %s",
-                 name);
+        snprintf(tmp, sizeof(tmp), "MCP: %s", name);
+        screen_copy_text(state->header_status, sizeof(state->header_status), tmp);
         if (act.active_agent.model[0] != '\0') {
-            snprintf(state->home_activity, sizeof(state->home_activity),
-                     "%s - %s", name, act.active_agent.model);
+            snprintf(tmp, sizeof(tmp), "%s - %s", name, act.active_agent.model);
         } else {
-            snprintf(state->home_activity, sizeof(state->home_activity),
-                     "%s: %s", name, act.active_agent.action);
+            snprintf(tmp, sizeof(tmp), "%s: %s", name, act.active_agent.action);
         }
+        screen_copy_text(state->home_activity, sizeof(state->home_activity), tmp);
     } else {
         if (act.event_count > 0U && act.events[0].agent[0] != '\0') {
             if (act.events[0].model[0] != '\0') {
-                snprintf(state->status_agent, sizeof(state->status_agent),
-                         "Last: %s (%s)", act.events[0].agent,
+                snprintf(tmp, sizeof(tmp), "Last: %s (%s)", act.events[0].agent,
                          act.events[0].model);
             } else {
-                snprintf(state->status_agent, sizeof(state->status_agent),
-                         "Last: %s", act.events[0].agent);
+                snprintf(tmp, sizeof(tmp), "Last: %s", act.events[0].agent);
             }
+            screen_copy_text(state->status_agent, sizeof(state->status_agent),
+                             tmp);
         } else {
-            snprintf(state->status_agent, sizeof(state->status_agent), "None");
+            screen_copy_text(state->status_agent, sizeof(state->status_agent),
+                             "None");
         }
         if (act.viewer_connected) {
             state->activity_badge_kind = 3U;
             if (strcmp(act.viewer_source, "tailscale") == 0) {
-                snprintf(state->header_status, sizeof(state->header_status),
-                         "View: Tailscale");
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status),
+                                 "View: Tailscale");
             } else if (strcmp(act.viewer_source, "cloud") == 0) {
-                snprintf(state->header_status, sizeof(state->header_status),
-                         "View: Cloud");
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), "View: Cloud");
             } else {
-                snprintf(state->header_status, sizeof(state->header_status),
-                         "View: LAN");
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), "View: LAN");
             }
         } else {
             state->activity_badge_kind = 0U;
             state->header_status[0] = '\0';
         }
-        snprintf(state->home_activity, sizeof(state->home_activity),
-                 "TX %s  RX %s", tx_str, rx_str);
+        snprintf(tmp, sizeof(tmp), "TX %s  RX %s", tx_str, rx_str);
+        screen_copy_text(state->home_activity, sizeof(state->home_activity), tmp);
     }
 
-    snprintf(state->status_traffic, sizeof(state->status_traffic),
+    snprintf(tmp, sizeof(tmp),
              act.sd_card_available ? "TX %s / RX %s (SD)" : "TX %s / RX %s",
              tx_str, rx_str);
+    screen_copy_text(state->status_traffic, sizeof(state->status_traffic), tmp);
 }
 
 static void screen_update_dynamic_state(jetkvm_screen_state_t *state)

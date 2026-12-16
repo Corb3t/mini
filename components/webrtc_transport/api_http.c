@@ -955,7 +955,9 @@ static void copy_optional_header(httpd_req_t *req, const char *name, char *dst,
         return;
     }
     if (httpd_req_get_hdr_value_str(req, name, tmp, sizeof(tmp)) == ESP_OK) {
-        snprintf(dst, dst_cap, "%s", tmp);
+        size_t n = strnlen(tmp, dst_cap - 1U);
+        memcpy(dst, tmp, n);
+        dst[n] = '\0';
     }
 }
 
@@ -982,7 +984,12 @@ static void extract_peer_ip(int sockfd, char *dst, size_t dst_cap)
         (void)inet_ntop(AF_INET6, &in6->sin6_addr, raw, sizeof(raw));
     }
     const char *src = strncmp(raw, "::ffff:", 7) == 0 ? raw + 7 : raw;
-    snprintf(dst, dst_cap, "%s", src);
+    size_t n = strlen(src);
+    if (n >= dst_cap) {
+        n = dst_cap - 1U;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
 }
 
 static esp_err_t api_handler(httpd_req_t *req)

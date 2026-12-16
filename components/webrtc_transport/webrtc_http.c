@@ -254,8 +254,8 @@ static esp_err_t session_handler(httpd_req_t *req)
     if (have_peer) {
         char peer_str[20];
         snprintf(peer_str, sizeof(peer_str), "%u.%u.%u.%u",
-                 (unsigned)peer.octets[0], (unsigned)peer.octets[1],
-                 (unsigned)peer.octets[2], (unsigned)peer.octets[3]);
+                 (unsigned)peer.octet[0], (unsigned)peer.octet[1],
+                 (unsigned)peer.octet[2], (unsigned)peer.octet[3]);
         webrtc_transport_session_set_peer(session_id, peer_str);
     }
     webrtc_http_candidate_policy_begin(
