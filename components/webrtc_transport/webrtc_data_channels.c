@@ -748,10 +748,12 @@ typedef struct {
  * token alike. The caller adds what belongs to the origin of the request:
  * the login activity, the Tailscale origin, the restart request, the HID
  * events and the API access methods. */
-static bool rpc_get_activity_state_json(void *result_cjson, void *unused)
+static bool rpc_get_activity_state_json(const void *params_cjson,
+                                        void *result_cjson, void *unused)
 {
     (void)unused;
-    return webrtc_audit_build_activity_state_json((cJSON *)result_cjson);
+    return webrtc_audit_build_activity_state_json((const cJSON *)params_cjson,
+                                                  (cJSON *)result_cjson);
 }
 
 static bool rpc_get_audit_ledger_json(const void *params_cjson,

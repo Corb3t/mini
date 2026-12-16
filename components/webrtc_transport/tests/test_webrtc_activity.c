@@ -368,6 +368,34 @@ static void test_concurrent_multi_actor_dedup_and_priority(void)
     assert(strcmp(sum.active_actors[2].model, "GPT-5.4") == 0);
 }
 
+static void test_hydrated_events_never_active_on_new_boot(void)
+{
+    webrtc_activity_reset();
+    static const char prior_boot[] =
+        "{\"v\":2,\"seq\":1,\"ts\":1765800000,\"uptimeMs\":50000,\"status\":200,"
+        "\"durMs\":10,\"reqBytes\":64,\"respBytes\":128,\"dropped\":0,\"input\":false,"
+        "\"kind\":\"mcp\",\"actorType\":\"agent\",\"outcome\":\"ok\","
+        "\"agent\":\"Antigravity\",\"model\":\"Gemini 3.1 Pro\",\"token\":\"anti-gravity\","
+        "\"client\":\"mcp\",\"mcp\":\"Antigravity\",\"role\":\"view\",\"source\":\"tailscale\","
+        "\"peer\":\"100.64.0.12\",\"tool\":\"device_status\",\"target\":\"\",\"action\":\"Read status\","
+        "\"prevHash\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
+    assert(webrtc_activity_hydrate_jsonl(prior_boot, sizeof(prior_boot) - 1U) == 1U);
+
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(55000U, &sum);
+    assert(!sum.has_active_agent);
+    assert(sum.active_actor_count == 0U);
+    assert(sum.has_last_agent);
+    assert(strcmp(sum.last_agent, "Antigravity") == 0);
+
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_activity_get_snapshot_at(55000U, &snap);
+    assert(!snap.has_active_agent);
+    assert(snap.event_count == 1U);
+    assert(!snap.events[0].active);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -376,6 +404,7 @@ int main(void)
     test_rates_viewer_and_minute_rollup();
     test_reboot_with_early_net_rollup_before_hydrate();
     test_concurrent_multi_actor_dedup_and_priority();
+    test_hydrated_events_never_active_on_new_boot();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

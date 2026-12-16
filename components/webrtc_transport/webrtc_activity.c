@@ -17,9 +17,31 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
-static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-#define ACT_LOCK() taskENTER_CRITICAL(&s_lock)
-#define ACT_UNLOCK() taskEXIT_CRITICAL(&s_lock)
+#include "freertos/semphr.h"
+static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
+static StaticSemaphore_t s_mutex_buf;
+static SemaphoreHandle_t s_mutex;
+static inline void act_lock(void)
+{
+    SemaphoreHandle_t m = __atomic_load_n(&s_mutex, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(m == NULL, 0)) {
+        taskENTER_CRITICAL(&s_init_mux);
+        if (s_mutex == NULL) {
+            __atomic_store_n(&s_mutex,
+                             xSemaphoreCreateMutexStatic(&s_mutex_buf),
+                             __ATOMIC_RELEASE);
+        }
+        m = s_mutex;
+        taskEXIT_CRITICAL(&s_init_mux);
+    }
+    (void)xSemaphoreTake(m, portMAX_DELAY);
+}
+static inline void act_unlock(void)
+{
+    (void)xSemaphoreGive(s_mutex);
+}
+#define ACT_LOCK() act_lock()
+#define ACT_UNLOCK() act_unlock()
 static uint64_t act_now_ms(void)
 {
     return (uint64_t)(esp_timer_get_time() / 1000LL);
@@ -71,6 +93,7 @@ static EXT_RAM_BSS_ATTR char s_audit_buf[WEBRTC_ACTIVITY_AUDIT_BUF_CAP];
 
 static size_t s_ring_head;
 static size_t s_ring_count;
+static uint32_t s_in_flight_count;
 static uint32_t s_next_seq = 1U;
 static char s_chain_hash[WEBRTC_ACTIVITY_HASH_HEX_CAP];
 static bool s_chain_initialized;
@@ -565,6 +588,7 @@ void webrtc_activity_reset(void)
     memset(&s_totals, 0, sizeof(s_totals));
     s_ring_head = 0U;
     s_ring_count = 0U;
+    s_in_flight_count = 0U;
     s_next_seq = 1U;
     memcpy(s_chain_hash, GENESIS_HASH, sizeof(s_chain_hash));
     s_chain_initialized = true;
@@ -708,12 +732,19 @@ static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
         seq = s_next_seq++;
     }
     webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
+    if (s_ring_count == WEBRTC_ACTIVITY_RING_CAP && slot->in_flight &&
+        s_in_flight_count > 0U) {
+        --s_in_flight_count;
+    }
     memset(slot, 0, sizeof(*slot));
     slot->seq = seq;
     slot->at_ms = rec->now_ms;
     slot->unix_sec = rec->unix_sec;
     slot->is_input = rec->is_input;
     slot->in_flight = finalize_now ? false : rec->in_flight;
+    if (slot->in_flight) {
+        ++s_in_flight_count;
+    }
     slot->from_sd = false;
     slot->status = rec->status != 0U ? rec->status : 200U;
     slot->dur_ms = rec->dur_ms;
@@ -804,6 +835,9 @@ void webrtc_activity_finish_call(uint32_t seq,
                      WEBRTC_ACTIVITY_RING_CAP;
         if (s_ring[idx].seq == seq) {
             webrtc_transport_activity_event_t *ev = &s_ring[idx];
+            if (ev->in_flight && s_in_flight_count > 0U) {
+                --s_in_flight_count;
+            }
             ev->in_flight = false;
             ev->dur_ms = dur_ms;
             if (req_bytes > 0U) {
@@ -848,6 +882,9 @@ void webrtc_activity_end_call(uint32_t seq, uint64_t now_ms)
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
         if (s_ring[idx].seq == seq) {
+            if (s_ring[idx].in_flight && s_in_flight_count > 0U) {
+                --s_in_flight_count;
+            }
             s_ring[idx].in_flight = false;
             if (s_ring[idx].hash[0] == '\0') {
                 update_stats_locked(&s_ring[idx]);
@@ -1211,7 +1248,10 @@ void webrtc_activity_get_snapshot_at(uint64_t now_ms,
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
         webrtc_transport_activity_event_t ev = s_ring[idx];
-        if (ev.at_ms > 0U && now_ms >= ev.at_ms) {
+        if (ev.from_sd) {
+            ev.age_ms = WEBRTC_ACTIVITY_ACTIVE_WINDOW_MS + 1U;
+            ev.active = false;
+        } else if (ev.at_ms > 0U && now_ms >= ev.at_ms) {
             ev.age_ms = now_ms - ev.at_ms;
             ev.active = ev.in_flight ||
                         ev.age_ms <= WEBRTC_ACTIVITY_ACTIVE_WINDOW_MS;
@@ -1300,10 +1340,20 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
             memcpy(out->last_agent, ev->agent, sizeof(out->last_agent));
             memcpy(out->last_model, ev->model, sizeof(out->last_model));
         }
+        if (ev->from_sd) {
+            if (out->has_last_agent) {
+                break;
+            }
+            continue;
+        }
         bool active = ev->in_flight ||
                       (ev->at_ms > 0U && now_ms >= ev->at_ms &&
                        (now_ms - ev->at_ms) <= WEBRTC_ACTIVITY_ACTIVE_WINDOW_MS);
         if (!active) {
+            if (out->has_last_agent && s_in_flight_count == 0U &&
+                ev->at_ms > 0U && now_ms > ev->at_ms) {
+                break;
+            }
             continue;
         }
         const char *name = ev->agent[0] != '\0' ? ev->agent : ev->token;
@@ -1692,6 +1742,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
         }
         s_ring_head = 0U;
         s_ring_count = 0U;
+        s_in_flight_count = 0U;
         s_audit_len = 0U;
     }
 
@@ -1737,7 +1788,9 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
             if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
                 ++s_ring_count;
             }
-            if (!slot->in_flight) {
+            if (slot->in_flight) {
+                ++s_in_flight_count;
+            } else {
                 queue_audit_line_locked(slot);
             }
         }

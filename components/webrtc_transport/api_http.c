@@ -242,15 +242,19 @@ static void api_flush_audit(bool force)
 {
     api_try_hydrate_from_sd();
     int64_t now_ms = esp_timer_get_time() / 1000LL;
+    size_t est = webrtc_activity_pending_audit_bytes();
+    if (est == 0U ||
+        (!force && est < 3072U && s_last_audit_flush_ms != 0 &&
+         now_ms - s_last_audit_flush_ms < 5000LL)) {
+        return;
+    }
     char *buf = jetkvm_memory_policy_control_alloc(4096U);
     if (buf == NULL) {
         return;
     }
     uint32_t lines = 0U;
     size_t pending = webrtc_activity_peek_audit(buf, 4096U, &lines);
-    if (pending == 0U ||
-        (!force && pending < 3072U && s_last_audit_flush_ms != 0 &&
-         now_ms - s_last_audit_flush_ms < 5000LL)) {
+    if (pending == 0U) {
         jetkvm_memory_policy_control_free(buf);
         return;
     }

@@ -384,6 +384,8 @@ esp_err_t jetkvm_virtual_media_read_audit_tail(char *buf, size_t cap,
                                                uint64_t *file_bytes_out,
                                                bool *card_available);
 
+#define JETKVM_AUDIT_OFFSET_TAIL UINT64_MAX
+
 esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
                                                   uint64_t offset,
                                                   char *buf,

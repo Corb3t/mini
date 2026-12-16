@@ -4301,25 +4301,28 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
         return ESP_ERR_INVALID_STATE;
     }
 
-    char dir_root[24];
-    char dir_audit[32];
     char path[56];
-    snprintf(dir_root, sizeof(dir_root), "%u:/jetkvm", (unsigned)s_ctx.drive);
-    snprintf(dir_audit, sizeof(dir_audit), "%u:/jetkvm/audit",
-             (unsigned)s_ctx.drive);
     audit_segment_path(s_ctx.drive, 0U, path, sizeof(path));
-
-    esp_err_t err = mkdir_if_missing(dir_root);
-    if (err == ESP_OK) {
-        err = mkdir_if_missing(dir_audit);
-    }
-    if (err != ESP_OK) {
-        unlock_context();
-        return err;
-    }
 
     FIL file = { 0 };
     FRESULT fr = f_open(&file, path, FA_OPEN_APPEND | FA_WRITE);
+    if (fr == FR_NO_PATH) {
+        char dir_root[24];
+        char dir_audit[32];
+        snprintf(dir_root, sizeof(dir_root), "%u:/jetkvm",
+                 (unsigned)s_ctx.drive);
+        snprintf(dir_audit, sizeof(dir_audit), "%u:/jetkvm/audit",
+                 (unsigned)s_ctx.drive);
+        esp_err_t err = mkdir_if_missing(dir_root);
+        if (err == ESP_OK) {
+            err = mkdir_if_missing(dir_audit);
+        }
+        if (err != ESP_OK) {
+            unlock_context();
+            return err;
+        }
+        fr = f_open(&file, path, FA_OPEN_APPEND | FA_WRITE);
+    }
     if (fr != FR_OK) {
         unlock_context();
         return fat_result(fr);
@@ -4536,16 +4539,20 @@ esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
     if (seg_size_out != NULL) {
         *seg_size_out = (uint64_t)size;
     }
-    if (offset >= (uint64_t)size) {
+    size_t max_read = cap - 1U;
+    bool tail_mode = (offset == JETKVM_AUDIT_OFFSET_TAIL);
+    uint64_t eff_offset = tail_mode ?
+        ((uint64_t)size > (uint64_t)max_read ? (uint64_t)size - (uint64_t)max_read : 0U) :
+        offset;
+    if (eff_offset >= (uint64_t)size) {
         (void)f_close(&file);
         unlock_context();
         return ESP_OK;
     }
-    if (offset > 0U) {
-        fr = f_lseek(&file, (FSIZE_t)offset);
+    if (eff_offset > 0U) {
+        fr = f_lseek(&file, (FSIZE_t)eff_offset);
     }
     uint8_t chunk[512];
-    size_t max_read = cap - 1U;
     size_t total = 0U;
     while (fr == FR_OK && total < max_read) {
         size_t want = max_read - total;
@@ -4567,6 +4574,18 @@ esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
         return fat_result(fr);
     }
     buf[total] = '\0';
+    if (tail_mode && eff_offset > 0U && total > 0U) {
+        char *nl = memchr(buf, '\n', total);
+        if (nl != NULL) {
+            size_t skip = (size_t)(nl - buf) + 1U;
+            total -= skip;
+            memmove(buf, buf + skip, total);
+            buf[total] = '\0';
+        } else {
+            total = 0U;
+            buf[0] = '\0';
+        }
+    }
     if (out_len != NULL) {
         *out_len = total;
     }

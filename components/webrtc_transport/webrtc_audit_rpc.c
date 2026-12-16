@@ -238,12 +238,76 @@ static bool populate_common_summary(cJSON *result,
     return true;
 }
 
-bool webrtc_audit_build_activity_state_json(cJSON *result)
+static bool populate_lite_activity_json(
+    cJSON *result, const webrtc_transport_activity_summary_t *sum)
+{
+    cJSON *viewer = cJSON_AddObjectToObject(result, "viewer");
+    cJSON *network = cJSON_AddObjectToObject(result, "network");
+    cJSON *audit = cJSON_AddObjectToObject(result, "storageAudit");
+    cJSON *agents = cJSON_AddArrayToObject(result, "agents");
+    if (!viewer || !network || !audit || !agents) {
+        return false;
+    }
+    if (!cJSON_AddBoolToObject(viewer, "connected", sum->viewer_connected) ||
+        !cJSON_AddStringToObject(viewer, "source", sum->viewer_source) ||
+        !cJSON_AddStringToObject(viewer, "peer", sum->viewer_peer) ||
+        !cJSON_AddNumberToObject(viewer, "connectedMs",
+                                 (double)sum->viewer_connected_ms)) {
+        return false;
+    }
+    if (!cJSON_AddNumberToObject(network, "txBps", (double)sum->tx_bps) ||
+        !cJSON_AddNumberToObject(network, "rxBps", (double)sum->rx_bps)) {
+        return false;
+    }
+    if (!cJSON_AddBoolToObject(audit, "cardAvailable", sum->sd_card_available) ||
+        !cJSON_AddBoolToObject(audit, "enabled", sum->sd_card_available) ||
+        !cJSON_AddNumberToObject(audit, "fileBytes",
+                                 (double)sum->sd_file_bytes)) {
+        return false;
+    }
+    size_t count = sum->active_actor_count;
+    if (count > WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX) {
+        count = WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX;
+    }
+    for (size_t i = 0U; i < count; ++i) {
+        const webrtc_transport_active_actor_t *a = &sum->active_actors[i];
+        cJSON *item = cJSON_CreateObject();
+        if (!item) {
+            return false;
+        }
+        bool ok = cJSON_AddNumberToObject(item, "seq", 0) &&
+                  cJSON_AddNumberToObject(item, "ageMs", 0) &&
+                  cJSON_AddNumberToObject(item, "unixSec", 0) &&
+                  cJSON_AddBoolToObject(item, "active", true) &&
+                  cJSON_AddBoolToObject(item, "inFlight", a->in_flight) &&
+                  cJSON_AddBoolToObject(item, "input", a->is_input) &&
+                  cJSON_AddStringToObject(item, "agent", a->agent) &&
+                  cJSON_AddStringToObject(item, "model", a->model) &&
+                  cJSON_AddStringToObject(item, "token", "") &&
+                  cJSON_AddStringToObject(item, "client", "mcp") &&
+                  cJSON_AddStringToObject(item, "action", a->action);
+        if (!ok) {
+            cJSON_Delete(item);
+            return false;
+        }
+        cJSON_AddItemToArray(agents, item);
+    }
+    return true;
+}
+
+bool webrtc_audit_build_activity_state_json(const cJSON *params, cJSON *result)
 {
     if (result == NULL) {
         return false;
     }
     webrtc_transport_sync_viewer_activity();
+    bool lite = cJSON_IsObject(params) &&
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "lite"));
+    if (lite) {
+        webrtc_transport_activity_summary_t sum;
+        webrtc_transport_get_activity_summary(&sum);
+        return populate_lite_activity_json(result, &sum);
+    }
     webrtc_transport_activity_snapshot_t *snap =
         jetkvm_memory_policy_control_alloc(sizeof(*snap));
     if (snap == NULL) {
@@ -378,13 +442,7 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
 
     webrtc_transport_activity_snapshot_t *snap =
         jetkvm_memory_policy_control_alloc(sizeof(*snap));
-    char *sd_buf = jetkvm_memory_policy_control_alloc(32768U);
-    webrtc_transport_activity_event_t *parsed =
-        jetkvm_memory_policy_control_alloc(128U * sizeof(*parsed));
-    if (snap == NULL || sd_buf == NULL || parsed == NULL) {
-        jetkvm_memory_policy_control_free(snap);
-        jetkvm_memory_policy_control_free(sd_buf);
-        jetkvm_memory_policy_control_free(parsed);
+    if (snap == NULL) {
         return false;
     }
 
@@ -395,45 +453,42 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
     uint8_t seg_count = snap->sd_segments;
     size_t sd_len = 0U;
     webrtc_transport_chain_status_t chain_st = { .chain_intact = true };
-
-    esp_err_t rerr = jetkvm_virtual_media_read_audit_segment(
-        0U, 0U, sd_buf, 32768U, &sd_len, &seg0_bytes, &seg_count,
-        &card_available);
-    if (rerr == ESP_OK && card_available && seg0_bytes > 32767U) {
-        uint64_t tail_off = seg0_bytes - 32767U;
-        rerr = jetkvm_virtual_media_read_audit_segment(
-            0U, tail_off, sd_buf, 32768U, &sd_len, &seg0_bytes, &seg_count,
-            &card_available);
-        if (rerr == ESP_OK && sd_len > 0U) {
-            char *nl = memchr(sd_buf, '\n', sd_len);
-            if (nl != NULL) {
-                size_t skip = (size_t)(nl - sd_buf) + 1U;
-                sd_len -= skip;
-                memmove(sd_buf, sd_buf + skip, sd_len);
-                sd_buf[sd_len] = '\0';
-            }
-        }
-    }
-    if (rerr == ESP_OK && card_available) {
-        webrtc_activity_set_sd_status(true, seg0_bytes, seg_count);
-    }
-    if (verify_chain && sd_len > 0U) {
-        webrtc_activity_verify_jsonl(sd_buf, sd_len, NULL, &chain_st);
-    }
-
+    char *sd_buf = NULL;
+    webrtc_transport_activity_event_t *parsed = NULL;
     size_t parsed_count = 0U;
-    if (sd_len > 0U) {
-        const char *p = sd_buf;
-        const char *end = sd_buf + sd_len;
-        while (p < end) {
-            const char *nl = memchr(p, '\n', (size_t)(end - p));
-            size_t llen = nl != NULL ? (size_t)(nl - p) : (size_t)(end - p);
-            webrtc_transport_activity_event_t ev;
-            if (webrtc_activity_parse_jsonl_line(p, llen, &ev)) {
-                parsed[parsed_count % 128U] = ev;
-                ++parsed_count;
+
+    bool need_sd = verify_chain || before_seq > 0U || snap->event_count < limit;
+    if (need_sd) {
+        sd_buf = jetkvm_memory_policy_control_alloc(32768U);
+        parsed = jetkvm_memory_policy_control_alloc(128U * sizeof(*parsed));
+        if (sd_buf == NULL || parsed == NULL) {
+            jetkvm_memory_policy_control_free(snap);
+            jetkvm_memory_policy_control_free(sd_buf);
+            jetkvm_memory_policy_control_free(parsed);
+            return false;
+        }
+        esp_err_t rerr = jetkvm_virtual_media_read_audit_segment(
+            0U, JETKVM_AUDIT_OFFSET_TAIL, sd_buf, 32768U, &sd_len, &seg0_bytes,
+            &seg_count, &card_available);
+        if (rerr == ESP_OK && card_available) {
+            webrtc_activity_set_sd_status(true, seg0_bytes, seg_count);
+        }
+        if (verify_chain && sd_len > 0U) {
+            webrtc_activity_verify_jsonl(sd_buf, sd_len, NULL, &chain_st);
+        }
+        if (sd_len > 0U) {
+            const char *p = sd_buf;
+            const char *end = sd_buf + sd_len;
+            while (p < end) {
+                const char *nl = memchr(p, '\n', (size_t)(end - p));
+                size_t llen = nl != NULL ? (size_t)(nl - p) : (size_t)(end - p);
+                webrtc_transport_activity_event_t ev;
+                if (webrtc_activity_parse_jsonl_line(p, llen, &ev)) {
+                    parsed[parsed_count % 128U] = ev;
+                    ++parsed_count;
+                }
+                p = nl != NULL ? nl + 1 : end;
             }
-            p = nl != NULL ? nl + 1 : end;
         }
     }
 

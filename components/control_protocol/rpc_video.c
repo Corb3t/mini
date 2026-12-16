@@ -240,7 +240,6 @@ bool rpc_get_activity_state(const jetkvm_control_context_t *context,
                             const cJSON *params,
                             rpc_dispatch_result_t *dispatch)
 {
-    (void)params;
     if (context == NULL || context->get_activity_state_json == NULL) {
         cJSON *empty = cJSON_CreateObject();
         if (empty == NULL) {
@@ -269,7 +268,8 @@ bool rpc_get_activity_state(const jetkvm_control_context_t *context,
     if (result == NULL) {
         return false;
     }
-    if (!context->get_activity_state_json(result, context->activity_state_ctx)) {
+    if (!context->get_activity_state_json(params, result,
+                                          context->activity_state_ctx)) {
         cJSON_Delete(result);
         return false;
     }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   LuActivity,
   LuArrowDown,
@@ -9,7 +9,7 @@ import {
 
 import { cx } from "@/cva.config";
 import { useConnectionStatsStore } from "@/connection/store";
-import AuditConsoleModal, {
+import type {
   ActivityActorRollup,
   ActivityMinuteBucket,
   ActivityTotals,
@@ -17,7 +17,9 @@ import AuditConsoleModal, {
 import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
 import { useAgentStore, useRTCStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
-import { AuditEventRecord } from "@/utils/auditChain";
+import type { AuditEventRecord } from "@/utils/auditChain";
+
+const AuditConsoleModal = lazy(() => import("@components/AuditConsoleModal"));
 
 interface ActivityViewer {
   connected: boolean;
@@ -124,15 +126,33 @@ export default function ActivityStatusBar() {
   useEffect(() => {
     if (!connected || !supported) return;
     let cancelled = false;
+    const lite = openPanel === null && !consoleOpen;
     const poll = () => {
-      send("getActivityState", {}, (resp: JsonRpcResponse) => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      send("getActivityState", lite ? { lite: true } : {}, (resp: JsonRpcResponse) => {
         if (cancelled) return;
         if ("error" in resp) {
           if (resp.error.code === -32601) setSupported(false);
           return;
         }
         if (resp.result && typeof resp.result === "object") {
-          setState(resp.result as ActivityStateResult);
+          const incoming = resp.result as ActivityStateResult;
+          setState(prev =>
+            lite && prev
+              ? {
+                  ...prev,
+                  ...incoming,
+                  network: { ...prev.network, ...incoming.network },
+                  storageAudit: { ...prev.storageAudit, ...incoming.storageAudit },
+                  totals: incoming.totals ?? prev.totals,
+                  actors: incoming.actors ?? prev.actors,
+                  series60s: incoming.series60s ?? prev.series60s,
+                  series60m: incoming.series60m ?? prev.series60m,
+                }
+              : incoming,
+          );
         }
       });
     };
@@ -142,7 +162,7 @@ export default function ActivityStatusBar() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [connected, supported, send]);
+  }, [connected, supported, send, openPanel, consoleOpen]);
 
   useEffect(() => {
     if (!openPanel) return;
@@ -514,15 +534,19 @@ export default function ActivityStatusBar() {
         </div>
       )}
 
-      <AuditConsoleModal
-        open={consoleOpen}
-        onClose={() => setConsoleOpen(false)}
-        network={state?.network ?? null}
-        totals={state?.totals ?? null}
-        actors={state?.actors ?? []}
-        series60s={state?.series60s ?? []}
-        series60m={state?.series60m ?? []}
-      />
+      {consoleOpen ? (
+        <Suspense fallback={null}>
+          <AuditConsoleModal
+            open={consoleOpen}
+            onClose={() => setConsoleOpen(false)}
+            network={state?.network ?? null}
+            totals={state?.totals ?? null}
+            actors={state?.actors ?? []}
+            series60s={state?.series60s ?? []}
+            series60m={state?.series60m ?? []}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

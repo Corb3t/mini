@@ -2983,8 +2983,10 @@ static void test_method_names_and_key_usages(void)
     assert(!jetkvm_control_keyboard_key_usage(NULL, &usage));
 }
 
-static bool stub_activity_state(void *result_cjson, void *ctx)
+static bool stub_activity_state(const void *params_cjson, void *result_cjson,
+                                void *ctx)
 {
+    (void)params_cjson;
     cJSON *root = (cJSON *)result_cjson;
     assert(ctx == (void *)0x1234);
     return cJSON_AddBoolToObject(root, "ok", true) != NULL;

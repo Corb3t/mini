@@ -179,14 +179,20 @@ export default function AuditConsoleModal({
   );
   const [modeFilter, setModeFilter] = useState<"all" | "input" | "view">("all");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [seriesMode, setSeriesMode] = useState<"60s" | "60m">("60s");
   const [loading, setLoading] = useState(false);
   const [ledger, setLedger] = useState<AuditLedgerResult | null>(null);
   const [events, setEvents] = useState<AuditEventRecord[]>([]);
   const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
 
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
   const fetchLedger = useCallback(
-    (beforeSeq = 0, append = false) => {
+    (beforeSeq = 0, append = false, verifyChain = false) => {
       setLoading(true);
       send(
         "getAuditLedger",
@@ -194,10 +200,10 @@ export default function AuditConsoleModal({
           actorType: actorFilter,
           outcome: outcomeFilter,
           mode: modeFilter,
-          query: query.trim(),
+          query: debouncedQuery,
           beforeSeq,
           limit: 80,
-          verifyChain: true,
+          verifyChain,
         },
         (resp: JsonRpcResponse) => {
           setLoading(false);
@@ -205,19 +211,36 @@ export default function AuditConsoleModal({
             return;
           }
           const res = resp.result as AuditLedgerResult;
-          setLedger(res);
+          setLedger(prev =>
+            !verifyChain && prev
+              ? {
+                  ...res,
+                  chain: {
+                    ...res.chain,
+                    chainIntact: prev.chain.chainIntact,
+                    verifiedLines: prev.chain.verifiedLines || res.chain.verifiedLines,
+                    brokenSeq: prev.chain.brokenSeq || res.chain.brokenSeq,
+                  },
+                }
+              : res,
+          );
           setEvents(prev => (append ? [...prev, ...res.events] : res.events));
         },
       );
     },
-    [send, actorFilter, outcomeFilter, modeFilter, query],
+    [send, actorFilter, outcomeFilter, modeFilter, debouncedQuery],
   );
 
   useEffect(() => {
     if (open) {
-      fetchLedger(0, false);
+      const hasFilter =
+        actorFilter !== "all" ||
+        outcomeFilter !== "all" ||
+        modeFilter !== "all" ||
+        debouncedQuery.length > 0;
+      fetchLedger(0, false, !hasFilter);
     }
-  }, [open, fetchLedger]);
+  }, [open, fetchLedger, actorFilter, outcomeFilter, modeFilter, debouncedQuery]);
 
   const clientCheck = useMemo(() => verifyEventsChainClient(events), [events]);
 
@@ -290,7 +313,7 @@ export default function AuditConsoleModal({
           <div className="flex items-center gap-x-1.5">
             <button
               type="button"
-              onClick={() => fetchLedger(0, false)}
+              onClick={() => fetchLedger(0, false, true)}
               disabled={loading}
               className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
             >
