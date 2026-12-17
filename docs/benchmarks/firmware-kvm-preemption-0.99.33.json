@@ -1,0 +1,1273 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-17T21:18:00Z",
+  "devices": {
+    "alexandria": {
+      "sku": "jetkvm-mini-ethernet",
+      "host": "Unraid OS (production)",
+      "transport": "100 Mbps Ethernet LAN (192.168.1.199) + Tailscale (100.81.121.43)",
+      "hdmi": "1920x1080 @ 30 fps physical",
+      "usb": "configured",
+      "pinnedLayout": "unraid_array_bay"
+    },
+    "mac_mini": {
+      "sku": "jetkvm-mini-wireless",
+      "host": "macOS Mac mini",
+      "transport": "ESP32-C5 Wi-Fi LAN (192.168.1.111, RSSI -61 to -66 dBm) + Tailscale (100.123.147.117)",
+      "hdmi": "disconnected (no signal)",
+      "usb": "configured",
+      "pinnedLayout": "pulse"
+    }
+  },
+  "binaryAndElfFootprint": {
+    "stock_release_0_5_26": {
+      "gitRef": "release/0.5.26 (9541153)",
+      "nvsSchemaVersion": 6,
+      "appBinBytes": 4860688,
+      "otaPartitionBytes": 6291456,
+      "otaFreePercent": 22.74,
+      "flashTotalBytes": 4708906,
+      "flashTextBytes": 2225990,
+      "flashRodataBytes": 2482248,
+      "diramUsedBytes": 347127,
+      "diramTotalBytes": 655360,
+      "diramUsedPercent": 52.97,
+      "diramRemainBytes": 308233,
+      "dramBssBytes": 196064,
+      "dramDataBytes": 41229,
+      "iramTextBytes": 109834,
+      "extRamBssBytes": 168572,
+      "extRamTotalBytes": 67108864,
+      "extRamUsedPercent": 0.25,
+      "hpCoreRamBytes": 586,
+      "lpRamBytes": 64
+    },
+    "before_0_99_31_macfce": {
+      "gitRef": "3ac2ee5 (Corb3t/mini#16)",
+      "nvsSchemaVersion": 8,
+      "appBinBytes": 4711728,
+      "otaPartitionBytes": 6291456,
+      "otaFreePercent": 25.11,
+      "flashTotalBytes": 4559632,
+      "flashTextBytes": 2293316,
+      "flashRodataBytes": 2265648,
+      "diramUsedBytes": 349255,
+      "diramTotalBytes": 655360,
+      "diramUsedPercent": 53.29,
+      "diramRemainBytes": 306105,
+      "dramBssBytes": 197888,
+      "dramDataBytes": 41485,
+      "iramTextBytes": 109882,
+      "extRamBssBytes": 425220,
+      "extRamTotalBytes": 67108864,
+      "extRamUsedPercent": 0.63,
+      "hpCoreRamBytes": 586,
+      "lpRamBytes": 64
+    },
+    "after_0_99_33_macfce": {
+      "gitRef": "6e2198e (Corb3t/mini#18)",
+      "nvsSchemaVersion": 8,
+      "appBinBytes": 4724912,
+      "otaPartitionBytes": 6291456,
+      "otaFreePercent": 24.9,
+      "flashTotalBytes": 4572820,
+      "flashTextBytes": 2305968,
+      "flashRodataBytes": 2266184,
+      "diramUsedBytes": 349247,
+      "diramTotalBytes": 655360,
+      "diramUsedPercent": 53.29,
+      "diramRemainBytes": 306113,
+      "dramBssBytes": 197880,
+      "dramDataBytes": 41485,
+      "iramTextBytes": 109882,
+      "extRamBssBytes": 381756,
+      "extRamTotalBytes": 67108864,
+      "extRamUsedPercent": 0.57,
+      "hpCoreRamBytes": 586,
+      "lpRamBytes": 64
+    },
+    "deltas": {
+      "afterVsStock": {
+        "appBinBytes": -135776,
+        "flashTotalBytes": -136086,
+        "diramUsedBytes": 2120,
+        "extRamBssBytes": 213184
+      },
+      "afterVsBefore": {
+        "appBinBytes": 13184,
+        "flashTotalBytes": 13188,
+        "diramUsedBytes": -8,
+        "extRamBssBytes": -43464
+      }
+    }
+  },
+  "before_0_99_31_live_measurements": {
+    "gitRef": "3ac2ee5",
+    "singleDisplayCard60pt": {
+      "n": 12,
+      "p50": 19.2,
+      "p95": 24.1,
+      "max": 24.1,
+      "503s": 0
+    },
+    "regimeA_noFullbleed": {
+      "ping": {
+        "n": 25,
+        "p50": 13.3,
+        "p95": 15.2,
+        "max": 16.8,
+        "503s": 0
+      },
+      "getVideoState": {
+        "n": 15,
+        "p50": 13.2,
+        "p95": 15.8,
+        "max": 15.8,
+        "503s": 0
+      },
+      "screenshot1080p": {
+        "n": 8,
+        "p50": 70.0,
+        "p95": 92.9,
+        "max": 92.9,
+        "bytes": 13244,
+        "503s": 0
+      }
+    },
+    "regimeB_liveUnraidWidget": {
+      "ping": {
+        "n": 25,
+        "p50": 13.8,
+        "p95": 16.4,
+        "max": 16.7,
+        "503s": 0
+      },
+      "getVideoState": {
+        "n": 15,
+        "p50": 15.9,
+        "p95": 19.4,
+        "max": 19.4,
+        "503s": 0
+      },
+      "screenshot1080p": {
+        "n": 8,
+        "p50": 68.9,
+        "p95": 97.4,
+        "max": 97.4,
+        "bytes": 13244,
+        "503s": 0
+      }
+    },
+    "regimeC_5hzStormUnpreempted": {
+      "ping": {
+        "n": 25,
+        "p50": 14.0,
+        "p95": 16.6,
+        "max": 16.7,
+        "503s": 0
+      },
+      "getVideoState": {
+        "n": 15,
+        "p50": 15.0,
+        "p95": 18.5,
+        "max": 18.5,
+        "503s": 0
+      },
+      "screenshot1080p": {
+        "n": 8,
+        "p50": 72.1,
+        "p95": 96.6,
+        "max": 96.6,
+        "bytes": 13244,
+        "503s": 0
+      },
+      "stormDisplayCard": {
+        "n": 8,
+        "accepted": 8,
+        "preempted": 0,
+        "p50": 21.0,
+        "p95": 56.8,
+        "max": 56.8,
+        "503s": 0
+      }
+    },
+    "burst5WayConcurrent": {
+      "kvmRpc": {
+        "total": 15,
+        "ok": 13,
+        "503s": 2
+      },
+      "screenshot": {
+        "total": 5,
+        "ok": 5,
+        "503s": 0
+      },
+      "displayCard": {
+        "total": 5,
+        "ok": 4,
+        "503s": 1
+      }
+    },
+    "macMiniWifiPing": {
+      "n": 15,
+      "p50": 18.8,
+      "p95": 227.8,
+      "max": 227.8,
+      "503s": 0
+    }
+  },
+  "intermediate_0_99_32_live_measurements": {
+    "gitRef": "8ae4369 (Corb3t/mini#17)",
+    "singleDisplayCard": {
+      "n": 25,
+      "p50": 18.53,
+      "p95": 23.28,
+      "max": 23.51,
+      "mean": 18.49
+    },
+    "regimeA_noFullbleed": {
+      "ping": {
+        "n": 25,
+        "p50": 15.8,
+        "p95": 21.0,
+        "max": 22.77,
+        "mean": 15.77,
+        "503s": 0
+      },
+      "getVideoState": {
+        "n": 15,
+        "p50": 15.16,
+        "p95": 31.43,
+        "max": 31.43,
+        "mean": 17.29,
+        "503s": 0
+      },
+      "screenshot1080p": {
+        "n": 8,
+        "p50": 89.35,
+        "p95": 104.46,
+        "max": 104.46,
+        "mean": 83.94,
+        "bytes": 13244,
+        "503s": 0
+      }
+    },
+    "burst7Way3Cards": {
+      "kvmRpc503s": 0,
+      "screenshot503s": 0,
+      "displayCard": {
+        "n": 15,
+        "ok": 15,
+        "503s": 0,
+        "p50": 42.07,
+        "p95": 107.49,
+        "max": 107.49,
+        "mean": 59.13
+      }
+    },
+    "memoryFloors": {
+      "freeInternal": 160075,
+      "minFreeInternal": 151427,
+      "freeDma": 120999,
+      "minFreeDma": 112351,
+      "freePsram": 6356704,
+      "minFreePsram": 5359752,
+      "controlArenaFree": 1297056,
+      "lvglArenaFree": 182440,
+      "floorsOk": true
+    }
+  },
+  "after_0_99_33_live_measurements": {
+    "gitRef": "6e2198e (Corb3t/mini#18)",
+    "regimesAndPreemption": {
+      "stock_equiv_idle_mode": {
+        "ping": {
+          "n": 40,
+          "min": 9.61,
+          "p50": 12.84,
+          "p95": 16.32,
+          "max": 16.96,
+          "mean": 13.05,
+          "503s": 0
+        },
+        "getVideoState": {
+          "n": 25,
+          "min": 11.06,
+          "p50": 14.04,
+          "p95": 17.26,
+          "max": 20.06,
+          "mean": 14.36,
+          "503s": 0
+        },
+        "screenshot_1080p": {
+          "n": 12,
+          "min": 61.68,
+          "p50": 67.73,
+          "p95": 93.81,
+          "max": 93.81,
+          "mean": 69.07,
+          "503s": 0
+        }
+      },
+      "idle_display_card_accepted": {
+        "n": 25,
+        "min": 13.96,
+        "p50": 17.69,
+        "p95": 19.48,
+        "max": 19.91,
+        "mean": 17.36
+      },
+      "live_fullbleed_widget_unpreempted": {
+        "ping": {
+          "n": 40,
+          "min": 9.93,
+          "p50": 12.84,
+          "p95": 17.67,
+          "max": 26.36,
+          "mean": 13.47,
+          "503s": 0
+        },
+        "getVideoState": {
+          "n": 25,
+          "min": 10.75,
+          "p50": 15.05,
+          "p95": 17.68,
+          "max": 20.98,
+          "mean": 14.8,
+          "503s": 0
+        },
+        "screenshot_1080p": {
+          "n": 12,
+          "min": 61.93,
+          "p50": 67.59,
+          "p95": 70.1,
+          "max": 70.1,
+          "mean": 66.69,
+          "503s": 0
+        }
+      },
+      "active_kvm_with_5hz_widget_storm": {
+        "kvm": {
+          "ping": {
+            "n": 40,
+            "min": 9.49,
+            "p50": 13.77,
+            "p95": 16.41,
+            "max": 16.49,
+            "mean": 13.57,
+            "503s": 0
+          },
+          "getVideoState": {
+            "n": 25,
+            "min": 11.2,
+            "p50": 13.88,
+            "p95": 16.41,
+            "max": 17.0,
+            "mean": 14.15,
+            "503s": 0
+          },
+          "screenshot_1080p": {
+            "n": 12,
+            "min": 63.66,
+            "p50": 69.68,
+            "p95": 95.91,
+            "max": 95.91,
+            "mean": 76.66,
+            "503s": 0
+          }
+        },
+        "widget_storm": {
+          "sent": 10,
+          "deferred_preempted": 10,
+          "accepted": 0,
+          "503s": 0,
+          "n": 10,
+          "min": 11.85,
+          "p50": 15.35,
+          "p95": 32.02,
+          "max": 32.02,
+          "mean": 16.05
+        }
+      },
+      "mac_mini_wifi_6way_burst": {
+        "kvm_rpc": {
+          "n": 15,
+          "min": 18.96,
+          "p50": 30.76,
+          "p95": 44.27,
+          "max": 44.27,
+          "mean": 30.17,
+          "503s": 0,
+          "total": 15
+        },
+        "display_card_preempted": {
+          "n": 15,
+          "min": 17.59,
+          "p50": 36.57,
+          "p95": 153.15,
+          "max": 153.15,
+          "mean": 69.36,
+          "503s": 0,
+          "total": 15
+        }
+      }
+    },
+    "burstAndAdversarial": {
+      "versions": {
+        "alexandria": {
+          "sku": "jetkvm-mini-ethernet",
+          "systemVersion": "0.99.33-macfce"
+        },
+        "mac_mini": {
+          "sku": "jetkvm-mini-wireless",
+          "systemVersion": "0.99.33-macfce"
+        }
+      },
+      "health_before": {
+        "alexandria": {
+          "uptimeSeconds": 52,
+          "resetReason": "software"
+        },
+        "mac_mini": {
+          "uptimeSeconds": 43,
+          "resetReason": "software",
+          "wifiRssi": -64
+        }
+      },
+      "health_after": {
+        "alexandria": {
+          "health": {
+            "uptimeSeconds": 102,
+            "resetReason": "software"
+          },
+          "updateApiUrl": "https://api.jetkvm.com"
+        },
+        "mac_mini": {
+          "health": {
+            "uptimeSeconds": 93,
+            "resetReason": "software",
+            "wifiRssi": -62
+          },
+          "updateApiUrl": "https://api.jetkvm.com"
+        }
+      },
+      "single_display_card": {
+        "n": 25,
+        "p50": 11.93,
+        "p95": 15.87,
+        "max": 80.83,
+        "mean": 14.92
+      },
+      "regime_A_no_fullbleed": {
+        "ping": {
+          "n": 25,
+          "p50": 12.68,
+          "p95": 17.78,
+          "max": 88.14,
+          "mean": 15.91,
+          "503s": 0
+        },
+        "getVideoState": {
+          "n": 15,
+          "p50": 12.79,
+          "p95": 16.37,
+          "max": 16.37,
+          "mean": 13.14,
+          "ready": 15,
+          "503s": 0
+        },
+        "screenshot": {
+          "n": 8,
+          "p50": 69.89,
+          "p95": 123.15,
+          "max": 123.15,
+          "mean": 78.68,
+          "bytes": 13244,
+          "503s": 0
+        }
+      },
+      "regime_B_live_widget": {
+        "ping": {
+          "n": 25,
+          "p50": 12.92,
+          "p95": 15.59,
+          "max": 83.54,
+          "mean": 15.83,
+          "503s": 0
+        },
+        "getVideoState": {
+          "n": 15,
+          "p50": 13.64,
+          "p95": 80.71,
+          "max": 80.71,
+          "mean": 17.72,
+          "ready": 15,
+          "503s": 0
+        },
+        "screenshot": {
+          "n": 8,
+          "p50": 69.09,
+          "p95": 137.28,
+          "max": 137.28,
+          "mean": 81.04,
+          "bytes": 13244,
+          "503s": 0
+        }
+      },
+      "regime_C_5hz_storm": {
+        "kvm": {
+          "ping": {
+            "n": 25,
+            "p50": 13.78,
+            "p95": 17.5,
+            "max": 37.44,
+            "mean": 14.9,
+            "503s": 0
+          },
+          "getVideoState": {
+            "n": 15,
+            "p50": 14.2,
+            "p95": 86.38,
+            "max": 86.38,
+            "mean": 18.83,
+            "ready": 15,
+            "503s": 0
+          },
+          "screenshot": {
+            "n": 8,
+            "p50": 72.33,
+            "p95": 169.4,
+            "max": 169.4,
+            "mean": 88.07,
+            "bytes": 13244,
+            "503s": 0
+          }
+        },
+        "storm_pushes": {
+          "sent": 8,
+          "ok": 8,
+          "503s": 0
+        }
+      },
+      "burst_5way_1card": {
+        "kvm_rpc": {
+          "ok": 15,
+          "total": 15,
+          "503s": 0,
+          "other": 0,
+          "n": 15,
+          "p50": 74.45,
+          "p95": 87.31,
+          "max": 87.31,
+          "mean": 69.72
+        },
+        "screenshot": {
+          "ok": 5,
+          "total": 5,
+          "503s": 0,
+          "other": 0,
+          "n": 5,
+          "p50": 82.03,
+          "p95": 144.24,
+          "max": 144.24,
+          "mean": 95.45
+        },
+        "display_card": {
+          "ok": 5,
+          "total": 5,
+          "503s": 0,
+          "other": 0,
+          "n": 5,
+          "p50": 16.51,
+          "p95": 59.92,
+          "max": 59.92,
+          "mean": 24.85
+        }
+      },
+      "burst_7way_3cards": {
+        "kvm_rpc": {
+          "ok": 15,
+          "total": 15,
+          "503s": 0,
+          "other": 0,
+          "n": 15,
+          "p50": 84.16,
+          "p95": 133.14,
+          "max": 133.14,
+          "mean": 87.7
+        },
+        "screenshot": {
+          "ok": 5,
+          "total": 5,
+          "503s": 0,
+          "other": 0,
+          "n": 5,
+          "p50": 109.16,
+          "p95": 141.64,
+          "max": 141.64,
+          "mean": 105.03
+        },
+        "display_card": {
+          "ok": 15,
+          "total": 15,
+          "503s": 0,
+          "other": 0,
+          "n": 15,
+          "p50": 79.52,
+          "p95": 83.95,
+          "max": 83.95,
+          "mean": 63.37
+        }
+      },
+      "adversarial_checks": {
+        "unknown_layout_status": 400,
+        "oversize_9kb_status": 400,
+        "audit_ledger_status": 200,
+        "audit_ledger_ms": 62.8,
+        "audit_chain": {
+          "cardAvailable": true,
+          "readError": false,
+          "chainIntact": true,
+          "verifiedLines": 62,
+          "v1Lines": 0,
+          "brokenSeq": 0,
+          "firstSeq": 7667,
+          "headSeq": 7728,
+          "headHash": "56d998856f0b4e29a8ba9137e454efe747ff37cfe42e2a2907e18ec575effb34",
+          "fileBytes": 132999,
+          "segments": 4,
+          "droppedLines": 0,
+          "authDeniedTotal": 0
+        },
+        "mcp_device_status_http": 200,
+        "mcp_device_status_ms": 19.69,
+        "memory_floors": {
+          "freeInternal": 159955,
+          "minFreeInternal": 150279,
+          "freeDma": 120879,
+          "minFreeDma": 111203,
+          "freePsram": 6349520,
+          "minFreePsram": 5359540,
+          "controlArenaFree": 1297056,
+          "lvglArenaFree": 182460,
+          "floorsOk": true
+        }
+      },
+      "mac_mini_wifi_ping": {
+        "n": 15,
+        "p50": 18.9,
+        "p95": 87.87,
+        "max": 87.87,
+        "mean": 26.32
+      },
+      "mac_mini_burst_5way": {
+        "kvm_rpc": {
+          "ok": 2,
+          "total": 15,
+          "503s": 0,
+          "other": 13,
+          "n": 2,
+          "p50": 28.69,
+          "p95": 28.69,
+          "max": 28.69,
+          "mean": 27.98
+        },
+        "screenshot": {
+          "ok": 0,
+          "total": 5,
+          "503s": 0,
+          "other": 5,
+          "n": 0
+        },
+        "display_card": {
+          "ok": 5,
+          "total": 5,
+          "503s": 0,
+          "other": 0,
+          "n": 5,
+          "p50": 24.05,
+          "p95": 44.46,
+          "max": 44.46,
+          "mean": 27.44
+        }
+      }
+    },
+    "mcpPreemptionAndDaemonExemptionProofs": {
+      "1_idle_bg_card_alex": {
+        "status": 200,
+        "ms": 14.33,
+        "body": {
+          "ok": true,
+          "view": "mac_face",
+          "layout": "unraid_array_bay"
+        }
+      },
+      "2_daemon_exemption": {
+        "alex_bg_card_after_daemon_poll": {
+          "status": 200,
+          "ms": 16.52,
+          "body": {
+            "ok": true,
+            "view": "mac_face",
+            "layout": "unraid_array_bay"
+          }
+        },
+        "mac_mini_nosignal_shot": {
+          "status": 503,
+          "ms": 8016.13
+        },
+        "mac_mini_bg_card_after_nosignal": {
+          "status": 200,
+          "ms": 22.67,
+          "body": {
+            "ok": true,
+            "view": "mac_face",
+            "layout": "pulse"
+          }
+        },
+        "mac_mini_active_agents": []
+      },
+      "3_mcp_preempts_bg_cards": {
+        "mcp_status": 200,
+        "mcp_ms": 21.78,
+        "shed_count": "10/10",
+        "shed_p50_ms": 12.51,
+        "shed_max_ms": 14.36,
+        "sample_response": {
+          "ok": true,
+          "deferred": true,
+          "kvmBusy": true,
+          "retryAfterMs": 5000,
+          "view": "mac_face",
+          "layout": "unraid_array_bay"
+        }
+      },
+      "4_explicit_switch_and_repeat_throttle": {
+        "switch_to_container_wall": {
+          "status": 200,
+          "ms": 13.76,
+          "body": {
+            "ok": true,
+            "view": "mac_face",
+            "layout": "unraid_container_wall"
+          }
+        },
+        "duplicate_repeat_throttled": {
+          "status": 200,
+          "ms": 16.43,
+          "body": {
+            "ok": true,
+            "deferred": true,
+            "kvmBusy": true,
+            "retryAfterMs": 5000,
+            "view": "mac_face",
+            "layout": "unraid_container_wall"
+          }
+        },
+        "switch_back_to_array_bay": {
+          "status": 200,
+          "ms": 14.5,
+          "body": {
+            "ok": true,
+            "view": "mac_face",
+            "layout": "unraid_array_bay"
+          }
+        }
+      },
+      "5_idle_recovery": {
+        "alex_bg_resumed": {
+          "status": 200,
+          "ms": 14.95,
+          "body": {
+            "ok": true,
+            "view": "mac_face",
+            "layout": "unraid_array_bay"
+          }
+        },
+        "mac_mini_pulse_restored": {
+          "status": 200,
+          "ms": 23.22,
+          "body": {
+            "ok": true,
+            "view": "mac_face",
+            "layout": "pulse"
+          }
+        }
+      }
+    },
+    "sustainedCombinedLoadAndCriteriaCheck": {
+      "summary": {
+        "initial_status": {
+          "version": {
+            "sku": "jetkvm-mini-ethernet",
+            "systemVersion": "0.99.33-macfce"
+          },
+          "health": {
+            "uptimeSeconds": 1183,
+            "resetReason": "software"
+          },
+          "video": {
+            "ready": true,
+            "streaming": 1,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30,
+            "source": "physical",
+            "osServices": {
+              "connected": false,
+              "video": false,
+              "videoRegistered": false,
+              "clipboard": false,
+              "approvalPending": false,
+              "fingerprint": "31:E6:FF:33:9A:FD:24:5E"
+            }
+          },
+          "usb": "configured",
+          "virtualMedia": null,
+          "storage": {
+            "bytesUsed": 2490368,
+            "bytesFree": 32006406144
+          },
+          "jiggler": false,
+          "memory": {
+            "freeInternal": 160183,
+            "minFreeInternal": 150279,
+            "freeDma": 121107,
+            "minFreeDma": 111203,
+            "freePsram": 6368504,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        "phase1_viewer_streaming_2hz_widget_throttle": {
+          "total_pushes": 24,
+          "accepted_renders": 24,
+          "viewer_throttled": 0,
+          "kvm_busy_deferred": 0,
+          "latency_ms": {
+            "n": 24,
+            "min": 12.25,
+            "p50": 17.11,
+            "p95": 25.07,
+            "max": 60.5,
+            "mean": 19.24
+          }
+        },
+        "phase2_active_webrtc_plus_kvm_plus_5hz_widget_storm_15s": {
+          "seconds": 15,
+          "errors": {
+            "kvm_503": 0,
+            "storm_503": 0,
+            "other": 0
+          },
+          "device_restarts": 0,
+          "webrtc_streaming_min_clients": 1,
+          "video_height_min": 1080,
+          "video_fps_min": 30,
+          "memory_low_waters": {
+            "minFreeInternal": 150279,
+            "minFreeDma": 111203,
+            "minFreePsram": 5359540,
+            "minControlArenaFree": 1297060,
+            "minLvglArenaFree": 182428,
+            "allFloorsOk": true
+          },
+          "criteria_check": {
+            "freeInternalLowWater_min_49152_pass": true,
+            "freeDmaLowWater_min_49152_pass": true,
+            "freePsramLowWater_min_2097152_pass": true,
+            "videoHeight_min_1080_pass": true,
+            "framesPerSecond_min_20_pass": true,
+            "deviceRestarts_max_0_pass": true
+          },
+          "kvm_mcp_device_status_ms": {
+            "n": 15,
+            "min": 17.92,
+            "p50": 21.48,
+            "p95": 26.3,
+            "max": 26.3,
+            "mean": 21.45
+          },
+          "kvm_rpc_getVideoState_ms": {
+            "n": 15,
+            "min": 12.8,
+            "p50": 15.32,
+            "p95": 16.7,
+            "max": 16.7,
+            "mean": 14.94
+          },
+          "kvm_screenshot_1080p_ms": {
+            "n": 15,
+            "min": 66.3,
+            "p50": 77.99,
+            "p95": 105.33,
+            "max": 105.33,
+            "mean": 82.09
+          },
+          "widget_storm_5hz": {
+            "total_pushes": 75,
+            "preempted_kvm_busy": 72,
+            "accepted_during_active_kvm": 3,
+            "latency_ms": {
+              "n": 75,
+              "min": 10.87,
+              "p50": 16.52,
+              "p95": 21.85,
+              "max": 25.28,
+              "mean": 16.44
+            }
+          }
+        }
+      },
+      "samples_1hz": [
+        {
+          "sec": 0,
+          "mcp_ms": 25.44,
+          "rpc_ms": 12.8,
+          "shot_ms": 82.22,
+          "shot_bytes": 13244,
+          "uptime": 1206,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160183,
+            "minFreeInternal": 150279,
+            "freeDma": 121107,
+            "minFreeDma": 111203,
+            "freePsram": 6365168,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 1,
+          "mcp_ms": 21.83,
+          "rpc_ms": 15.53,
+          "shot_ms": 91.28,
+          "shot_bytes": 13244,
+          "uptime": 1207,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6366876,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 2,
+          "mcp_ms": 18.47,
+          "rpc_ms": 15.52,
+          "shot_ms": 105.33,
+          "shot_bytes": 13244,
+          "uptime": 1208,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6365536,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 3,
+          "mcp_ms": 22.84,
+          "rpc_ms": 16.43,
+          "shot_ms": 76.52,
+          "shot_bytes": 13244,
+          "uptime": 1209,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6364184,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 4,
+          "mcp_ms": 21.51,
+          "rpc_ms": 12.95,
+          "shot_ms": 83.26,
+          "shot_bytes": 13244,
+          "uptime": 1210,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6363052,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 5,
+          "mcp_ms": 26.3,
+          "rpc_ms": 15.7,
+          "shot_ms": 72.87,
+          "shot_bytes": 13244,
+          "uptime": 1211,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6361080,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 6,
+          "mcp_ms": 19.99,
+          "rpc_ms": 16.7,
+          "shot_ms": 77.99,
+          "shot_bytes": 13244,
+          "uptime": 1212,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6360980,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 7,
+          "mcp_ms": 18.92,
+          "rpc_ms": 15.48,
+          "shot_ms": 77.01,
+          "shot_bytes": 13244,
+          "uptime": 1213,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6360780,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 8,
+          "mcp_ms": 24.08,
+          "rpc_ms": 15.21,
+          "shot_ms": 70.04,
+          "shot_bytes": 13244,
+          "uptime": 1214,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6360780,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 9,
+          "mcp_ms": 19.63,
+          "rpc_ms": 15.21,
+          "shot_ms": 74.95,
+          "shot_bytes": 13244,
+          "uptime": 1215,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6360992,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 10,
+          "mcp_ms": 17.92,
+          "rpc_ms": 14.01,
+          "shot_ms": 77.04,
+          "shot_bytes": 13244,
+          "uptime": 1216,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6361220,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 11,
+          "mcp_ms": 21.73,
+          "rpc_ms": 15.32,
+          "shot_ms": 66.3,
+          "shot_bytes": 13244,
+          "uptime": 1217,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6361448,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 12,
+          "mcp_ms": 20.22,
+          "rpc_ms": 12.82,
+          "shot_ms": 99.54,
+          "shot_bytes": 13244,
+          "uptime": 1218,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6361248,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 13,
+          "mcp_ms": 21.45,
+          "rpc_ms": 14.0,
+          "shot_ms": 92.92,
+          "shot_bytes": 13244,
+          "uptime": 1219,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6361248,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        },
+        {
+          "sec": 14,
+          "mcp_ms": 21.48,
+          "rpc_ms": 16.38,
+          "shot_ms": 84.05,
+          "shot_bytes": 13244,
+          "uptime": 1220,
+          "streaming": 1,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "memory": {
+            "freeInternal": 160055,
+            "minFreeInternal": 150279,
+            "freeDma": 120979,
+            "minFreeDma": 111203,
+            "freePsram": 6361448,
+            "minFreePsram": 5359540,
+            "controlArenaFree": 1297060,
+            "lvglArenaFree": 182428,
+            "floorsOk": true
+          }
+        }
+      ]
+    }
+  }
+}
