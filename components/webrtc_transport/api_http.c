@@ -1025,6 +1025,11 @@ static void run_display_card(api_job_t *job, api_call_t *call)
         card.ttl_sec = 30U;
     }
 
+    const cJSON *age = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
+    if (cJSON_IsNumber(age) && age->valueint >= 0 && age->valueint <= 604800) {
+        card.age_sec = (uint32_t)age->valueint;
+    }
+
     const cJSON *activate = cJSON_GetObjectItemCaseSensitive(root, "activate");
     card.activate = cJSON_IsBool(activate) ? cJSON_IsTrue(activate) : true;
 

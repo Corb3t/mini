@@ -304,6 +304,7 @@ typedef struct {
     char row_vals[JETKVM_DESK_CARD_ROWS_MAX][18];
     uint8_t row_count;
     uint16_t ttl_sec;
+    uint32_t age_sec;
     bool activate;
 } jetkvm_screen_desk_card_t;
 

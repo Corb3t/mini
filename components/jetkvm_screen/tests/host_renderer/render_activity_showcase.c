@@ -10,6 +10,7 @@
 #include "assets/activity_icons.h"
 #include "host_ui.h"
 #include "jetkvm_screen_activity.h"
+#include "jetkvm_screen_buttons.h"
 #include "jetkvm_screen_fit.h"
 #include "jetkvm_screen_home_address.h"
 #include "screens.h"
@@ -250,7 +251,38 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    host_ui_start_buttons();
+    jetkvm_screen_buttons_set_rotation(0);
+    jetkvm_screen_activity_apply_header(3U, JETKVM_ACT_ICON_TAILSCALE,
+                                        "Tailscale", 1U, true);
+    jetkvm_screen_desk_card_t unraid_aged = {
+        .title = "Alexandria Unraid",
+        .tag = "LIVE",
+        .value = "82.3%",
+        .tone = 1U,
+        .bars = {82, 82, 82, 82},
+        .bar_count = 4U,
+        .row_keys = {"Array", "SSD", "State"},
+        .row_vals = {"89.8/109.1 TB", "515/952 GB", "STARTED"},
+        .row_count = 3U,
+        .ttl_sec = 30U,
+        .age_sec = 840U,
+        .activate = true,
+    };
+    jetkvm_screen_set_desk_card(&unraid_aged);
+    jetkvm_screen_activity_apply(&switch_view);
+    if (dump_frame(dir, "10-home-view-desk-hub-aged-strip") != 0) {
+        return 1;
+    }
+
+    unraid_aged.age_sec = 0U;
+    jetkvm_screen_set_desk_card(&unraid_aged);
+    jetkvm_screen_activity_apply(&switch_view);
+    if (dump_frame(dir, "11-home-view-desk-hub-live-strip") != 0) {
+        return 1;
+    }
+
     jetkvm_screen_activity_set_view_mode(JETKVM_HOME_VIEW_OVERVIEW);
-    printf("multi-actor showcase rendered: 9 frames in %s\n", dir);
+    printf("multi-actor showcase rendered: 11 frames in %s\n", dir);
     return 0;
 }
