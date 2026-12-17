@@ -95,3 +95,17 @@ jobs:
     done:
       - visible: ".settings-workspace"
       - text: "Mount from HTTP / HTTPS URL"
+
+  - id: push-mini-screen-widget
+    says: Configure, preview, and push a Mini physical screen dashboard widget directly from the menubar
+    width: popover
+    start: "?v=a&data=ideal&node=devices"
+    steps:
+      - tap: '[data-unit="alex"]'
+      - tap: ".target .lcd-pill"
+      - tap: ".widget-push-btn"
+    budget: { taps: 3, scrolls: 0 }
+    done:
+      - visible: "dialog.lcd"
+      - text: "Mini screen widget"
+      - eval: "document.querySelector('[data-unit=\"alex\"] .lcd')?.getAttribute('data-widget') === '1'"

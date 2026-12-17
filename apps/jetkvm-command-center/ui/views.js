@@ -137,7 +137,7 @@ export function Tools({ d, go, pendingOps = {}, opErrors = {} }) {
   return html`<section class="tools">
     <div class="target">
       <button class="device-info" onClick=${() => go('info')}>${d.name} ${icon('info', 15)}</button>
-      <button class="subtle lcd-pill" onClick=${() => go('lcd', d.id)} title="Inspect live JetKVM physical display snapshot (V)">KVM LCD</button>
+      <button class=${'subtle lcd-pill ' + (d.deskCard ? 'active-pill' : '')} onClick=${() => go('lcd', d.id)} title=${d.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect live JetKVM physical display snapshot (V)'}>${d.model === 'JetKVM Mini' ? 'Screen widget' : 'KVM LCD'}</button>
       ${hasHeldHidKeys(d) && canControlLive(d) && html`
         <button class="subtle lcd-pill warn-pill" disabled=${!!pendingOps[d.id + ':releaseKeys']} onClick=${() => go('releaseKeys', d.id)} title="Held USB HID keys detected — click to release all keys">Release keys</button>
       `}

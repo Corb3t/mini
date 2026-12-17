@@ -59,6 +59,7 @@ const webOpMap = {
   livePullGuestClipboard: 'pullClip',
   liveSetDisplayRotation: 'rotation',
   liveSetBacklight: 'backlight',
+  livePushDisplayCard: 'displayCard',
   liveSetJiggler: 'jiggler',
   liveSetForce1080p60: 'force1080p60',
   liveSendWOL: 'wol',
@@ -464,4 +465,15 @@ export function setNativeLaunchAtLogin(enabled) {
 
 export function setNativeDemoScenariosVisible(enabled) {
   return postNative('setDemoScenariosVisible', { enabled: !!enabled })
+}
+
+export function pushLiveDisplayCard(deviceId, mode, faceId, card) {
+  const payload = {
+    id: String(deviceId || ''),
+    mode: String(mode || 'custom'),
+    faceId: String(faceId || ''),
+    card: card && typeof card === 'object' ? card : {}
+  }
+  if (postNative('livePushDisplayCard', payload)) return true
+  return !!postWebAction('livePushDisplayCard', payload)
 }

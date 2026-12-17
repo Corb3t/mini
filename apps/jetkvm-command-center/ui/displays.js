@@ -1,6 +1,7 @@
 import { html } from 'htm/preact'
 import { useId } from 'preact/hooks'
 import { connected, online, isAuthFault } from './data/model.js'
+import { deskToneHex } from './data/widgets.js'
 
 export function sessionCount(d, t) {
   if (d.isLive) {
@@ -114,17 +115,74 @@ function PhysicalButtons({ edge }) {
   return html`<path d="M364 135h6v36h-6m0 77h6v36h-6" stroke="#8e9095" fill="#25272a" />`
 }
 
-function LiveMiniDisplay({ d, prefix }) {
+// Matches components/jetkvm_screen/jetkvm_screen_activity.c View 4/4 Desk Hub layout on 240x240 ST7789.
+function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
+  const tone = Math.max(1, Math.min(5, Number(card.tone || 2)))
+  const toneHex = deskToneHex(tone)
+  const titleText = String(card.title || 'Desk Hub').slice(0, 24)
+  const valText = String(card.value ?? '--').slice(0, 18)
+  const tagUpper = String(card.tag || 'LIVE').toUpperCase()
+  const stateLabel = tagUpper === 'SIM' ? 'Sim' : tagUpper === 'CUSTOM' ? 'Pinned' : 'Live'
+  const stateFill = tagUpper === 'SIM' ? '#c084fc' : '#4ade80'
+  const bars = Array.isArray(card.bars) ? card.bars.slice(-16) : []
+  const rows = Array.isArray(card.rows) ? card.rows.slice(0, 3) : []
+  const slotW = (contentW - 14) / 16
+  const barW = Math.max(4, Math.floor(slotW - 3.2))
+  const startSlot = Math.max(0, 16 - bars.length)
+  const valSize = valText.length > 12 ? (contentW < 250 ? '21.5' : '23.5') : valText.length > 8 ? '27' : '31'
+
+  return html`<g fill="#ffffff">
+    <rect width="30" height="30" rx="8.5" fill="#2c78ec" />
+    <path d="M8.5 11.4a8.4 8.4 0 1 0 13 0M12.2 7.6h5.6" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2.8" />
+    <circle cx="15" cy="15" r="3" fill="#ffffff" />
+    <text x="38" y="23" font-size="23.5" font-weight="700" letter-spacing="-.4">JetKVM</text>
+    <text class="viewer-total" x=${contentW} y="22" font-size="19" font-weight="460" fill=${telemetryPending ? '#808080' : '#e5e7eb'} text-anchor="end">${headerRight}</text>
+
+    <text x="0" y="51" font-size="18" font-weight="680" fill=${toneHex}>${titleText}</text>
+    <text x=${contentW} y="50" font-size="15.5" font-weight="560" fill="#94a3b8" text-anchor="end">4/4</text>
+
+    <text x="0" y="83" font-size=${valSize} font-weight="730" letter-spacing="-.6" fill="#ffffff">${valText}</text>
+    <text x=${contentW} y="81" font-size="15.5" font-weight="600" fill=${stateFill} text-anchor="end">${stateLabel}</text>
+
+    <rect x="0" y="95" width=${contentW} height="42" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1.3" />
+    ${bars.length > 0
+      ? bars.map((rawPct, idx) => {
+          const pct = Math.max(0, Math.min(100, Number(rawPct) || 0))
+          const bh = Math.max(3, Math.round(3 + (pct * 28) / 100))
+          const bx = (7 + (startSlot + idx) * slotW + (slotW - barW) / 2).toFixed(1)
+          const by = 131 - bh
+          const isLatest = idx === bars.length - 1
+          const fill = isLatest && tone < 4 ? '#4ade80' : toneHex
+          return html`<rect key=${idx} x=${bx} y=${by} width=${barW} height=${bh} rx="2" fill=${fill} opacity=${isLatest ? '1' : '.82'} />`
+        })
+      : html`<line x1="10" y1="116" x2=${contentW - 10} y2="116" stroke="#1e293b" stroke-width="1.4" stroke-dasharray="4 4" />`}
+
+    ${rows.map((pair, idx) => {
+      const k = String(pair?.[0] ?? '').slice(0, 12)
+      const v = String(pair?.[1] ?? '').slice(0, 16)
+      const ry = 163 + idx * 25
+      return html`<g key=${idx}>
+        <text x="0" y=${ry} font-size="16.8" font-weight="480" fill="#94a3b8">${k}</text>
+        <text x=${contentW} y=${ry} font-size="16.8" font-weight="610" fill="#e2e8f0" text-anchor="end">${v}</text>
+      </g>`
+    })}
+  </g>`
+}
+
+function LiveMiniDisplay({ d, prefix, previewCard = null, demoCount = null }) {
   const rotLabel = d.displayRotation || '270'
   const edge = pillarEdge(rotLabel)
-  const page = (d.lcdPage || 0) % 4
-  const authPending = !d.tokenConfigured || isAuthFault(d)
+  const page = previewCard ? 0 : (d.lcdPage || 0) % 4
+  const activeCard = previewCard || (page === 0 ? d.deskCard : null)
+  const authPending = d.isLive ? (!d.tokenConfigured || isAuthFault(d)) : false
   const isWifiBoard = d.sku === 'jetkvm-mini-wireless' || !!d.wifiConnected || !!d.wifiHotspotActive
   const isEthernetBoard = d.sku === 'jetkvm-mini-ethernet'
-  const telemetryPending = !authPending && online(d) && d.streamingViewers == null && d.usbState == null
+  const telemetryPending = d.isLive && !authPending && online(d) && d.streamingViewers == null && d.usbState == null
 
   const headerRight = !online(d)
     ? 'Offline'
+    : !d.isLive && demoCount != null
+    ? demoCount + ' active'
     : authPending
     ? 'Tailnet'
     : d.wifiHotspotActive
@@ -164,8 +222,10 @@ function LiveMiniDisplay({ d, prefix }) {
     ? 'Not connected'
     : 'Admin token req.'
 
-  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? 0} data-page=${page} data-rotation=${rotLabel}
-    role="img" aria-label=${'JetKVM Mini physical display, ' + address + ', ' + headerRight + ', USB ' + usbText + ', HDMI ' + hdmiText}>
+  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? demoCount ?? 0} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'}
+    role="img" aria-label=${activeCard
+      ? ('JetKVM Mini physical display widget, ' + activeCard.title + ', ' + activeCard.value)
+      : ('JetKVM Mini physical display, ' + address + ', ' + headerRight + ', USB ' + usbText + ', HDMI ' + hdmiText)}>
     <defs>
       <linearGradient id=${prefix + 'rim'} x1="0" y1="0" x2=".15" y2="1">
         <stop stop-color="#97999c" /><stop offset=".12" stop-color="#373940" /><stop offset=".42" stop-color="#17191c" />
@@ -186,7 +246,11 @@ function LiveMiniDisplay({ d, prefix }) {
     <rect x="25" y="25" width="326" height="326" rx="18" fill=${'url(#' + prefix + 'shine)'} stroke="#3c3d42" />
 
     <g aria-hidden="true" clip-path=${'url(#' + prefix + 'glassClip)'} opacity=${blOff ? '.42' : '1'} font-family="-apple-system,BlinkMacSystemFont,'Inter',system-ui,sans-serif">
-      ${page === 0 && html`<g transform=${'translate(' + padX + ' ' + padY + ')'} fill="#ffffff">
+      ${page === 0 && activeCard && html`<g transform=${'translate(' + padX + ' ' + padY + ')'}>
+        <${DeskHubCardFace} card=${activeCard} contentW=${contentW} headerRight=${headerRight} telemetryPending=${telemetryPending} />
+      </g>`}
+
+      ${page === 0 && !activeCard && html`<g transform=${'translate(' + padX + ' ' + padY + ')'} fill="#ffffff">
         <rect width="30" height="30" rx="8.5" fill="#2c78ec" />
         <path d="M8.5 11.4a8.4 8.4 0 1 0 13 0M12.2 7.6h5.6" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2.8" />
         <circle cx="15" cy="15" r="3" fill="#ffffff" />
@@ -355,15 +419,18 @@ function LiveStandardDisplay({ d, prefix }) {
   </svg>`
 }
 
-export function Display({ d, t }) {
+export function Display({ d, t, previewCard = null }) {
   const prefix = 'glass' + useId().replace(/[^A-Za-z0-9]/g, '')
   if (d.isLive) {
     return d.model === 'JetKVM Mini'
-      ? html`<${LiveMiniDisplay} d=${d} prefix=${prefix} />`
+      ? html`<${LiveMiniDisplay} d=${d} prefix=${prefix} previewCard=${previewCard} />`
       : html`<${LiveStandardDisplay} d=${d} prefix=${prefix} />`
   }
 
   const mini = d.model === 'JetKVM Mini'
+  if (mini && (previewCard || ((d.lcdPage || 0) % 3 === 0 && d.deskCard))) {
+    return html`<${LiveMiniDisplay} d=${d} prefix=${prefix} previewCard=${previewCard} demoCount=${sessionCount(d, t)} />`
+  }
   const green = '#7ee5b0'
   const amber = '#ffbd63'
   const cyan = '#7ec8ff'

@@ -38,6 +38,7 @@ import {
   setLiveOsDisplay,
   setLiveDisplayRotation,
   setLiveBacklight,
+  pushLiveDisplayCard,
   setLiveJiggler,
   setLiveForce1080p60,
   sendLiveWOL,
@@ -62,6 +63,8 @@ const tokenStoreName = signal(hasNativeHost() ? 'Keychain' : 'Server Vault')
 const liveTailscaleError = signal('')
 const liveAuditLog = signal([])
 const liveFirmwareAudit = signal([])
+const liveDeskHubCards = signal({})
+const liveDeskHubConnected = signal(false)
 const guestTermState = signal({ ran: false, ok: true, output: '' })
 const regionZoomImage = signal('')
 const launchAtLoginState = signal(false)
@@ -154,6 +157,12 @@ window.__receiveLiveFleet = payload => {
     if (payload.tokenStoreName) tokenStoreName.value = payload.tokenStoreName
     liveTailscaleError.value = payload.tailscaleError ? String(payload.tailscaleError) : ''
     if (Array.isArray(payload.audit)) liveFirmwareAudit.value = payload.audit
+    if (payload.deskHubCards && typeof payload.deskHubCards === 'object') {
+      liveDeskHubCards.value = payload.deskHubCards
+    }
+    if (typeof payload.deskHubConnected === 'boolean') {
+      liveDeskHubConnected.value = payload.deskHubConnected
+    }
     const prevById = new Map(liveSource.peek().map(x => [x.id, x]))
     const currentSelId = selected.peek()?.id
     const prevSelStamp = prevById.get(currentSelId)?.capturedAtMs
@@ -568,9 +577,48 @@ function go(action, value) {
       const x = rows.value.find(item => item.id === value.id)
       if (!x || pendingOps.peek()[x.id + ':rotation']) return
       patch(x.id, { displayRotation: value.rotation })
+      if (!x.isLive) {
+        notify('Previewing ' + value.rotation + '° physical rotation on ' + x.name)
+        break
+      }
       markOpPending(x.id, 'rotation')
       addAudit('person', 'Operator', x.name, 'Set physical display rotation to ' + value.rotation + '°')
       setLiveDisplayRotation(x.id, value.rotation)
+      break
+    }
+    case 'pushWidget': {
+      const x = rows.value.find(item => item.id === value?.id)
+      if (!x || pendingOps.peek()[x.id + ':displayCard']) return
+      const mode = value.mode || 'custom'
+      const faceId = value.faceId || (mode === 'deskhub' ? 'auto' : mode === 'ondevice' ? 'link' : 'custom')
+      const cleanCard = {
+        title: String(value.card?.title || x.name || 'Desk Hub').trim().slice(0, 24) || 'Desk Hub',
+        tag: x.isLive ? (mode === 'custom' ? 'CUSTOM' : 'LIVE') : 'SIM',
+        value: String(value.card?.value ?? '--').trim().slice(0, 18) || '--',
+        tone: Math.max(1, Math.min(5, Number(value.card?.tone || 2))),
+        bars: Array.isArray(value.card?.bars) ? value.card.bars.slice(-16).map(n => Math.max(0, Math.min(100, Number(n) || 0))) : [],
+        rows: Array.isArray(value.card?.rows)
+          ? value.card.rows
+              .slice(0, 3)
+              .map(r => [String(r?.[0] ?? '').trim().slice(0, 12), String(r?.[1] ?? '').trim().slice(0, 16)])
+              .filter(r => r[0] || r[1])
+          : [],
+        ttlSec: mode === 'custom' ? 3600 : (Number(value.card?.ttlSec) || 120),
+        ageSec: 0,
+        mode,
+        faceId
+      }
+      if (x.isLive) {
+        patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, lcdPage: 0 })
+        markOpPending(x.id, 'displayCard', 12000)
+        notify('Pushing "' + cleanCard.title + '" to ' + x.name + ' physical display…')
+        addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')
+        pushLiveDisplayCard(x.id, mode, faceId, cleanCard)
+        break
+      }
+      patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, lcdPage: 0 })
+      addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')
+      notify('Pushed "' + cleanCard.title + '" to ' + x.name + ' physical display')
       break
     }
     case 'releaseKeys': {
@@ -1234,6 +1282,8 @@ function App() {
       tailnetName=${liveTailnet.value}
       tailscaleError=${tsErr}
       isLiveMode=${liveMode}
+      deskHubCards=${liveDeskHubCards.value}
+      deskHubConnected=${liveDeskHubConnected.value}
       guestTermState=${guestTermState.value}
       regionZoomImage=${regionZoomImage.value}
       launchAtLogin=${launchAtLoginState.value}

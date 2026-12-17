@@ -29,6 +29,7 @@ import { previewMotion, zoomMotion } from './motion.js'
 import { Hardware, Portrait, Platform } from './hardware.js'
 import { route, nav } from './route.js'
 import { readClientViewPrefs } from './data/settings_sim.js'
+import { WIDGET_TONES, SPARK_PRESETS, WIDGET_PRESET_GROUPS, resolvePresetCard } from './data/widgets.js'
 import {
   hasNativeHost,
   hasLiveTransport,
@@ -295,7 +296,7 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
       <span>· ${caption(d)}${skuTag ? ' · ' + skuTag : ''}</span>
       <div class="console-pills">
         <button class="subtle lcd-pill" onClick=${() => go('cycleLcd', d.id)} title="Cycle physical JetKVM display page">LCD p${pageNum}/${totalPages}</button>
-        <button class="subtle lcd-pill" onClick=${() => go('lcd', d.id)} title="Inspect live physical JetKVM display (V)">Display</button>
+        <button class=${'subtle lcd-pill ' + (d.deskCard ? 'active-pill' : '')} onClick=${() => go('lcd', d.id)} title=${d.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect live physical JetKVM display (V)'}>${d.model === 'JetKVM Mini' ? 'Screen widget' : 'Display'}</button>
         <button class="subtle lcd-pill" onClick=${() => go('openSettingsTab', { id: d.id, tab: 'media' })} title="Manage Virtual Media & TF card">${mountedCount ? 'Media (Mounted)' : 'Media'}</button>
         ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
           <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} disabled=${busyOp('jiggler')} title="Toggle USB Mouse Jiggler to prevent host sleep"
@@ -482,6 +483,249 @@ function Detail({ label, value, go }) {
     <button class="icon mini-icon" title=${'Copy ' + label} aria-label=${'Copy ' + label} onClick=${() => go('copy', value)}>${icon('copy', 14)}</button></div>`
 }
 
+function padThreeRows(rows) {
+  const src = Array.isArray(rows) ? rows : []
+  return [0, 1, 2].map(idx => [
+    String(src[idx]?.[0] ?? '').slice(0, 12),
+    String(src[idx]?.[1] ?? '').slice(0, 16)
+  ])
+}
+
+function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, busyOp, liveCtrl, totalLcdPages, go }) {
+  const initialPreset = d.widgetMode && d.widgetFaceId
+    ? d.widgetMode + ':' + d.widgetFaceId
+    : d.deskCard?.mode
+    ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
+    : d.isLive && !deskHubConnected
+    ? 'ondevice:link'
+    : 'deskhub:auto'
+
+  const seed = d.deskCard || resolvePresetCard(d, initialPreset, deskHubCards)
+  const lcdTab = useSignal('widget')
+  const presetKey = useSignal(initialPreset)
+  const titleDraft = useSignal(String(seed.title || d.name || 'Desk Hub').slice(0, 24))
+  const valueDraft = useSignal(String(seed.value ?? '--').slice(0, 18))
+  const toneDraft = useSignal(Number(seed.tone || 2))
+  const barsDraft = useSignal(Array.isArray(seed.bars) ? [...seed.bars] : [])
+  const rowsDraft = useSignal(padThreeRows(seed.rows))
+
+  const [curMode, curFace] = presetKey.value.split(':')
+  const livePresetCard = curMode !== 'custom' ? resolvePresetCard(d, presetKey.value, deskHubCards) : null
+  const draftCard = {
+    title: titleDraft.value.trim() || (livePresetCard?.title || d.name || 'Desk Hub'),
+    tag: d.isLive ? (curMode === 'custom' ? 'CUSTOM' : 'LIVE') : 'SIM',
+    value: curMode === 'custom' ? (valueDraft.value.trim() || '--') : (livePresetCard?.value ?? valueDraft.value),
+    tone: toneDraft.value,
+    bars: curMode === 'custom' ? barsDraft.value : (livePresetCard?.bars || barsDraft.value),
+    rows: curMode === 'custom'
+      ? rowsDraft.value.filter(pair => pair[0].trim() || pair[1].trim())
+      : (livePresetCard?.rows || rowsDraft.value.filter(pair => pair[0].trim() || pair[1].trim())),
+    ttlSec: curMode === 'custom' ? 3600 : (livePresetCard?.ttlSec || 120),
+    mode: curMode,
+    faceId: curFace
+  }
+
+  const applyPreset = nextKey => {
+    presetKey.value = nextKey
+    const nextCard = resolvePresetCard(d, nextKey, deskHubCards)
+    titleDraft.value = String(nextCard.title || d.name).slice(0, 24)
+    valueDraft.value = String(nextCard.value ?? '--').slice(0, 18)
+    toneDraft.value = Number(nextCard.tone || 2)
+    barsDraft.value = Array.isArray(nextCard.bars) ? [...nextCard.bars] : []
+    rowsDraft.value = padThreeRows(nextCard.rows)
+    if ((d.lcdPage || 0) !== 0) {
+      go('setLcdPage', { id: d.id, page: 0 })
+    }
+  }
+
+  const forkToCustom = () => {
+    if (curMode === 'custom') return
+    const src = draftCard
+    presetKey.value = 'custom:custom'
+    titleDraft.value = String(src.title || d.name).slice(0, 24)
+    valueDraft.value = String(src.value ?? '--').slice(0, 18)
+    barsDraft.value = Array.isArray(src.bars) ? [...src.bars] : []
+    rowsDraft.value = padThreeRows(src.rows)
+  }
+
+  const onEditValue = val => {
+    if (curMode !== 'custom') forkToCustom()
+    valueDraft.value = val
+  }
+
+  const onEditRow = (idx, col, val) => {
+    if (curMode !== 'custom') forkToCustom()
+    const copy = rowsDraft.value.map(pair => [...pair])
+    copy[idx][col] = val
+    rowsDraft.value = copy
+  }
+
+  const onPickSpark = bars => {
+    if (curMode !== 'custom') forkToCustom()
+    barsDraft.value = [...bars]
+  }
+
+  const activeSparkKey = (() => {
+    const b = draftCard.bars || []
+    for (const [k, , presetBars] of SPARK_PRESETS) {
+      if (b.length === presetBars.length && b.every((v, idx) => v === presetBars[idx])) return k
+    }
+    return ''
+  })()
+
+  const needsAuth = d.isLive && (!d.tokenConfigured || isAuthFault(d) || !liveCtrl)
+  const canPush = !busyOp('displayCard') && (!d.isLive || (online(d) && !needsAuth))
+  const curPage = (d.lcdPage || 0) % totalLcdPages
+  const showWidgetPreview = lcdTab.value === 'widget' && curPage === 0
+
+  const syncSummary = curMode === 'deskhub'
+    ? (d.isLive ? (deskHubConnected ? 'Desk Hub · 15s live sync' : 'One-shot push (Desk Hub offline)') : 'Simulated Desk Hub feed')
+    : curMode === 'ondevice'
+    ? 'KVM telemetry · 15s live sync'
+    : 'Custom card · pinned on Mini'
+
+  return html`<div class="lcd-inspector widget-inspector">
+    <div class="lcd-preview-col">
+      <button type="button" class="lcd-stage" title="Click to step through on-device display screens" onClick=${() => go('cycleLcd', d.id)}>
+        <${Display} d=${d} t=${0} previewCard=${showWidgetPreview ? draftCard : null} />
+      </button>
+      <div class="mini-filter lcd-filter" role="group" aria-label="On-device screen page">
+        ${(d.isLive
+          ? [[0, 'Widget'], [1, 'Status'], [2, 'About'], [3, 'Menu']]
+          : [[0, 'Widget'], [1, 'Video'], [2, 'System']]
+        ).map(([idx, lbl]) => html`
+          <button type="button" key=${idx} aria-pressed=${curPage === idx} onClick=${() => go('setLcdPage', { id: d.id, page: idx })}>${lbl}</button>
+        `)}
+      </div>
+      <button type="button" class="primary widget-push-btn" disabled=${!canPush}
+        onClick=${() => go('pushWidget', { id: d.id, mode: curMode, faceId: curFace, card: draftCard })}>
+        ${busyOp('displayCard') ? 'Pushing…' : 'Push to Mini'}
+      </button>
+      ${needsAuth
+        ? html`<button type="button" class="subtle compact-btn widget-auth-link" onClick=${() => go('settings', d.id)}>
+            ${!d.tokenConfigured || isAuthFault(d) ? 'Connect API token…' : 'Requires Control token…'}
+          </button>`
+        : html`<span class="caption widget-sync-note">${syncSummary}</span>`}
+    </div>
+
+    <div class="lcd-controls widget-controls">
+      <div class="row widget-tab-row">
+        <div class="mini-filter widget-mode-tabs" role="group" aria-label="Physical display inspector mode">
+          <button type="button" aria-pressed=${lcdTab.value === 'widget'} onClick=${() => {
+            lcdTab.value = 'widget'
+            if ((d.lcdPage || 0) !== 0) go('setLcdPage', { id: d.id, page: 0 })
+          }}>Widget Studio</button>
+          <button type="button" aria-pressed=${lcdTab.value === 'hw'} onClick=${() => { lcdTab.value = 'hw' }}>Display & HW</button>
+        </div>
+      </div>
+
+      ${lcdTab.value === 'widget' ? html`
+        <div class="row widget-preset-row">
+          <select class="widget-select" aria-label="Widget feed preset" value=${presetKey.value} onChange=${e => applyPreset(e.currentTarget.value)}>
+            ${WIDGET_PRESET_GROUPS.map(group => html`
+              <optgroup key=${group.label} label=${group.requiresHub && d.isLive && !deskHubConnected ? 'Homelab & Studio (Desk Hub offline)' : group.label}>
+                ${group.items.map(([k, lbl]) => html`<option key=${k} value=${k} selected=${presetKey.value === k}>${lbl}</option>`)}
+              </optgroup>
+            `)}
+          </select>
+          ${curMode !== 'custom' && html`
+            <button type="button" class="control compact-btn" onClick=${forkToCustom} title="Copy current feed values into an editable Custom Dashboard Card">Fork</button>
+          `}
+        </div>
+
+        <div class="widget-two-col">
+          <label class="widget-field">
+            <span class="widget-lbl">Header</span>
+            <input type="text" aria-label="Widget header" maxlength="24" value=${titleDraft.value}
+              onInput=${e => { titleDraft.value = e.currentTarget.value }} />
+          </label>
+          <label class="widget-field">
+            <span class="widget-lbl">Primary value</span>
+            <input type="text" aria-label="Primary metric value" maxlength="18"
+              value=${curMode === 'custom' ? valueDraft.value : draftCard.value}
+              onInput=${e => onEditValue(e.currentTarget.value)} />
+          </label>
+        </div>
+
+        <div class="widget-style-row">
+          <div class="tone-bar" role="group" aria-label="Widget accent color">
+            ${WIDGET_TONES.map(t => html`
+              <button type="button" key=${t.tone} class=${'tone-chip' + (toneDraft.value === t.tone ? ' active' : '')}
+                aria-pressed=${toneDraft.value === t.tone}
+                onClick=${() => { toneDraft.value = t.tone }}>
+                <span class="tone-dot" style=${'background:' + t.hex} aria-hidden="true"></span>${t.label}
+              </button>
+            `)}
+          </div>
+        </div>
+
+        <div class="row widget-rows-head">
+          <span class="widget-lbl">Rows & trend</span>
+          <span class="spacer"></span>
+          <div class="spark-bar" role="group" aria-label="Sparkline bar trend">
+            ${SPARK_PRESETS.map(([k, lbl, presetBars]) => html`
+              <button type="button" key=${k} class=${'spark-chip' + (activeSparkKey === k ? ' active' : '')}
+                aria-pressed=${activeSparkKey === k}
+                onClick=${() => onPickSpark(presetBars)}>${lbl}</button>
+            `)}
+          </div>
+        </div>
+
+        <div class="widget-rows-grid">
+          ${[0, 1, 2].map(idx => {
+            const pair = curMode === 'custom' ? rowsDraft.value[idx] : [String(draftCard.rows?.[idx]?.[0] ?? ''), String(draftCard.rows?.[idx]?.[1] ?? '')]
+            return html`<div class="widget-kv-row" key=${idx}>
+              <input type="text" aria-label=${'Row ' + (idx + 1) + ' label'} maxlength="12"
+                placeholder=${'Row ' + (idx + 1) + ' label'} value=${pair[0]}
+                onInput=${e => onEditRow(idx, 0, e.currentTarget.value)} />
+              <input type="text" aria-label=${'Row ' + (idx + 1) + ' value'} maxlength="16"
+                placeholder="Value" value=${pair[1]}
+                onInput=${e => onEditRow(idx, 1, e.currentTarget.value)} />
+            </div>`
+          })}
+        </div>
+      ` : html`
+        <div class="lcd-live-meta">
+          <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? 'Live ST7789 hardware' : '240 × 240 ST7789 IPS'}</strong>
+          <span class="caption">${d.isLive
+            ? (d.sku === 'jetkvm-mini-wireless'
+                ? (d.lanIP || d.ip) + ' · ' + (d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') + (d.wifiRSSI != null ? ' (' + d.wifiRSSI + ' dBm)' : '') : 'Wi-Fi disconnected')
+                : (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : ''))
+            : 'Simulated Mini telemetry · rotates physical SW2 / SW3 button pillar'}</span>
+        </div>
+
+        ${d.isLive && d.tokenRole === 'Admin' && html`
+          <div>
+            <div class="compact-h3">Physical backlight (${d.backlightBrightness != null ? d.backlightBrightness + '/255' : '—'})</div>
+            <div class="mini-filter lcd-hw-grid" role="group" aria-label="Physical display backlight">
+              ${[[0, 'Off'], [15, 'Low'], [35, 'Default'], [160, 'Bright']].map(([val, lbl]) => html`
+                <button type="button" key=${val} disabled=${busyOp('backlight')} aria-pressed=${d.backlightBrightness === val}
+                  onClick=${() => go('setBacklight', { id: d.id, brightness: val })}>${lbl}</button>
+              `)}
+            </div>
+          </div>
+        `}
+
+        ${(!d.isLive || d.tokenRole === 'Admin') && html`
+          <div>
+            <div class="compact-h3">Mounting orientation (${(d.displayRotation || '270') + '°'})</div>
+            <div class="mini-filter lcd-hw-grid" role="group" aria-label="Physical display rotation">
+              ${[['0', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']].map(([deg, lbl]) => html`
+                <button type="button" key=${deg} disabled=${busyOp('rotation')} aria-pressed=${String(d.displayRotation || '270') === deg}
+                  onClick=${() => go('setRotation', { id: d.id, rotation: deg })}>${lbl}</button>
+              `)}
+            </div>
+          </div>
+        `}
+
+        ${d.isLive && d.tokenRole !== 'Admin' && html`
+          <p class="quiet compact-p">Connect an Admin API token in Settings to adjust physical backlight brightness and rotation remotely.</p>
+        `}
+      `}
+    </div>
+  </div>`
+}
+
 function Picker({ label, value, items, onPick }) {
   return html`<label class="row form-row compact-form-row">${label}<span class="spacer"></span><select aria-label=${label} value=${value} onChange=${e => onPick(e.currentTarget.value)}>
     ${items.map(([id, text]) => html`<option key=${id} selected=${value === id} value=${id}>${text}</option>`)}
@@ -497,6 +741,8 @@ export function Sheet({
   tailnetName = 'dog-basilisk.ts.net',
   tailscaleError = '',
   isLiveMode = false,
+  deskHubCards = {},
+  deskHubConnected = false,
   guestTermState = { ran: false, ok: true, output: '' },
   regionZoomImage = '',
   launchAtLogin = false,
@@ -568,7 +814,7 @@ export function Sheet({
     keys: 'Keyboard shortcuts',
     ssh: 'SSH in Terminal',
     info: 'Device details',
-    lcd: 'JetKVM physical display',
+    lcd: d?.model === 'JetKVM Mini' ? 'Mini screen widget' : 'JetKVM physical display',
     add: isLiveMode ? 'Add a Tailscale KVM' : 'Add a demo KVM',
     preview: 'Host & KVM'
   }
@@ -734,60 +980,40 @@ export function Sheet({
 
       ${sheetErr && html`<div class="row warning compact-p">${icon('warn', 14)}<span>${sheetErr}</span><span class="spacer"></span><button type="button" class="subtle compact-btn" onClick=${() => go('clearOpError', panel === 'add' ? '__manual__' : d?.id)}>Dismiss</button></div>`}
 
-      ${panel === 'lcd' && d && html`
+      ${panel === 'lcd' && d && (d.model === 'JetKVM Mini' ? html`
+        <${MiniWidgetInspector}
+          key=${d.id}
+          d=${d}
+          deskHubCards=${deskHubCards}
+          deskHubConnected=${deskHubConnected}
+          busyOp=${busyOp}
+          liveCtrl=${liveCtrl}
+          totalLcdPages=${totalLcdPages}
+          go=${go}
+        />
+      ` : html`
         <div class="lcd-inspector">
           <button type="button" class="lcd-stage" title="Click to step through on-device display screens" onClick=${() => go('cycleLcd', d.id)}>
             <${Display} d=${d} t=${0} />
           </button>
           <div class="lcd-controls">
             <div class="lcd-live-meta">
-              <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? (d.model === 'JetKVM Mini' ? 'Live ST7789 mirror' : 'Live OLED mirror') : d.model + ' preview'}</strong>
+              <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? 'Live OLED mirror' : d.model + ' preview'}</strong>
               <span class="caption">${d.isLive
-                ? (d.sku === 'jetkvm-mini-wireless'
-                    ? (d.lanIP || d.ip) + ' · ' + (d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') + (d.wifiRSSI != null ? ' (' + d.wifiRSSI + ' dBm)' : '') : 'Wi-Fi disconnected')
-                    : (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : ''))
-                : '240 × 240 IPS · Simulated telemetry'}</span>
+                ? (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : '')
+                : 'OLED status · Simulated telemetry'}</span>
             </div>
 
             <div>
-              <div class="compact-h3" style="margin-top:2px">${d.model === 'JetKVM Mini' ? 'On-device screen (SW2 / SW3)' : 'On-device OLED page'}</div>
+              <div class="compact-h3" style="margin-top:2px">On-device OLED page</div>
               <div class="mini-filter lcd-filter" role="group" aria-label="On-device screen page">
-                ${(d.isLive && d.model === 'JetKVM Mini'
-                  ? [[0, 'Home'], [1, 'Status'], [2, 'About'], [3, 'Menu']]
-                  : [[0, 'Network'], [1, 'Video'], [2, 'System']]
-                ).map(([idx, lbl]) => html`
+                ${[[0, 'Network'], [1, 'Video'], [2, 'System']].map(([idx, lbl]) => html`
                   <button type="button" key=${idx} aria-pressed=${((d.lcdPage || 0) % totalLcdPages) === idx} onClick=${() => go('setLcdPage', { id: d.id, page: idx })}>${lbl}</button>
                 `)}
               </div>
             </div>
-
-            ${d.isLive && d.model === 'JetKVM Mini' && d.tokenRole === 'Admin' && html`
-              <div>
-                <div class="compact-h3">Physical backlight (${d.backlightBrightness != null ? d.backlightBrightness + '/255' : '—'})</div>
-                <div class="mini-filter lcd-filter" role="group" aria-label="Physical display backlight">
-                  ${[[0, 'Off'], [15, 'Low'], [35, 'Default'], [160, 'Bright']].map(([val, lbl]) => html`
-                    <button type="button" key=${val} disabled=${busyOp('backlight')} aria-pressed=${d.backlightBrightness === val}
-                      onClick=${() => go('setBacklight', { id: d.id, brightness: val })}>${lbl}</button>
-                  `)}
-                </div>
-              </div>
-
-              <div>
-                <div class="compact-h3">Mounting orientation (${d.displayRotation ? d.displayRotation + '°' : '—'})</div>
-                <div class="mini-filter lcd-filter" role="group" aria-label="Physical display rotation">
-                  ${[['0', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']].map(([deg, lbl]) => html`
-                    <button type="button" key=${deg} disabled=${busyOp('rotation')} aria-pressed=${d.displayRotation != null && String(d.displayRotation) === deg}
-                      onClick=${() => go('setRotation', { id: d.id, rotation: deg })}>${lbl}</button>
-                  `)}
-                </div>
-              </div>
-            `}
-
-            ${d.isLive && d.model === 'JetKVM Mini' && d.tokenRole !== 'Admin' && html`
-              <p class="quiet compact-p">Connect an Admin API token in Settings to adjust physical backlight brightness and rotation remotely.</p>
-            `}
           </div>
-        </div>`}
+        </div>`)}
 
       ${panel === 'preview' && d && html`
         <div class="zoom-stage">

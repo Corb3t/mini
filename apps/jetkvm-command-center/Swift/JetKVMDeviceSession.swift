@@ -615,6 +615,45 @@ actor JetKVMDeviceSession {
         }
     }
 
+    func pushDisplayCard(_ card: DeskCardWidget, activate: Bool, token: String) async -> LiveActionOutcome {
+        await withExclusiveTurn {
+            let payload = card.clampedWirePayload(activate: activate)
+            let req: URLRequest
+            do {
+                req = try transport.buildDisplayCardRequest(baseURL: baseURL, cardPayload: payload, bearerToken: token)
+            } catch {
+                return LiveActionOutcome(ok: false, message: error.localizedDescription)
+            }
+            var attempts = 2
+            while attempts > 0 {
+                attempts -= 1
+                do {
+                    let (data, resp) = try await urlSession.data(for: req)
+                    let httpResp = resp as? HTTPURLResponse
+                    let status = httpResp?.statusCode ?? 200
+                    if status == 200 {
+                        busyBackoffUntil = nil
+                        return LiveActionOutcome(ok: true, message: "Pushed \"\(card.title)\" to physical display")
+                    }
+                    let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    let errObj = json?["error"] as? [String: Any]
+                    let retryAfter = parseRetryAfter(resp: httpResp, errObj: errObj)
+                    if status == 503 && attempts > 0 {
+                        let delaySec = retryAfter.map(Double.init) ?? 0.35
+                        let delayMs = Int(min(1.0, max(0.3, delaySec)) * 1000.0)
+                        try? await Task.sleep(for: .milliseconds(delayMs))
+                        continue
+                    }
+                    let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
+                    return LiveActionOutcome(ok: false, message: msg)
+                } catch {
+                    return LiveActionOutcome(ok: false, message: error.localizedDescription)
+                }
+            }
+            return LiveActionOutcome(ok: false, message: "Device busy (HTTP 503)")
+        }
+    }
+
     func toggleStorageMedia(filename: String, mount: Bool, token: String) async -> LiveActionOutcome {
         await withExclusiveTurn {
             let result: Result<Any, RPCWireError>

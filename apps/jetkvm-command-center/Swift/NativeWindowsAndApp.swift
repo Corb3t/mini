@@ -375,6 +375,8 @@ enum VerificationGate {
             ("document.querySelector('[aria-label=Close]').click(); true", "Alexandria", ".device-info", false, "detail-switch-pair"),
             ("document.querySelector('.titlebar .segment button:first-child').click(); true", "Mac mini", ".identity", false, "detail-devices"),
             ("document.querySelector('[data-unit=mini]').click(); true", "Mac mini", ".target", false, "detail-select-mini"),
+            ("document.querySelector('.target .lcd-pill').click(); true", "Push to Mini", "dialog", true, "detail-widget-studio"),
+            ("document.querySelector('.widget-push-btn').click(); document.querySelector('[aria-label=Close]').click(); true", "Screen widget", ".target", false, "detail-widget-pushed"),
             ("document.querySelector('.actions .primary').click(); true", "Codex · screenshot", ".mcp-banner", false, "detail-console-mcp-ring"),
             ("document.querySelector('.back').click(); true", "Mac mini", ".identity", false, "detail-back-devices"),
             ("document.querySelector('[data-unit=win]').click(); true", "Windows PC", ".target", false, "detail-windows"),

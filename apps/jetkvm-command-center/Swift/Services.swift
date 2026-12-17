@@ -140,6 +140,26 @@ struct JetKVMLiveTransportAdapter: Sendable {
         }
         return req
     }
+
+    func buildDisplayCardRequest(
+        baseURL: URL,
+        cardPayload: [String: Any],
+        bearerToken: String
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/display/card"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        guard JSONSerialization.isValidJSONObject(cardPayload),
+              let encoded = try? JSONSerialization.data(withJSONObject: cardPayload) else {
+            throw JetKVMTransportError.invalidRequestEncoding
+        }
+        req.httpBody = encoded
+        return req
+    }
 }
 
 enum PureSwiftSelfTests {
@@ -233,6 +253,30 @@ enum PureSwiftSelfTests {
         let regionReq = try armed.buildScreenshotRequest(baseURL: tsURL, region: CGRect(x: 600, y: 0, width: 300, height: 168), bearerToken: "jk_test_only")
         guard regionReq.url?.query == "region=600,0,300,168" else {
             throw NSError(domain: "SelfTest", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid screenshot region query"])
+        }
+
+        let sampleCard = DeskCardWidget(
+            title: "Alexandria Array",
+            tag: "LIVE",
+            value: "82.2%",
+            tone: 1,
+            bars: [78, 80, 81, 82],
+            rows: [["Array", "89.7/109.1 TB"], ["Docker", "46/82"]],
+            ttlSec: 900,
+            ageSec: 5
+        )
+        let cardReq = try armed.buildDisplayCardRequest(
+            baseURL: tsURL,
+            cardPayload: sampleCard.clampedWirePayload(activate: true),
+            bearerToken: "jk_test_only"
+        )
+        guard cardReq.url?.path == "/api/display/card",
+              cardReq.httpMethod == "POST",
+              let cardBody = cardReq.httpBody,
+              let cardJSON = try JSONSerialization.jsonObject(with: cardBody) as? [String: Any],
+              (cardJSON["title"] as? String) == "Alexandria Array",
+              (cardJSON["activate"] as? Bool) == true else {
+            throw NSError(domain: "SelfTest", code: 18, userInfo: [NSLocalizedDescriptionKey: "Display card request serialization failed"])
         }
 
         let now = Date()

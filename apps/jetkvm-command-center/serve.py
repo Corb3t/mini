@@ -1170,6 +1170,81 @@ class JetKVMDeviceSession:
                 return {"ok": True, "message": msg, "shot": None}
             return {"ok": False, "message": str((err or {}).get("message") or "Backlight update failed"), "shot": None}
 
+    @staticmethod
+    def clamp_desk_card_payload(card: dict, activate: bool = True) -> dict:
+        title = str(card.get("title") or "").strip()[:24] or "Desk Hub"
+        tag = str(card.get("tag") or "LIVE").strip()[:15] or "LIVE"
+        value = str(card.get("value") or "").strip()[:18] or "--"
+        try:
+            tone = max(1, min(5, int(card.get("tone", 2))))
+        except Exception:
+            tone = 2
+        raw_ttl = card.get("ttlSec", card.get("ttl_sec", 120))
+        try:
+            ttl_sec = max(5, min(3600, int(raw_ttl) if int(raw_ttl) > 0 else 120))
+        except Exception:
+            ttl_sec = 120
+        raw_age = card.get("ageSec", card.get("age_sec", 0))
+        try:
+            age_sec = max(0, min(604800, int(raw_age)))
+        except Exception:
+            age_sec = 0
+        raw_bars = card.get("bars") if isinstance(card.get("bars"), list) else []
+        bars = []
+        for b in raw_bars[-16:]:
+            try:
+                bars.append(max(0, min(100, int(b))))
+            except Exception:
+                pass
+        raw_rows = card.get("rows") if isinstance(card.get("rows"), list) else []
+        rows = []
+        for pair in raw_rows[:3]:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                k = str(pair[0]).strip()[:12]
+                v = str(pair[1]).strip()[:16]
+                if k or v:
+                    rows.append([k, v])
+        return {
+            "title": title,
+            "tag": tag,
+            "value": value,
+            "tone": tone,
+            "bars": bars,
+            "rows": rows,
+            "ttl_sec": ttl_sec,
+            "age_sec": age_sec,
+            "activate": bool(activate),
+        }
+
+    def push_display_card(self, card: dict, activate: bool, token: str) -> dict:
+        with self._lock:
+            payload = self.clamp_desk_card_payload(card, activate=activate)
+            status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
+            if status == 503:
+                try:
+                    retry_after = max(0.2, min(2.0, float(headers.get("retry-after", "0.35"))))
+                except Exception:
+                    retry_after = 0.35
+                time.sleep(retry_after)
+                status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
+            if status == 0:
+                return {"ok": False, "message": net_err or "Unreachable", "shot": None}
+            if status == 401:
+                return {"ok": False, "message": "Invalid or expired API token", "shot": None}
+            if status == 403:
+                return {"ok": False, "message": "Insufficient token role — Control or Admin required", "shot": None}
+            if 200 <= status <= 299:
+                return {"ok": True, "message": f'Pushed "{payload["title"]}" to physical display', "shot": None}
+            err_msg = f"HTTP {status}"
+            if raw:
+                try:
+                    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                    if isinstance(parsed, dict) and parsed.get("error"):
+                        err_msg = str(parsed["error"])
+                except Exception:
+                    pass
+            return {"ok": False, "message": err_msg, "shot": None}
+
     def set_jiggler(self, enabled: bool, token: str) -> dict:
         with self._lock:
             ok, _, err = self._call_rpc_unlocked("setJigglerState", token, {"enabled": bool(enabled)})
@@ -1517,6 +1592,10 @@ class LiveFleetHub:
         self.poll_snapshots: dict[str, dict] = {}
         self.sessions: dict[str, JetKVMDeviceSession] = {}
         self.lcd_pages: dict[str, int] = {}
+        self.desk_hub_cards: dict[str, dict] = {}
+        self.desk_hub_connected: bool = False
+        self.desk_hub_active_by_target: dict[str, dict] = {}
+        self.active_desk_hub_url: str | None = None
         self.devices: list[dict] = []
         self.polling_paused = False
 
@@ -1607,6 +1686,8 @@ class LiveFleetHub:
                 "devices": list(self.devices),
                 "pollingPaused": self.polling_paused,
                 "tokenStoreName": "Keychain" if self.vault.use_macos_keychain else "Server Vault",
+                "deskHubCards": dict(self.desk_hub_cards),
+                "deskHubConnected": bool(self.desk_hub_connected),
             }
 
     def status_report(self) -> dict:
@@ -1743,6 +1824,204 @@ class LiveFleetHub:
                 self.sessions[host] = sess
             return sess
 
+    def _candidate_desk_hub_urls(self) -> list[str]:
+        env_url = os.environ.get("DESK_HUB_URL", "").strip().rstrip("/")
+        if self.tailscale_fixture and not env_url:
+            return []
+        urls: list[str] = []
+        if env_url:
+            urls.append(env_url)
+        if self.active_desk_hub_url and self.active_desk_hub_url not in urls:
+            urls.append(self.active_desk_hub_url)
+        if "http://127.0.0.1:8787" not in urls:
+            urls.append("http://127.0.0.1:8787")
+        suffix = self.tailnet_suffix.strip(".")
+        if suffix and suffix != "ts.net":
+            candidate = f"http://mac-mini.{suffix}:8787"
+            if candidate not in urls:
+                urls.append(candidate)
+        if "http://mac-mini.dog-basilisk.ts.net:8787" not in urls:
+            urls.append("http://mac-mini.dog-basilisk.ts.net:8787")
+        return urls
+
+    @staticmethod
+    def _normalize_card_model(raw: dict, mode: str = "deskhub", face_id: str = "") -> dict | None:
+        if not isinstance(raw, dict) or not raw.get("title") or raw.get("value") is None:
+            return None
+        clamped = JetKVMDeviceSession.clamp_desk_card_payload(raw, activate=False)
+        return {
+            "title": clamped["title"],
+            "tag": clamped["tag"],
+            "value": clamped["value"],
+            "tone": clamped["tone"],
+            "bars": clamped["bars"],
+            "rows": clamped["rows"],
+            "ttlSec": clamped["ttl_sec"],
+            "ageSec": clamped["age_sec"],
+            "mode": mode,
+            "faceId": face_id,
+        }
+
+    def _active_desk_hub_card(self, dev: dict) -> dict | None:
+        ip = str(dev.get("ip") or "").lower().strip()
+        if ip:
+            hit = self.desk_hub_active_by_target.get(f"http://{ip}") or self.desk_hub_active_by_target.get(ip)
+            if hit:
+                return dict(hit)
+        base = str(dev.get("baseURL") or "").lower().rstrip("/")
+        if base and base in self.desk_hub_active_by_target:
+            return dict(self.desk_hub_active_by_target[base])
+        clean_name = str(dev.get("name") or "").lower().replace(" ", "").replace("-", "")
+        hit = self.desk_hub_active_by_target.get(clean_name)
+        return dict(hit) if hit else None
+
+    @staticmethod
+    def _synthesize_ondevice_card(
+        dev: dict,
+        snap: dict,
+        face_id: str,
+        title_override: str | None = None,
+        tone_override: int | None = None,
+    ) -> dict:
+        title_ov = (title_override or "").strip()[:24]
+        if face_id == "mcp":
+            count = int(snap.get("mcpActiveCount") or dev.get("mcp") or 0)
+            actors = snap.get("mcpActors") or []
+            first_actor = actors[0] if actors and isinstance(actors[0], dict) else {}
+            actor = str(first_actor.get("agent") or dev.get("agent") or "Idle")[:16]
+            action = str(first_actor.get("action") or dev.get("agentAction") or "Read-only ready")[:16]
+            role = str(snap.get("tokenRole") or dev.get("tokenRole") or "Control")[:16]
+            default_tone = 3 if count > 0 else 1
+            tone = tone_override if (tone_override and 1 <= tone_override <= 5) else default_tone
+            level = min(100, max(12, count * 32 + 16))
+            return {
+                "title": title_ov or f"{dev.get('name', 'Mini')} MCP"[:24],
+                "tag": "LIVE",
+                "value": "0 active" if count == 0 else f"{count} active",
+                "tone": tone,
+                "bars": [18, 22, 18, 26, 30, 24, 28, 36, 40, 34, 42, 48, 44, 52, 58, level],
+                "rows": [["Agent", actor], ["Last op", action], ["Role", role]],
+                "ttlSec": 120,
+                "ageSec": 0,
+                "mode": "ondevice",
+                "faceId": "mcp",
+            }
+        res = str(snap.get("resolutionLabel") or dev.get("resolutionLabel") or "No HDMI")[:18]
+        usb_raw = str(snap.get("usbState") or dev.get("usbState") or "Unknown")
+        usb = "HID ready" if usb_raw.lower() == "configured" else usb_raw[:16]
+        rtt = int(snap.get("latency") or dev.get("latency") or 0)
+        rtt_str = f"{rtt} ms" if rtt > 0 else "Direct"
+        path_str = f"Relay {dev['relayCode']}" if dev.get("relay") and dev.get("relayCode") else "Direct WireGuard"
+        link_ok = res not in ("No HDMI", "—", "")
+        default_tone = 2 if link_ok else 4
+        tone = tone_override if (tone_override and 1 <= tone_override <= 5) else default_tone
+        bar_val = max(15, min(95, 100 - min(80, rtt))) if rtt > 0 else 78
+        return {
+            "title": title_ov or str(dev.get("name") or "JetKVM Mini")[:24],
+            "tag": "LIVE",
+            "value": res,
+            "tone": tone,
+            "bars": [68, 72, 70, 74, 75, 73, 76, 78, 74, 77, 79, 76, 80, 78, 82, bar_val],
+            "rows": [["USB HID", usb], ["Tailscale", rtt_str[:16]], ["Path", path_str[:16]]],
+            "ttlSec": 120,
+            "ageSec": 0,
+            "mode": "ondevice",
+            "faceId": "link",
+        }
+
+    def _refresh_desk_hub(self) -> None:
+        candidates = self._candidate_desk_hub_urls()
+        if not candidates:
+            return
+        for base in candidates:
+            try:
+                req = urllib.request.Request(f"{base}/api/telemetry", method="GET")
+                with urllib.request.urlopen(req, timeout=1.8) as resp:
+                    if resp.status != 200:
+                        continue
+                    root = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if not isinstance(root, dict):
+                    continue
+                cards_raw = root.get("cards") if isinstance(root.get("cards"), dict) else {}
+                parsed_cards: dict[str, dict] = {}
+                for fid, cdict in cards_raw.items():
+                    norm = self._normalize_card_model(cdict, mode="deskhub", face_id=str(fid))
+                    if norm:
+                        parsed_cards[str(fid)] = norm
+                parsed_targets: dict[str, dict] = {}
+                auto_push = root.get("auto_push") if isinstance(root.get("auto_push"), dict) else {}
+                for lbl, entry in auto_push.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    pinned = str(entry.get("pinned") or "auto")
+                    if pinned == "paused":
+                        continue
+                    face = str(entry.get("face") or pinned)
+                    cdict = entry.get("card")
+                    norm = self._normalize_card_model(cdict, mode="deskhub", face_id="auto" if pinned == "auto" else face)
+                    if not norm:
+                        continue
+                    clean_lbl = str(lbl).lower().replace(" ", "").replace("-", "")
+                    parsed_targets[clean_lbl] = norm
+                    turl = str(entry.get("url") or "").lower().rstrip("/")
+                    if turl:
+                        parsed_targets[turl] = norm
+                        if turl.startswith("http://"):
+                            parsed_targets[turl[7:]] = norm
+                with self._lock:
+                    self.active_desk_hub_url = base
+                    self.desk_hub_cards = parsed_cards
+                    self.desk_hub_active_by_target = parsed_targets
+                    self.desk_hub_connected = bool(parsed_cards)
+                return
+            except Exception:
+                continue
+        with self._lock:
+            self.desk_hub_connected = False
+
+    def _notify_desk_hub_pin(
+        self,
+        dev: dict,
+        mode: str,
+        face_id: str,
+        title_override: str = "",
+        tone_override: int = 0,
+    ) -> None:
+        candidates = self._candidate_desk_hub_urls()
+        if not candidates:
+            return
+        ip = str(dev.get("ip") or "").strip()
+        target_url = f"http://{ip}" if ip else str(dev.get("baseURL") or "")
+        pin_face = (face_id or "auto") if mode == "deskhub" else "paused"
+        body = json.dumps(
+            {
+                "target_url": target_url,
+                "target_name": str(dev.get("name") or ""),
+                "face_id": pin_face,
+                "title": title_override,
+                "tone": tone_override,
+            }
+        ).encode("utf-8")
+        for base in candidates:
+            try:
+                req = urllib.request.Request(
+                    f"{base}/api/pin-mini",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    if 200 <= resp.status <= 299:
+                        with self._lock:
+                            self.active_desk_hub_url = base
+                        self._refresh_desk_hub()
+                        return
+            except urllib.error.HTTPError as he:
+                if he.code == 404:
+                    return
+            except Exception:
+                continue
+
     def refresh_now(
         self,
         only_device_id: str | None = None,
@@ -1763,6 +2042,7 @@ class LiveFleetHub:
                 except Exception as exc:
                     with self._lock:
                         self.tailscale_error = str(exc)
+                self._refresh_desk_hub()
 
             with self._lock:
                 self._rebuild_projected()
@@ -1802,8 +2082,60 @@ class LiveFleetHub:
                                 snap["screenshotCapturedAt"] = prev.get("screenshotCapturedAt")
                             self.poll_snapshots[dev_id] = snap
 
+            ondevice_pushes: list[tuple[JetKVMDeviceSession, dict, str]] = []
             with self._lock:
+                for dev in self.devices:
+                    did = dev["id"]
+                    snap = dict(self.poll_snapshots.get(did) or {})
+                    ov = self.overrides.get(did) or {}
+                    wmode = ov.get("widgetMode")
+                    wface = str(ov.get("widgetFaceId") or "auto")
+                    custom = ov.get("customWidget") if isinstance(ov.get("customWidget"), dict) else None
+                    if wmode == "custom" and custom:
+                        snap["deskCard"] = custom
+                        self.poll_snapshots[did] = snap
+                    elif wmode == "ondevice":
+                        fresh = self._synthesize_ondevice_card(
+                            dev,
+                            snap,
+                            wface,
+                            title_override=custom.get("title") if custom else None,
+                            tone_override=int(custom["tone"]) if (custom and custom.get("tone")) else None,
+                        )
+                        snap["deskCard"] = fresh
+                        self.poll_snapshots[did] = snap
+                        if dev.get("fault") != "Offline":
+                            tok = self._token_for_device(dev)
+                            if tok:
+                                ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
+                    elif wmode == "deskhub":
+                        base_card = (
+                            self._active_desk_hub_card(dev)
+                            if wface == "auto"
+                            else (dict(self.desk_hub_cards[wface]) if wface in self.desk_hub_cards else self._active_desk_hub_card(dev))
+                        )
+                        if not base_card and custom:
+                            base_card = dict(custom)
+                        if base_card:
+                            if custom and custom.get("title"):
+                                base_card["title"] = str(custom["title"])[:24]
+                            if custom and custom.get("tone"):
+                                base_card["tone"] = max(1, min(5, int(custom["tone"])))
+                            base_card["mode"] = "deskhub"
+                            base_card["faceId"] = wface
+                            snap["deskCard"] = base_card
+                            self.poll_snapshots[did] = snap
+                    else:
+                        auto_card = self._active_desk_hub_card(dev)
+                        if auto_card:
+                            snap["deskCard"] = auto_card
+                            self.poll_snapshots[did] = snap
                 self._rebuild_projected()
+            for sess_push, card_push, tok_push in ondevice_pushes:
+                try:
+                    sess_push.push_display_card(card_push, activate=False, token=tok_push)
+                except Exception:
+                    pass
             self._broadcast("fleet", self.envelope())
         finally:
             if only_device_id is None and self._refresh_lock.locked():
@@ -2061,6 +2393,9 @@ class LiveFleetHub:
             "authError": snap.get("authError"),
             "fault": fault,
             "lcdPage": int(self.lcd_pages.get(dev_id, 0)),
+            "widgetMode": ov.get("widgetMode"),
+            "widgetFaceId": ov.get("widgetFaceId"),
+            "deskCard": snap.get("deskCard") or (ov.get("customWidget") if ov.get("widgetMode") == "custom" else None),
             "media": snap.get("media") or [],
             "ladder": ladder,
             "isLive": True,
@@ -2370,6 +2705,114 @@ class LiveFleetHub:
             out = sess.set_backlight(brightness, token)
             self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
             return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "livePushDisplayCard":
+            raw_mode = str(body.get("mode") or "custom")
+            norm_mode = raw_mode if raw_mode in ("deskhub", "ondevice") else "custom"
+            raw_face = str(body.get("faceId") or "")
+            norm_face = raw_face or ("auto" if norm_mode == "deskhub" else ("link" if norm_mode == "ondevice" else "custom"))
+            in_card = body.get("card") if isinstance(body.get("card"), dict) else {}
+
+            with self._lock:
+                snap_cur = dict(self.poll_snapshots.get(dev_id) or {})
+                if norm_mode == "deskhub":
+                    source = (
+                        self._active_desk_hub_card(dev) or self.desk_hub_cards.get("ram") or self.desk_hub_cards.get("array")
+                        if norm_face == "auto"
+                        else self.desk_hub_cards.get(norm_face)
+                    )
+                    base_c = dict(source) if source else (self._normalize_card_model(in_card, "deskhub", norm_face) or {})
+                    if not base_c:
+                        base_c = {
+                            "title": str(in_card.get("title") or dev["name"])[:24],
+                            "tag": "LIVE",
+                            "value": str(in_card.get("value") or "--")[:18],
+                            "tone": 2,
+                            "bars": [],
+                            "rows": [],
+                            "ttlSec": 120,
+                            "ageSec": 0,
+                        }
+                    t_in = str(in_card.get("title") or "").strip()[:24]
+                    if t_in:
+                        base_c["title"] = t_in
+                    try:
+                        tone_in = int(in_card.get("tone") or 0)
+                        if 1 <= tone_in <= 5:
+                            base_c["tone"] = tone_in
+                    except Exception:
+                        pass
+                    base_c["tag"] = "LIVE"
+                    base_c["mode"] = "deskhub"
+                    base_c["faceId"] = norm_face
+                    resolved = base_c
+                elif norm_mode == "ondevice":
+                    try:
+                        tone_in = int(in_card.get("tone") or 0)
+                    except Exception:
+                        tone_in = 0
+                    resolved = self._synthesize_ondevice_card(
+                        dev,
+                        snap_cur,
+                        norm_face,
+                        title_override=str(in_card.get("title") or ""),
+                        tone_override=tone_in if 1 <= tone_in <= 5 else None,
+                    )
+                else:
+                    norm_custom = self._normalize_card_model(
+                        {
+                            "title": in_card.get("title") or "Custom",
+                            "tag": in_card.get("tag") or "CUSTOM",
+                            "value": in_card.get("value") or "--",
+                            "tone": in_card.get("tone", 2),
+                            "bars": in_card.get("bars") or [],
+                            "rows": in_card.get("rows") or [],
+                            "ttl_sec": max(300, int(in_card.get("ttlSec") or in_card.get("ttl_sec") or 3600)),
+                            "age_sec": 0,
+                        },
+                        mode="custom",
+                        face_id="custom",
+                    )
+                    resolved = norm_custom or {
+                        "title": "Custom",
+                        "tag": "CUSTOM",
+                        "value": "--",
+                        "tone": 2,
+                        "bars": [],
+                        "rows": [],
+                        "ttlSec": 3600,
+                        "ageSec": 0,
+                        "mode": "custom",
+                        "faceId": "custom",
+                    }
+
+            out = sess.push_display_card(resolved, activate=True, token=token)
+            if not out["ok"]:
+                return {"ok": False, "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+            default_hub = self.desk_hub_cards.get(norm_face) if (norm_mode == "deskhub" and norm_face != "auto") else None
+            title_ov = resolved["title"] if (default_hub and resolved["title"] != default_hub.get("title")) else ""
+            tone_ov = int(resolved["tone"]) if (default_hub and resolved["tone"] != default_hub.get("tone")) else 0
+            self._notify_desk_hub_pin(dev, norm_mode, norm_face, title_ov, tone_ov)
+
+            with self._lock:
+                ov = dict(self.overrides.get(dev_id) or {})
+                ov["widgetMode"] = norm_mode
+                ov["widgetFaceId"] = norm_face
+                ov["customWidget"] = resolved
+                self.overrides[dev_id] = ov
+                self._persist_config()
+                self.lcd_pages[dev_id] = 0
+                snap_upd = dict(self.poll_snapshots.get(dev_id) or {})
+                snap_upd["deskCard"] = resolved
+                self.poll_snapshots[dev_id] = snap_upd
+                self._rebuild_projected()
+            self._broadcast("fleet", self.envelope())
+            return {
+                "ok": True,
+                "notice": f'Pushed "{resolved["title"]}" to {dev["name"]} physical display',
+                "fleet": self.envelope(),
+            }
 
         if action_type == "liveSetJiggler":
             enabled = bool(body.get("enabled", False))
@@ -2786,6 +3229,15 @@ def run_self_test() -> None:
                 return
             ln = int(self.headers.get("Content-Length") or 0)
             req = json.loads(self.rfile.read(ln).decode("utf-8"))
+            if self.path == "/api/display/card":
+                mock_calls.append(f"/api/display/card:{req.get('title')}:{req.get('activate')}")
+                raw = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             method = req.get("method")
             mock_calls.append(f"{self.path}:{method}")
             if self.path == "/api/mcp":
@@ -2996,6 +3448,29 @@ def run_self_test() -> None:
             ).encode("utf-8")
             conn.request("POST", "/api/action", body=scroll_payload, headers={"Content-Type": "application/json"})
             assert json.loads(conn.getresponse().read().decode("utf-8"))["ok"] is True
+
+            card_payload = json.dumps(
+                {
+                    "type": "livePushDisplayCard",
+                    "id": d0["id"],
+                    "mode": "custom",
+                    "faceId": "custom",
+                    "card": {
+                        "title": "Unraid Array",
+                        "tag": "CUSTOM",
+                        "value": "82.2%",
+                        "tone": 1,
+                        "bars": [78, 80, 81, 82],
+                        "rows": [["Array", "89.7/109 TB"], ["State", "STARTED"]],
+                        "ttlSec": 600,
+                    },
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=card_payload, headers={"Content-Type": "application/json"})
+            card_resp = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert card_resp["ok"] is True
+            assert card_resp["fleet"]["devices"][0]["deskCard"]["title"] == "Unraid Array"
+            assert "/api/display/card:Unraid Array:True" in mock_calls
             conn.close()
         finally:
             web_srv.shutdown()
