@@ -1,0 +1,39 @@
+{
+ "machine": "macbook",
+ "server": "http://127.0.0.1:7865",
+ "preset": "photo-fast",
+ "final_size": [
+  768,
+  448
+ ],
+ "license": "Apache 2.0",
+ "personal_site": null,
+ "loras": [],
+ "client": "antigravity",
+ "prior": [
+  "vantage/glass-backdrop-busy-render",
+  "vantage/glass-backdrop-white-render",
+  "vantage/allclear-horizon-render"
+ ],
+ "mode": "txt2img",
+ "made": "20261216-145302",
+ "files": [
+  "wp-macos-m4-20261216-145302.png"
+ ],
+ "request": {
+  "prompt": "Abstract modern macOS desktop wallpaper of sweeping layered translucent silk topographic waves in deep midnight indigo, slate cobalt, and soft warm amber twilight horizon glow, silky smooth optical depth and subtle studio lighting, calm uncluttered composition, no text, no logos, no icons, no UI",
+  "steps": 8,
+  "guidance_scale": 1.0,
+  "sampler": "Euler A Trailing",
+  "shift": 3.0,
+  "resolution_dependent_shift": true,
+  "sharpness": 0.0,
+  "zero_negative_prompt": true,
+  "tea_cache": false,
+  "width": 768,
+  "height": 448,
+  "seed": 4120172643,
+  "model": "z_image_turbo_1.0_q8p.ckpt",
+  "loras": []
+ }
+}

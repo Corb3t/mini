@@ -1,0 +1,18 @@
+{
+  "name": "JetKVM Command Center",
+  "short_name": "JetKVM",
+  "description": "Multi-device JetKVM and Tailscale command center with 1:1 physical display mirror.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1c1f26",
+  "theme_color": "#192334",
+  "icons": [
+    {
+      "src": "./assets/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

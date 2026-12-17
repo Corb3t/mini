@@ -1,0 +1,21 @@
+{
+  "artifact": "hero",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [
+    1472,
+    832
+  ],
+  "transparent": false,
+  "tile": false,
+  "palette": [
+    "#16386D",
+    "#B5D9FF",
+    "#FF8967",
+    "#0D162D"
+  ],
+  "prompt": "Panoramic landscape photograph. Dramatic granite peaks on the left catch coral alpenglow above a perfectly still blue alpine lake, dark pines, layered ultramarine ridges fading right, clear periwinkle twilight sky. No buildings, text or logos.",
+  "name": "summit-hero",
+  "out": "preview/lora-battle/raw",
+  "seed": 48231
+}

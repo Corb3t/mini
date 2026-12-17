@@ -1,0 +1,21 @@
+{
+  "artifact": "hero",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [
+    1472,
+    832
+  ],
+  "transparent": false,
+  "tile": false,
+  "palette": [
+    "#16386D",
+    "#B5D9FF",
+    "#FF8967",
+    "#0D162D"
+  ],
+  "prompt": "Abstract wallpaper of three fluid curved translucent glass ribbons sweeping diagonally across deep wine shadows. Vivid coral, warm peach, vermilion and soft violet, luminous edges, perfectly smooth gradients. No text, logos or UI.",
+  "name": "coral-hero",
+  "out": "preview/lora-battle/raw",
+  "seed": 48232
+}

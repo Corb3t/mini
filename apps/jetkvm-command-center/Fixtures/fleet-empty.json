@@ -1,0 +1,28 @@
+{
+  "scenarioId": "fleet-empty",
+  "scenarioTitle": "First-Run Empty",
+  "simulatedNotice": "Simulated First-Run · No JetKVM devices paired",
+  "tailnet": {
+    "tailnetName": "dog-basilisk.ts.net",
+    "connected": true,
+    "magicDNSHealthy": true,
+    "activeDirectCount": 0,
+    "activeDERPCount": 0,
+    "exitNode": null,
+    "note": null
+  },
+  "hosts": [],
+  "agents": [],
+  "auditLog": [],
+  "discoveredDevices": [
+    {
+      "id": "disc-lab-mini",
+      "name": "JetKVM Mini Lab Bench",
+      "model": "miniWiFi",
+      "tailscaleIP": "100.84.12.77",
+      "bonjourName": "jetkvm-mini-lab.local",
+      "firmwareVersion": "0.4.8-p4",
+      "claimed": false
+    }
+  ]
+}

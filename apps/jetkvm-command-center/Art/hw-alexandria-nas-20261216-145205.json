@@ -1,0 +1,54 @@
+{
+ "machine": "macbook",
+ "server": "http://127.0.0.1:7865",
+ "preset": "hardware-qwen",
+ "final_size": [
+  512,
+  512
+ ],
+ "license": "Apache 2.0",
+ "personal_site": null,
+ "loras": [
+  "qwen-lightning",
+  "studio-realism"
+ ],
+ "client": "antigravity",
+ "prior": [
+  "hire-corbet/lab-unraid-chassis-klein",
+  "hire-corbet/lab-unraid-chassis",
+  "hire-corbet/lab-bench-storage"
+ ],
+ "mode": "txt2img",
+ "made": "20261216-145205",
+ "files": [
+  "hw-alexandria-nas-20261216-145205.png"
+ ],
+ "request": {
+  "prompt": "Studio product photograph of a matte charcoal black cube NAS storage server tower in three-quarter front elevation, exactly eight identical hot-swap hard drive bays arranged in two columns of four evenly spaced horizontal trays with small subtle latch handles and tiny green LED dots along the front bezel, chamfered dark aluminum front frame, centered with generous margin on a plain pure white seamless backdrop, crisp studio rim light, no text, no logos, no markings, studio product photo, soft overhead light, plain off-white backdrop, centered, no text",
+  "steps": 4,
+  "guidance_scale": 1.0,
+  "sampler": "Euler A Trailing",
+  "shift": 3.0,
+  "resolution_dependent_shift": true,
+  "sharpness": 0.0,
+  "zero_negative_prompt": true,
+  "width": 512,
+  "height": 512,
+  "seed": 2123506240,
+  "loras": [
+   {
+    "file": "qwen2512_lightning_4step_v1.0_lora_f16.ckpt",
+    "weight": 1.0
+   },
+   {
+    "file": "qwen_studio_realism_lora_f16.ckpt",
+    "weight": 0.7
+   }
+  ],
+  "tiled_decoding": true,
+  "decoding_tile_width": 640,
+  "decoding_tile_height": 640,
+  "decoding_tile_overlap": 128,
+  "model": "qwen_image_2512_i8x.ckpt"
+ }
+}

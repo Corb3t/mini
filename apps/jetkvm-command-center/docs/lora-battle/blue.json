@@ -1,0 +1,21 @@
+{
+  "artifact": "hero",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [
+    1472,
+    832
+  ],
+  "transparent": false,
+  "tile": false,
+  "palette": [
+    "#16386D",
+    "#B5D9FF",
+    "#FF8967",
+    "#0D162D"
+  ],
+  "prompt": "Abstract wallpaper, sweeping sculpture of sinuous layered ribbons of electric blue silk in broad folds, cyan rim light, deep ultramarine background. Luminous smooth edges, quiet left margin. No text, logos or UI.",
+  "name": "blue-hero",
+  "out": "preview/lora-battle/raw",
+  "seed": 48233
+}

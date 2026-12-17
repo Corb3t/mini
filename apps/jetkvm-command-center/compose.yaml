@@ -1,0 +1,15 @@
+services:
+  jetkvm-command-center:
+    build: .
+    container_name: jetkvm-command-center
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7890:7890"
+    environment:
+      COMMAND_CENTER_HOST: "0.0.0.0"
+      COMMAND_CENTER_PORT: "7890"
+      COMMAND_CENTER_STATE_DIR: "/data"
+      TAILSCALE_SOCKET: "/var/run/tailscale/tailscaled.sock"
+    volumes:
+      - ./data:/data
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro

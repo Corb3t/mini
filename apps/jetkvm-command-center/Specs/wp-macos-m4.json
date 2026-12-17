@@ -1,0 +1,12 @@
+{
+  "artifact": "photo-fast",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [768, 448],
+  "transparent": false,
+  "tile": false,
+  "palette": ["#0E1528", "#22386E", "#C97D3A"],
+  "prompt": "Abstract modern macOS desktop wallpaper of sweeping layered translucent silk topographic waves in deep midnight indigo, slate cobalt, and soft warm amber twilight horizon glow, silky smooth optical depth and subtle studio lighting, calm uncluttered composition, no text, no logos, no icons, no UI",
+  "name": "wp-macos-m4",
+  "out": "apps/jetkvm-command-center/Art"
+}

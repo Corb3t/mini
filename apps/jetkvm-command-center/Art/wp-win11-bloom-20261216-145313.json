@@ -1,0 +1,39 @@
+{
+ "machine": "macbook",
+ "server": "http://127.0.0.1:7865",
+ "preset": "photo-fast",
+ "final_size": [
+  768,
+  448
+ ],
+ "license": "Apache 2.0",
+ "personal_site": null,
+ "loras": [],
+ "client": "antigravity",
+ "prior": [
+  "vantage/glass-backdrop-busy-render",
+  "vantage/glass-backdrop-white-render",
+  "hire-corbet/now-dev-patchbay-line"
+ ],
+ "mode": "txt2img",
+ "made": "20261216-145313",
+ "files": [
+  "wp-win11-bloom-20261216-145313.png"
+ ],
+ "request": {
+  "prompt": "Abstract modern desktop wallpaper of sculptural folded translucent blue and deep cyan glass petals blooming softly in the center against a deep obsidian dark navy background, subtle backlit rim highlights, smooth clean gradients, no text, no logos, no icons, no UI",
+  "steps": 8,
+  "guidance_scale": 1.0,
+  "sampler": "Euler A Trailing",
+  "shift": 3.0,
+  "resolution_dependent_shift": true,
+  "sharpness": 0.0,
+  "zero_negative_prompt": true,
+  "tea_cache": false,
+  "width": 768,
+  "height": 448,
+  "seed": 1857868183,
+  "model": "z_image_turbo_1.0_q8p.ckpt",
+  "loras": []
+ }
+}
