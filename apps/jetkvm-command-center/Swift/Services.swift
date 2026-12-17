@@ -433,6 +433,24 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "Token extraction mismatch"])
         }
 
+        guard !PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 0, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 1.0),
+              PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 0, activeAgentCount: 1, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 20.0),
+              PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 0, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: 2.5, secondsSinceLastWidgetPush: 20.0),
+              PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 1, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 4.0),
+              !PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 1, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 12.0) else {
+            throw NSError(domain: "SelfTest", code: 13, userInfo: [NSLocalizedDescriptionKey: "Widget KVM deferral policy mismatch"])
+        }
+
         let tmpVault = FileManager.default.temporaryDirectory.appendingPathComponent("jetkvm-vault-\(UUID().uuidString).json")
         setenv("JETKVM_TOKENS_FILE", tmpVault.path, 1)
         defer {

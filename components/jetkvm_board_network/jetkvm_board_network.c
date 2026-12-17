@@ -905,6 +905,9 @@ static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
         /* The P4 transport intentionally owns at most one browser session. */
         state->active_sessions = 1;
     }
+    bool viewer_streaming = false;
+    state->kvm_busy = webrtc_transport_is_kvm_busy(&viewer_streaming);
+    state->viewer_streaming = viewer_streaming || state->active_sessions > 0U;
     screen_apply_activity(state);
 
     jetkvm_device_cloud_public_state_t public_state;
@@ -950,7 +953,10 @@ static void screen_status_task(void *argument)
         } else {
             update_failures = 0;
         }
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(SCREEN_STATUS_UPDATE_MS));
+        uint32_t delay_ms = state.kvm_busy ? 2500U :
+                            (state.viewer_streaming ? 1500U :
+                                                      SCREEN_STATUS_UPDATE_MS);
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(delay_ms));
     }
 }
 

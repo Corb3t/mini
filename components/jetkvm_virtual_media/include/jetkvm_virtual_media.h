@@ -237,6 +237,7 @@ esp_err_t jetkvm_virtual_media_delete_file(const char *filename);
 esp_err_t jetkvm_virtual_media_file_size(const char *filename, uint64_t *size);
 /** True while an upload writer (browser or device download) holds the lease. */
 bool jetkvm_virtual_media_upload_claimed(void);
+bool jetkvm_virtual_media_kvm_io_active(void);
 
 /**
  * Called with true when a browser upload (HTTP or WebRTC owner) takes the

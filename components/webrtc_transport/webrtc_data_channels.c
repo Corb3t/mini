@@ -1452,6 +1452,8 @@ static void hidrpc_submit_event(const jetkvm_hidrpc_event_t *event, void *arg)
          event->data.abs_mouse.buttons == 0U) ||
         (event->type == JETKVM_HIDRPC_EVENT_REL_MOUSE_REPORT &&
          event->data.rel_mouse.buttons == 0U));
+    webrtc_activity_note_kvm_interaction(
+        (uint64_t)(esp_timer_get_time() / 1000LL));
     jetkvm_hid_input_submit_result_t result =
         submit->movement_only
             ? jetkvm_hid_input_submit_movement(submit->generation, event)
@@ -1653,6 +1655,8 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
 
     if (is_camera) {
         if (guest_current) {
+            webrtc_activity_note_kvm_interaction(
+                (uint64_t)(esp_timer_get_time() / 1000LL));
             camera_chunk(ctx, frame);
         }
         return ESP_PEER_ERR_NONE;
@@ -1836,6 +1840,8 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
             &ctx->guest_channels, &guest_handler, frame->stream_id,
             frame->type == ESP_PEER_DATA_CHANNEL_STRING, frame->data,
             (size_t)frame->size)) {
+        webrtc_activity_note_kvm_interaction(
+            (uint64_t)(esp_timer_get_time() / 1000LL));
         return ESP_PEER_ERR_NONE;
     }
 

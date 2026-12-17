@@ -2529,6 +2529,25 @@ bool jetkvm_virtual_media_upload_claimed(void)
     return claimed;
 }
 
+bool jetkvm_virtual_media_kvm_io_active(void)
+{
+    if (s_ctx.mutex == NULL) {
+        return false;
+    }
+    if (xSemaphoreTake(s_ctx.mutex, 0) != pdTRUE) {
+        return true;
+    }
+    int64_t now_us = esp_timer_get_time();
+    bool msc_active = s_ctx.image_open && s_ctx.last_msc_io_us != 0 &&
+                      now_us >= s_ctx.last_msc_io_us &&
+                      (now_us - s_ctx.last_msc_io_us) < 1000000LL;
+    bool upload_active =
+        s_ctx.upload_owner_token != JETKVM_VIRTUAL_MEDIA_UPLOAD_TOKEN_INVALID ||
+        s_ctx.upload_claim_pending;
+    unlock_context();
+    return msc_active || upload_active;
+}
+
 esp_err_t jetkvm_virtual_media_mount(const char *filename,
                                     jetkvm_virtual_media_mode_t mode)
 {

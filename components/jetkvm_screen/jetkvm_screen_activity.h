@@ -53,6 +53,8 @@ typedef struct {
     bool usb_connected;
     uint32_t active_sessions;
     bool network_connected;
+    bool kvm_busy;
+    bool viewer_streaming;
 } jetkvm_screen_activity_view_t;
 
 typedef enum {

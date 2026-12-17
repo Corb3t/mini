@@ -17,6 +17,16 @@ extern "C" {
 
 #define WEBRTC_ACTIVITY_TOKEN_SLOTS 16U
 #define WEBRTC_ACTIVITY_AUDIT_BUF_CAP 16384U
+#define WEBRTC_KVM_INTERACT_HOLDOFF_MS 3500ULL
+
+bool webrtc_activity_is_internal_daemon_actor(const char *agent,
+                                              const char *token_name,
+                                              const char *ua);
+void webrtc_activity_note_kvm_interaction(uint64_t now_ms);
+void webrtc_activity_kvm_call_enter(void);
+void webrtc_activity_kvm_call_exit(void);
+uint32_t webrtc_activity_kvm_calls_in_flight(void);
+bool webrtc_activity_is_kvm_busy(uint64_t now_ms, bool *viewer_streaming_out);
 
 typedef struct {
     const char *token_id;

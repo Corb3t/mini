@@ -185,6 +185,28 @@ enum PureMenuBarRules {
         }
         return trimmed
     }
+
+    static func shouldDeferBackgroundWidgetPush(
+        streamingViewers: Int,
+        activeAgentCount: Int,
+        personControlActive: Bool,
+        heldKeyCount: Int,
+        secondsSinceLocalInteraction: TimeInterval?,
+        secondsSinceLastWidgetPush: TimeInterval?
+    ) -> Bool {
+        if activeAgentCount > 0 || personControlActive || heldKeyCount > 0 {
+            return true
+        }
+        if let sec = secondsSinceLocalInteraction, sec >= 0, sec < 6.0 {
+            return true
+        }
+        if streamingViewers > 0 {
+            if let lastPush = secondsSinceLastWidgetPush, lastPush >= 0, lastPush < 10.0 {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 enum JetKVMHostValidator {

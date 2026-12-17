@@ -796,6 +796,7 @@ class JetKVMDeviceSession:
         self._supports_device_health: bool | None = None
         self._supports_activity_state: bool | None = None
         self._last_meta_refresh = 0.0
+        self._widget_busy_until = 0.0
 
     def invalidate_static_cache(self) -> None:
         with self._lock:
@@ -1491,6 +1492,9 @@ class JetKVMDeviceSession:
 
     def push_display_card(self, card: dict, activate: bool, token: str) -> dict:
         with self._lock:
+            now_mono = time.monotonic()
+            if not activate and now_mono < self._widget_busy_until:
+                return {"ok": True, "deferred": True, "message": "Deferred background widget push while KVM is active", "shot": None}
             payload = self.clamp_desk_card_payload(card, activate=activate)
             status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
             if status == 503:
@@ -1507,6 +1511,17 @@ class JetKVMDeviceSession:
             if status == 403:
                 return {"ok": False, "message": "Insufficient token role — Control or Admin required", "shot": None}
             if 200 <= status <= 299:
+                parsed_ok = None
+                if raw:
+                    try:
+                        parsed_ok = json.loads(raw.decode("utf-8", errors="replace"))
+                    except Exception:
+                        parsed_ok = None
+                if isinstance(parsed_ok, dict) and (parsed_ok.get("deferred") or parsed_ok.get("kvmBusy") or headers.get("x-kvm-busy")):
+                    retry_ms = float(parsed_ok.get("retryAfterMs") or 5000.0)
+                    self._widget_busy_until = time.monotonic() + min(30.0, max(2.0, retry_ms / 1000.0))
+                    return {"ok": True, "deferred": True, "message": f'Deferred "{payload["title"]}" while KVM is active', "shot": None}
+                self._widget_busy_until = 0.0
                 return {"ok": True, "message": f'Pushed "{payload["title"]}" to physical display', "shot": None}
             err_msg = f"HTTP {status}"
             if raw:
@@ -2676,11 +2691,17 @@ class LiveFleetHub:
                     wface = str(ov.get("widgetFaceId") or "auto")
                     recipe = ov.get("widgetRecipe") if isinstance(ov.get("widgetRecipe"), dict) else None
                     custom = ov.get("customWidget") if isinstance(ov.get("customWidget"), dict) else None
+                    kvm_busy_snap = (
+                        bool(snap.get("liveAgents"))
+                        or bool(snap.get("webUIControlActive"))
+                        or int(snap.get("heldKeyCount") or 0) > 0
+                        or int(snap.get("streamingViewers") or 0) > 0
+                    )
                     if wmode in ("composite", "ondevice") and recipe:
                         fresh = self._evaluate_widget_recipe(recipe, dev, snap, str(wmode), wface)
                         snap["deskCard"] = fresh
                         self.poll_snapshots[did] = snap
-                        if dev.get("fault") != "Offline":
+                        if dev.get("fault") != "Offline" and not kvm_busy_snap:
                             tok = self._token_for_device(dev)
                             if tok:
                                 ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
@@ -2697,7 +2718,7 @@ class LiveFleetHub:
                         )
                         snap["deskCard"] = fresh
                         self.poll_snapshots[did] = snap
-                        if dev.get("fault") != "Offline":
+                        if dev.get("fault") != "Offline" and not kvm_busy_snap:
                             tok = self._token_for_device(dev)
                             if tok:
                                 ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))

@@ -187,6 +187,8 @@ final class LiveFleetCoordinator: ObservableObject {
     private var resolvedOpTokens: [String: String] = [:]
     private var pollSnapshots: [String: LiveDevicePollSnapshot] = [:]
     private var mutationEpoch: [String: UInt64] = [:]
+    private var lastInteractiveActionAt: [String: Date] = [:]
+    private var lastBackgroundWidgetPushAt: [String: Date] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
@@ -359,7 +361,23 @@ final class LiveFleetCoordinator: ObservableObject {
     private func bumpEpoch(for deviceId: String) -> UInt64 {
         let next = (mutationEpoch[deviceId] ?? 0) &+ 1
         mutationEpoch[deviceId] = next
+        lastInteractiveActionAt[deviceId] = Date()
         return next
+    }
+
+    private func shouldSkipBackgroundWidgetPush(for deviceId: String, snap: LiveDevicePollSnapshot) -> Bool {
+        let now = Date()
+        let personActive = snap.personControlUntil.map { $0 > now } ?? false
+        let localElapsed = lastInteractiveActionAt[deviceId].map { now.timeIntervalSince($0) }
+        let pushElapsed = lastBackgroundWidgetPushAt[deviceId].map { now.timeIntervalSince($0) }
+        return PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+            streamingViewers: snap.streamingViewers ?? 0,
+            activeAgentCount: snap.liveAgents.count,
+            personControlActive: personActive,
+            heldKeyCount: snap.heldKeyCount,
+            secondsSinceLocalInteraction: localElapsed,
+            secondsSinceLastWidgetPush: pushElapsed
+        )
     }
 
     private func keychainHasTokenCached(for host: String) -> Bool {
@@ -1999,9 +2017,12 @@ final class LiveFleetCoordinator: ObservableObject {
                 let freshCard = evaluateWidgetRecipe(recipe, for: dev, snap: snap, mode: wMode ?? "composite", faceId: wFace)
                 snap.deskCard = freshCard
                 pollSnapshots[dev.id] = snap
-                if dev.tailscaleOnline, case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
+                if dev.tailscaleOnline,
+                   !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
+                   case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
+                    lastBackgroundWidgetPushAt[dev.id] = Date()
                 }
             } else if wMode == "custom", let custom = ov?.customWidget {
                 snap.deskCard = custom
@@ -2016,9 +2037,12 @@ final class LiveFleetCoordinator: ObservableObject {
                 )
                 snap.deskCard = freshCard
                 pollSnapshots[dev.id] = snap
-                if dev.tailscaleOnline, case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
+                if dev.tailscaleOnline,
+                   !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
+                   case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
+                    lastBackgroundWidgetPushAt[dev.id] = Date()
                 }
             } else if wMode == "macface" {
                 var layoutId = DeskCardWidget.macFaceLayouts.contains(wFace) ? wFace : "pulse"

@@ -185,6 +185,8 @@ typedef struct {
     char sec_pill[10];
     uint8_t sec_tone;
     bool sec_is_uptime;
+    bool kvm_busy;
+    bool viewer_streaming;
 
     jetkvm_screen_page_t page;
 } jetkvm_screen_state_t;

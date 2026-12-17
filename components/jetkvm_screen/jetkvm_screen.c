@@ -1198,6 +1198,8 @@ static void apply_state(const jetkvm_screen_state_t *state)
         .usb_connected = state->usb_connected,
         .active_sessions = state->active_sessions,
         .network_connected = state->network_connected || access_point,
+        .kvm_busy = state->kvm_busy,
+        .viewer_streaming = state->viewer_streaming,
     };
     memcpy(act_view.home_icon_ids, state->home_icon_ids,
            sizeof(act_view.home_icon_ids));

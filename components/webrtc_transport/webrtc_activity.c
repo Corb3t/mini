@@ -18,7 +18,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include "freertos/semphr.h"
+#include "jetkvm_hid_input.h"
 #include "jetkvm_memory_policy.h"
+#include "jetkvm_virtual_media.h"
 #include "psa/crypto.h"
 #define ACT_TEMP_ALLOC(sz) jetkvm_memory_policy_control_alloc(sz)
 #define ACT_TEMP_FREE(p) jetkvm_memory_policy_control_free(p)
@@ -124,6 +126,9 @@ static bool s_viewer_connected;
 static char s_viewer_source[WEBRTC_ACTIVITY_SOURCE_CAP];
 static char s_viewer_peer[WEBRTC_ACTIVITY_NAME_CAP];
 static uint64_t s_viewer_connected_at_ms;
+static bool s_viewer_connected_atomic;
+static uint32_t s_kvm_calls_in_flight;
+static uint64_t s_last_kvm_interact_ms;
 
 static uint64_t s_udp_tx_bytes;
 static uint64_t s_udp_rx_bytes;
@@ -654,6 +659,9 @@ void webrtc_activity_reset(void)
     s_viewer_source[0] = '\0';
     s_viewer_peer[0] = '\0';
     s_viewer_connected_at_ms = 0U;
+    __atomic_store_n(&s_viewer_connected_atomic, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_kvm_calls_in_flight, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_last_kvm_interact_ms, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&s_udp_tx_bytes, 0U, __ATOMIC_RELAXED);
     __atomic_store_n(&s_udp_rx_bytes, 0U, __ATOMIC_RELAXED);
     __atomic_store_n(&s_api_tx_bytes, 0U, __ATOMIC_RELAXED);
@@ -835,6 +843,17 @@ static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
         update_stats_locked(slot);
         queue_audit_line_locked(slot);
     }
+    if (!slot->from_sd &&
+        (slot->is_input ||
+         (strcmp(slot->actor_type, "person") == 0 &&
+          strcmp(slot->kind, "control") == 0) ||
+         (strcmp(slot->actor_type, "agent") == 0 &&
+          strcmp(slot->outcome, "ok") == 0 &&
+          strcmp(slot->tool, "display_card") != 0 &&
+          !webrtc_activity_is_internal_daemon_actor(slot->agent, slot->token,
+                                                    rec->header_ua)))) {
+        webrtc_activity_note_kvm_interaction(rec->now_ms);
+    }
     if (actor_out != NULL) {
         *actor_out = actor;
     }
@@ -921,6 +940,14 @@ void webrtc_activity_finish_call(uint32_t seq,
             if (ev->hash[0] == '\0') {
                 update_stats_locked(ev);
                 queue_audit_line_locked(ev);
+            }
+            if (ev->is_input ||
+                (strcmp(ev->actor_type, "agent") == 0 &&
+                 strcmp(ev->outcome, "ok") == 0 &&
+                 strcmp(ev->tool, "display_card") != 0 &&
+                 !webrtc_activity_is_internal_daemon_actor(
+                     ev->agent, ev->token, NULL))) {
+                webrtc_activity_note_kvm_interaction(ev->at_ms);
             }
             break;
         }
@@ -1114,6 +1141,7 @@ void webrtc_activity_set_viewer(bool connected, const char *source,
         s_viewer_source[0] = '\0';
         s_viewer_peer[0] = '\0';
         s_viewer_connected_at_ms = 0U;
+        __atomic_store_n(&s_viewer_connected_atomic, false, __ATOMIC_RELEASE);
     } else {
         bool same = s_viewer_connected &&
                     strcmp(s_viewer_source, clean_source) == 0 &&
@@ -1121,6 +1149,7 @@ void webrtc_activity_set_viewer(bool connected, const char *source,
         if (!same) {
             s_viewer_connected_at_ms = now_ms;
             s_viewer_connected = true;
+            __atomic_store_n(&s_viewer_connected_atomic, true, __ATOMIC_RELEASE);
             memcpy(s_viewer_source, clean_source, sizeof(s_viewer_source));
             memcpy(s_viewer_peer, clean_peer, sizeof(s_viewer_peer));
             webrtc_activity_record_t rec = {
@@ -1295,6 +1324,24 @@ void webrtc_activity_sample_rates(uint64_t now_ms)
     ACT_UNLOCK();
 }
 
+static bool ascii_prefix_ieq(const char *s, const char *prefix)
+{
+    if (s == NULL || prefix == NULL) {
+        return false;
+    }
+    while (*prefix != '\0') {
+        if (*s == '\0') {
+            return false;
+        }
+        if (tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) {
+            return false;
+        }
+        ++s;
+        ++prefix;
+    }
+    return true;
+}
+
 static bool is_internal_daemon_name(const char *s)
 {
     if (s == NULL || s[0] == '\0') {
@@ -1315,8 +1362,86 @@ static bool is_internal_daemon_name(const char *s)
     norm[n] = '\0';
     return strcmp(norm, "jetkvmcommandcenter") == 0 ||
            strcmp(norm, "commandcenter") == 0 ||
+           strcmp(norm, "jetkvmmenubar") == 0 ||
            strcmp(norm, "jetkvmdeskhub") == 0 ||
            strcmp(norm, "deskhub") == 0;
+}
+
+bool webrtc_activity_is_internal_daemon_actor(const char *agent,
+                                              const char *token_name,
+                                              const char *ua)
+{
+    if (is_internal_daemon_name(agent) || is_internal_daemon_name(token_name)) {
+        return true;
+    }
+    if (ua != NULL && ua[0] != '\0') {
+        if (ascii_prefix_ieq(ua, "JetKVM-Command-Center") ||
+            ascii_prefix_ieq(ua, "jetkvm-desk-hub") ||
+            ascii_prefix_ieq(ua, "jetkvm-menubar")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void webrtc_activity_note_kvm_interaction(uint64_t now_ms)
+{
+    uint64_t stamp = now_ms > 0U ? now_ms : act_now_ms();
+    if (stamp == 0U) {
+        stamp = 1U;
+    }
+    uint64_t cur = __atomic_load_n(&s_last_kvm_interact_ms, __ATOMIC_RELAXED);
+    while (stamp > cur &&
+           !__atomic_compare_exchange_n(&s_last_kvm_interact_ms, &cur, stamp,
+                                        true, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED)) {
+    }
+}
+
+void webrtc_activity_kvm_call_enter(void)
+{
+    __atomic_fetch_add(&s_kvm_calls_in_flight, 1U, __ATOMIC_ACQ_REL);
+}
+
+void webrtc_activity_kvm_call_exit(void)
+{
+    uint32_t cur = __atomic_load_n(&s_kvm_calls_in_flight, __ATOMIC_RELAXED);
+    while (cur > 0U &&
+           !__atomic_compare_exchange_n(&s_kvm_calls_in_flight, &cur, cur - 1U,
+                                        true, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_RELAXED)) {
+    }
+}
+
+uint32_t webrtc_activity_kvm_calls_in_flight(void)
+{
+    return __atomic_load_n(&s_kvm_calls_in_flight, __ATOMIC_ACQUIRE);
+}
+
+bool webrtc_activity_is_kvm_busy(uint64_t now_ms, bool *viewer_streaming_out)
+{
+    if (viewer_streaming_out != NULL) {
+        *viewer_streaming_out =
+            __atomic_load_n(&s_viewer_connected_atomic, __ATOMIC_ACQUIRE);
+    }
+    if (__atomic_load_n(&s_kvm_calls_in_flight, __ATOMIC_ACQUIRE) > 0U) {
+        return true;
+    }
+#ifdef ESP_PLATFORM
+    if (jetkvm_hid_input_macro_busy() || jetkvm_virtual_media_kvm_io_active()) {
+        return true;
+    }
+#endif
+    uint64_t last_ms =
+        __atomic_load_n(&s_last_kvm_interact_ms, __ATOMIC_ACQUIRE);
+    uint64_t ref_ms = now_ms > 0U ? now_ms : act_now_ms();
+    return last_ms != 0U && ref_ms >= last_ms &&
+           (ref_ms - last_ms) < WEBRTC_KVM_INTERACT_HOLDOFF_MS;
+}
+
+bool webrtc_transport_is_kvm_busy(bool *viewer_streaming_out)
+{
+    return webrtc_activity_is_kvm_busy(act_now_ms(), viewer_streaming_out);
 }
 
 static bool is_background_daemon_event(const webrtc_transport_activity_event_t *ev)
