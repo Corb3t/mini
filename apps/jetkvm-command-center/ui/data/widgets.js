@@ -1,5 +1,17 @@
 import { formatUptime } from './model.js'
 import { MAC_FACE_META, isMacFaceLayout, normalizeMacFaceId, demoMacTelemetry, normalizeMacTelemetry } from '../mac_faces.js'
+import {
+  BAMBU_FACE_META,
+  UNRAID_FACE_META,
+  isBambuFaceLayout,
+  isUnraidFaceLayout,
+  normalizeBambuFaceId,
+  normalizeUnraidFaceId,
+  demoBambuTelemetry,
+  demoUnraidTelemetry,
+  normalizeBambuTelemetry,
+  normalizeUnraidTelemetry
+} from '../homelab_faces.js'
 
 export const WIDGET_TONES = [
   { tone: 0, label: 'Auto', hex: 'conic-gradient(#4ade80,#38bdf8,#c084fc,#fbbf24,#f87171,#4ade80)' },
@@ -37,6 +49,16 @@ export const WIDGET_PRESET_GROUPS = [
     label: 'Mac mini · 240×240 Telemetry (Live 2s)',
     requiresHub: false,
     items: MAC_FACE_META.map(f => ['macface:' + f.id, f.num + ' ' + f.name + ' · ' + f.summary])
+  },
+  {
+    label: 'Unraid Homelab · 240×240 Unified (Live)',
+    requiresHub: false,
+    items: UNRAID_FACE_META.map(f => ['unraidface:' + f.id, f.num + ' ' + f.name + ' · ' + f.summary])
+  },
+  {
+    label: 'Bambu Lab X2D · 240×240 Unified (Live)',
+    requiresHub: false,
+    items: BAMBU_FACE_META.map(f => ['bambuface:' + f.id, f.num + ' ' + f.name + ' · ' + f.summary])
   },
   {
     label: 'Homelab & Studio (Desk Hub 15s)',
@@ -503,6 +525,30 @@ export function recipeForPreset(d, presetKey, liveDeskHubCards = {}) {
       rows: []
     }
   }
+  if (mode === 'unraidface') {
+    const faceId = normalizeUnraidFaceId(rawFace || 'unraid_array_bay')
+    const meta = UNRAID_FACE_META.find(f => f.id === faceId) || UNRAID_FACE_META[0]
+    return {
+      preset: 'unraidface:' + faceId,
+      title: meta.name,
+      tone: 4,
+      primaryPoint: 'dh:' + faceId + ':value',
+      sparkSource: 'auto',
+      rows: []
+    }
+  }
+  if (mode === 'bambuface') {
+    const faceId = normalizeBambuFaceId(rawFace || 'bambu_build_plate')
+    const meta = BAMBU_FACE_META.find(f => f.id === faceId) || BAMBU_FACE_META[0]
+    return {
+      preset: 'bambuface:' + faceId,
+      title: meta.name,
+      tone: 1,
+      primaryPoint: 'dh:' + faceId + ':value',
+      sparkSource: 'auto',
+      rows: []
+    }
+  }
   if (mode === 'composite') {
     if (rawFace === 'homelab') {
       return {
@@ -651,6 +697,78 @@ export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
       ttlSec: 45,
       ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
       mode: 'macface',
+      faceId,
+      layout: faceId,
+      telemetry
+    }
+  }
+  if (rawMode === 'unraidface' || isUnraidFaceLayout(rawFace)) {
+    const faceId = normalizeUnraidFaceId(rawFace || 'unraid_array_bay')
+    const meta = UNRAID_FACE_META.find(f => f.id === faceId) || UNRAID_FACE_META[0]
+    const hubCard = cards[faceId] || cards.unraid_array_bay || (d?.deskCard?.layout && isUnraidFaceLayout(d.deskCard.layout) ? d.deskCard : null)
+    let telemetry
+    if (!d?.isLive) {
+      telemetry = demoUnraidTelemetry(0)
+    } else if (hubCard?.telemetry) {
+      telemetry = normalizeUnraidTelemetry(hubCard.telemetry) || { missing: true }
+    } else {
+      telemetry = { missing: true }
+    }
+    const value = telemetry.missing ? 'No data' : telemetry.capacity + '% Array'
+    const net = telemetry.wlan || telemetry.lan
+    const rows = telemetry.missing
+      ? [['Unraid', 'Offline']]
+      : [
+          ['Array', telemetry.used_tb.toFixed(1) + '/' + telemetry.total_tb.toFixed(1) + ' TB'],
+          ['Docker', telemetry.running + '/' + telemetry.total],
+          ['CPU / RAM', telemetry.cpu + '% · ' + telemetry.ram + '%'],
+          ['Net', net ? Number(net.down || 0).toFixed(1) + ' / ' + Number(net.up || 0).toFixed(1) + ' Mb/s' : 'No AP feed']
+        ]
+    return {
+      title: String(recipe?.title || '').trim().slice(0, 24) || meta.name,
+      tag: d?.isLive ? 'LIVE' : 'SIM',
+      value,
+      tone: telemetry.problem ? 5 : 1,
+      bars: telemetry.missing ? [] : (telemetry.history?.cpu || []).slice(-16),
+      rows: rows.slice(0, 3),
+      ttlSec: 45,
+      ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
+      mode: 'unraidface',
+      faceId,
+      layout: faceId,
+      telemetry
+    }
+  }
+  if (rawMode === 'bambuface' || isBambuFaceLayout(rawFace)) {
+    const faceId = normalizeBambuFaceId(rawFace || 'bambu_build_plate')
+    const meta = BAMBU_FACE_META.find(f => f.id === faceId) || BAMBU_FACE_META[0]
+    const hubCard = cards[faceId] || cards.bambu_build_plate || (d?.deskCard?.layout && isBambuFaceLayout(d.deskCard.layout) ? d.deskCard : null)
+    let telemetry
+    if (!d?.isLive) {
+      telemetry = demoBambuTelemetry(0)
+    } else if (hubCard?.telemetry) {
+      telemetry = normalizeBambuTelemetry(hubCard.telemetry) || { missing: true }
+    } else {
+      telemetry = { missing: true }
+    }
+    const value = telemetry.missing ? 'No data' : (telemetry.idle ? 'Idle' : telemetry.pct + '%')
+    const rows = telemetry.missing
+      ? [['Bambu X2D', 'Offline']]
+      : [
+          ['Phase', telemetry.phase + ' · ' + telemetry.eta],
+          ['Noz / Bed', telemetry.nozzle + '°C · ' + telemetry.bed + '°C'],
+          ['Layer / AMS', telemetry.layer + '/' + telemetry.total + ' · ' + telemetry.source]
+        ]
+    return {
+      title: String(recipe?.title || '').trim().slice(0, 24) || meta.name,
+      tag: d?.isLive ? 'LIVE' : 'SIM',
+      value,
+      tone: telemetry.held ? 4 : 1,
+      bars: telemetry.missing ? [] : (telemetry.hot || []).slice(-16),
+      rows,
+      ttlSec: 45,
+      ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
+      mode: 'bambuface',
       faceId,
       layout: faceId,
       telemetry

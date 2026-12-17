@@ -118,6 +118,129 @@ int main(int argc, char **argv)
         snprintf(p, sizeof(p), "%s/missing.ppm", out_dir);
         write_ppm(p, s_fb);
     }
-    printf("Mac telemetry 240x240 face renderer host tests passed (6 layouts + missing + port bar)\n");
+
+    assert(jetkvm_mac_face_from_name("bambu_build_plate") == JETKVM_BAMBU_FACE_BUILD_PLATE);
+    assert(jetkvm_mac_face_from_name("unraid_array_bay") == JETKVM_UNRAID_FACE_ARRAY_BAY);
+    uint8_t f0 = 0, l0 = 0;
+    jetkvm_face_family_bounds(JETKVM_BAMBU_FACE_SPOOL_RACK, &f0, &l0);
+    assert(f0 == JETKVM_BAMBU_FACE_BUILD_PLATE && l0 == JETKVM_BAMBU_FACE_JOB_TICKET);
+    jetkvm_face_family_bounds(JETKVM_UNRAID_FACE_TOPOLOGY, &f0, &l0);
+    assert(f0 == JETKVM_UNRAID_FACE_ARRAY_BAY && l0 == JETKVM_UNRAID_FACE_STRIP_CHART);
+
+    jetkvm_screen_mac_telemetry_t tb;
+    memset(&tb, 0, sizeof(tb));
+    tb.port_status_set = true;
+    tb.hdmi_state = 1;
+    tb.usb_state = 1;
+    tb.sessions = 1;
+    tb.tick = 4;
+    tb.bambu.pct = 68;
+    tb.bambu.layer = 272;
+    tb.bambu.total_layers = 400;
+    tb.bambu.z_tenths = 544;
+    tb.bambu.nozzle_c = 220;
+    tb.bambu.right_c = 38;
+    tb.bambu.bed_c = 60;
+    tb.bambu.chamber_c = 34;
+    tb.bambu.active_spool = 1;
+    tb.bambu.humidity = 15;
+    snprintf(tb.bambu.job, sizeof(tb.bambu.job), "Ribbed vase");
+    snprintf(tb.bambu.phase, sizeof(tb.bambu.phase), "Printing");
+    snprintf(tb.bambu.eta, sizeof(tb.bambu.eta), "41m left");
+    snprintf(tb.bambu.time_str, sizeof(tb.bambu.time_str), "41m");
+    snprintf(tb.bambu.elapsed, sizeof(tb.bambu.elapsed), "2h 26m");
+    snprintf(tb.bambu.material, sizeof(tb.bambu.material), "PLA");
+    snprintf(tb.bambu.source, sizeof(tb.bambu.source), "A2");
+    static const uint32_t sp_cols[4] = { 0xb699ffU, 0x56db84U, 0xfb644aU, 0xfbefcfU };
+    static const uint8_t sp_lvls[4] = { 57, 74, 83, 28 };
+    for (int i = 0; i < 4; ++i) {
+        snprintf(tb.bambu.spools[i].slot, sizeof(tb.bambu.spools[i].slot), "A%d", i + 1);
+        snprintf(tb.bambu.spools[i].material, sizeof(tb.bambu.spools[i].material), "PLA");
+        tb.bambu.spools[i].color_hex = sp_cols[i];
+        tb.bambu.spools[i].level = sp_lvls[i];
+        tb.bambu.spools[i].has_level = true;
+    }
+    tb.bambu.hist_count = 60;
+    for (int i = 0; i < 60; ++i) {
+        tb.bambu.hist_hot[i] = (uint16_t)(218 + (i % 5));
+        tb.bambu.hist_aux[i] = (uint16_t)(36 + (i % 4));
+        tb.bambu.hist_plate[i] = (uint16_t)(59 + (i % 3));
+        tb.bambu.hist_air[i] = (uint16_t)(33 + (i % 3));
+    }
+    for (uint8_t layout = JETKVM_BAMBU_FACE_BUILD_PLATE; layout <= JETKVM_BAMBU_FACE_JOB_TICKET; ++layout) {
+        tb.layout = layout;
+        tb.missing = false;
+        jetkvm_screen_mac_face_render(s_fb, &tb);
+        uint16_t bar_bg = s_fb[0];
+        uint16_t body_bg = s_fb[239 * 240 + 239];
+        assert(count_non_bg(s_fb, bar_bg, 0, 0, 240, 35) > 200);
+        assert(count_non_bg(s_fb, body_bg, 0, 36, 240, 240) > 1500);
+        if (out_dir != NULL) {
+            char p[256];
+            snprintf(p, sizeof(p), "%s/%s.ppm", out_dir, jetkvm_mac_face_name(layout));
+            write_ppm(p, s_fb);
+        }
+    }
+
+    jetkvm_screen_mac_telemetry_t tu;
+    memset(&tu, 0, sizeof(tu));
+    tu.port_status_set = true;
+    tu.hdmi_state = 1;
+    tu.usb_state = 1;
+    tu.sessions = 0;
+    tu.unraid.cpu = 12;
+    tu.unraid.ram = 56;
+    tu.unraid.capacity = 82;
+    tu.unraid.used_tb_tenths = 898;
+    tu.unraid.total_tb_tenths = 1091;
+    tu.unraid.running = 47;
+    tu.unraid.total_containers = 82;
+    snprintf(tu.unraid.host, sizeof(tu.unraid.host), "Alexandria");
+    tu.unraid.disk_count = 4;
+    static const char *const dlbls[4] = { "ARR", "SCR", "SYS", "USB" };
+    static const uint8_t dpcts[4] = { 82, 49, 45, 14 };
+    for (int i = 0; i < 4; ++i) {
+        snprintf(tu.unraid.disks[i].label, sizeof(tu.unraid.disks[i].label), "%s", dlbls[i]);
+        tu.unraid.disks[i].pct = dpcts[i];
+    }
+    for (int i = 0; i < 16; ++i) {
+        tu.unraid.cells[i] = i < 9 ? 1U : 0U;
+    }
+    tu.unraid.net_present = true;
+    tu.unraid.down_mbps_tenths = 258;
+    tu.unraid.up_mbps_tenths = 126;
+    tu.unraid.net_bound_mbps = 50;
+    tu.unraid.hist_count = 60;
+    for (int i = 0; i < 60; ++i) {
+        tu.unraid.hist_cpu[i] = (uint8_t)(10 + (i * 13) % 45);
+        tu.unraid.hist_ram[i] = (uint8_t)(54 + (i % 6));
+        tu.unraid.hist_rx_tenths[i] = (uint16_t)(40 + (i * 23) % 280);
+        tu.unraid.hist_tx_tenths[i] = (uint16_t)(15 + (i * 11) % 140);
+    }
+    for (uint8_t layout = JETKVM_UNRAID_FACE_ARRAY_BAY; layout <= JETKVM_UNRAID_FACE_STRIP_CHART; ++layout) {
+        tu.layout = layout;
+        tu.missing = false;
+        jetkvm_screen_mac_face_render(s_fb, &tu);
+        uint16_t bar_bg = s_fb[0];
+        uint16_t body_bg = s_fb[239 * 240 + 239];
+        assert(count_non_bg(s_fb, bar_bg, 0, 0, 240, 35) > 200);
+        assert(count_non_bg(s_fb, body_bg, 0, 36, 240, 240) > 1500);
+        if (out_dir != NULL) {
+            char p[256];
+            snprintf(p, sizeof(p), "%s/%s.ppm", out_dir, jetkvm_mac_face_name(layout));
+            write_ppm(p, s_fb);
+        }
+    }
+
+    tu.layout = JETKVM_UNRAID_FACE_ARRAY_BAY;
+    tu.missing = true;
+    jetkvm_screen_mac_face_render(s_fb, &tu);
+    assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
+    tb.layout = JETKVM_BAMBU_FACE_BUILD_PLATE;
+    tb.missing = true;
+    jetkvm_screen_mac_face_render(s_fb, &tb);
+    assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
+
+    printf("Native 240x240 face renderer host tests passed (18 layouts + missing + port bar)\n");
     return 0;
 }

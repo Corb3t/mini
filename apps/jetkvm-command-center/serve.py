@@ -1451,7 +1451,10 @@ class JetKVMDeviceSession:
             "activate": bool(activate),
         }
         layout = str(card.get("layout") or "").strip().lower()
-        if layout in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic"):
+        mac_layouts = ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic")
+        bambu_layouts = ("bambu_build_plate", "bambu_time_dial", "bambu_thermals", "bambu_spool_rack", "bambu_layer_stack", "bambu_job_ticket")
+        unraid_layouts = ("unraid_array_bay", "unraid_container_wall", "unraid_airwaves", "unraid_load_rings", "unraid_topology", "unraid_strip_chart")
+        if layout in mac_layouts:
             payload["layout"] = layout
             raw_tel = card.get("telemetry")
             if isinstance(raw_tel, dict):
@@ -1479,6 +1482,11 @@ class JetKVMDeviceSession:
                         for k in ("cpu", "ram", "down", "up", "net", "agents", "calls")
                     }
                 payload["telemetry"] = tel_out
+        elif layout in bambu_layouts or layout in unraid_layouts:
+            payload["layout"] = layout
+            raw_tel = card.get("telemetry")
+            if isinstance(raw_tel, dict):
+                payload["telemetry"] = dict(raw_tel)
         return payload
 
     def push_display_card(self, card: dict, activate: bool, token: str) -> dict:
@@ -2119,7 +2127,14 @@ class LiveFleetHub:
             return None
         clamped = JetKVMDeviceSession.clamp_desk_card_payload(raw, activate=False)
         layout = clamped.get("layout")
-        eff_mode = "macface" if layout else mode
+        if layout and layout.startswith("unraid_"):
+            eff_mode = "unraidface"
+        elif layout and layout.startswith("bambu_"):
+            eff_mode = "bambuface"
+        elif layout:
+            eff_mode = "macface"
+        else:
+            eff_mode = mode
         eff_face = layout if layout else face_id
         out = {
             "title": clamped["title"],
@@ -2535,6 +2550,12 @@ class LiveFleetHub:
         if mode == "macface":
             clean_face = face_id or "pulse"
             pin_face = clean_face if clean_face.startswith("mac_") else f"mac_{clean_face}"
+        elif mode == "unraidface":
+            clean_face = face_id or "unraid_array_bay"
+            pin_face = clean_face if clean_face.startswith("unraid_") else f"unraid_{clean_face}"
+        elif mode == "bambuface":
+            clean_face = face_id or "bambu_build_plate"
+            pin_face = clean_face if clean_face.startswith("bambu_") else f"bambu_{clean_face}"
         elif mode == "deskhub":
             pin_face = face_id or "auto"
         else:
@@ -2692,6 +2713,26 @@ class LiveFleetHub:
                         if base_card:
                             base_card["layout"] = layout_id
                             base_card["mode"] = "macface"
+                            base_card["faceId"] = layout_id
+                            snap["deskCard"] = base_card
+                            self.poll_snapshots[did] = snap
+                    elif wmode in ("unraidface", "bambuface"):
+                        valid_set = (
+                            ("unraid_array_bay", "unraid_container_wall", "unraid_airwaves", "unraid_load_rings", "unraid_topology", "unraid_strip_chart")
+                            if wmode == "unraidface"
+                            else ("bambu_build_plate", "bambu_time_dial", "bambu_thermals", "bambu_spool_rack", "bambu_layer_stack", "bambu_job_ticket")
+                        )
+                        layout_id = wface if wface in valid_set else valid_set[0]
+                        active_auto = self._active_desk_hub_card(dev)
+                        if active_auto and active_auto.get("layout") in valid_set and active_auto["layout"] != layout_id:
+                            layout_id = str(active_auto["layout"])
+                            ov_mut = dict(self.overrides.get(did) or {})
+                            ov_mut["widgetFaceId"] = layout_id
+                            self.overrides[did] = ov_mut
+                        base_card = dict(self.desk_hub_cards.get(layout_id) or self.desk_hub_cards.get(valid_set[0]) or custom or {})
+                        if base_card:
+                            base_card["layout"] = layout_id
+                            base_card["mode"] = wmode
                             base_card["faceId"] = layout_id
                             snap["deskCard"] = base_card
                             self.poll_snapshots[did] = snap
@@ -3338,9 +3379,15 @@ class LiveFleetHub:
 
         if action_type == "livePushDisplayCard":
             raw_mode = str(body.get("mode") or "custom")
-            norm_mode = raw_mode if raw_mode in ("deskhub", "ondevice", "composite", "macface") else "custom"
+            norm_mode = raw_mode if raw_mode in ("deskhub", "ondevice", "composite", "macface", "unraidface", "bambuface") else "custom"
             raw_face = str(body.get("faceId") or "")
-            norm_face = raw_face or ("auto" if norm_mode == "deskhub" else ("link" if norm_mode == "ondevice" else ("pulse" if norm_mode == "macface" else norm_mode)))
+            norm_face = raw_face or (
+                "auto" if norm_mode == "deskhub"
+                else ("link" if norm_mode == "ondevice"
+                      else ("pulse" if norm_mode == "macface"
+                            else ("unraid_array_bay" if norm_mode == "unraidface"
+                                  else ("bambu_build_plate" if norm_mode == "bambuface" else norm_mode))))
+            )
             in_card = body.get("card") if isinstance(body.get("card"), dict) else {}
             in_recipe = body.get("recipe") if isinstance(body.get("recipe"), dict) else None
 
@@ -3366,6 +3413,29 @@ class LiveFleetHub:
                     base_c["layout"] = layout_id
                     if "telemetry" not in base_c:
                         base_c["telemetry"] = in_card.get("telemetry") or {"missing": True, "cpu": 0, "ram": 0, "down": 0, "up": 0, "net": 0, "agents": 0, "calls": 0}
+                    resolved = base_c
+                elif norm_mode in ("unraidface", "bambuface"):
+                    valid_set = (
+                        ("unraid_array_bay", "unraid_container_wall", "unraid_airwaves", "unraid_load_rings", "unraid_topology", "unraid_strip_chart")
+                        if norm_mode == "unraidface"
+                        else ("bambu_build_plate", "bambu_time_dial", "bambu_thermals", "bambu_spool_rack", "bambu_layer_stack", "bambu_job_ticket")
+                    )
+                    layout_id = norm_face if norm_face in valid_set else valid_set[0]
+                    source = self.desk_hub_cards.get(layout_id) or self.desk_hub_cards.get(valid_set[0])
+                    base_c = dict(source) if source else (self._normalize_card_model(in_card, norm_mode, layout_id) or {})
+                    base_c.setdefault("title", str(in_card.get("title") or layout_id.replace("_", " ").title())[:24])
+                    base_c.setdefault("value", str(in_card.get("value") or "--")[:18])
+                    base_c.setdefault("tone", 1)
+                    base_c.setdefault("bars", [])
+                    base_c.setdefault("rows", [])
+                    base_c["tag"] = "LIVE"
+                    base_c["ttlSec"] = 45
+                    base_c["ageSec"] = 0
+                    base_c["mode"] = norm_mode
+                    base_c["faceId"] = layout_id
+                    base_c["layout"] = layout_id
+                    if "telemetry" not in base_c:
+                        base_c["telemetry"] = in_card.get("telemetry") or {"missing": True}
                     resolved = base_c
                 elif norm_mode == "deskhub":
                     source = (
@@ -4219,6 +4289,27 @@ def run_self_test() -> None:
             assert m_dc["telemetry"]["cpu"] == 42.0
             assert m_dc["telemetry"]["down"] == 12.4
             assert m_dc["telemetry"]["calls"] == 22
+
+            unraid_payload = json.dumps(
+                {
+                    "type": "livePushDisplayCard",
+                    "id": d0["id"],
+                    "mode": "unraidface",
+                    "faceId": "unraid_array_bay",
+                    "card": {
+                        "title": "Array Bay",
+                        "value": "82% Array",
+                        "layout": "unraid_array_bay",
+                        "telemetry": {"host": "Alexandria", "cpu": 12, "ram": 56, "used_tb": 89.8, "total_tb": 109.1, "capacity": 82, "running": 47, "total": 82},
+                    },
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=unraid_payload, headers={"Content-Type": "application/json"})
+            u_resp = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert u_resp["ok"] is True
+            u_dc = u_resp["fleet"]["devices"][0]["deskCard"]
+            assert u_dc["layout"] == "unraid_array_bay"
+            assert u_dc["telemetry"]["running"] == 47
             conn.close()
         finally:
             web_srv.shutdown()

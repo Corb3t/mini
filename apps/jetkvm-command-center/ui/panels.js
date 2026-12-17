@@ -5,6 +5,7 @@ import { icon } from './icons.js'
 import { Indicator, Snapshot, Actions } from './views.js'
 import { Display } from './displays.js'
 import { MAC_FACE_META, isMacFaceLayout } from './mac_faces.js'
+import { BAMBU_FACE_META, UNRAID_FACE_META, isBambuFaceLayout, isUnraidFaceLayout } from './homelab_faces.js'
 import {
   age,
   ageSeconds,
@@ -503,9 +504,18 @@ function padRowBindings(rows) {
 
 function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, busyOp, liveCtrl, totalLcdPages, go }) {
   const isMacHost = d.screen === 'mac' || /mac/i.test(d.name || '') || /mac/i.test(d.os || '')
+  const isUnraidHost = d.screen === 'unraid' || /alexandria|unraid/i.test(d.name || '') || /unraid/i.test(d.os || '')
+  const nativePresetForLayout = layout => {
+    if (!layout) return null
+    if (isMacFaceLayout(layout)) return 'macface:' + layout
+    if (isUnraidFaceLayout(layout)) return 'unraidface:' + layout
+    if (isBambuFaceLayout(layout)) return 'bambuface:' + layout
+    return null
+  }
   const inferInitialRecipe = () => {
-    if (d.deskCard?.layout && isMacFaceLayout(d.deskCard.layout)) {
-      const base = recipeForPreset(d, 'macface:' + d.deskCard.layout, deskHubCards)
+    const activeNative = nativePresetForLayout(d.deskCard?.layout)
+    if (activeNative) {
+      const base = recipeForPreset(d, activeNative, deskHubCards)
       return { ...base, rows: padRowBindings(base.rows) }
     }
     if (d.widgetRecipe && d.widgetRecipe.primaryPoint) {
@@ -522,6 +532,8 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
       ? d.widgetMode + ':' + d.widgetFaceId
       : d.deskCard?.mode && d.deskCard.mode !== 'custom'
       ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
+      : isUnraidHost && (!d.isLive || deskHubConnected)
+      ? 'unraidface:unraid_array_bay'
       : isMacHost && (!d.isLive || deskHubConnected)
       ? 'macface:pulse'
       : d.isLive && !deskHubConnected
@@ -558,8 +570,8 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   }, [deskHubConnected])
 
   useLayoutEffect(() => {
-    if (!userTouched.value && d.deskCard?.layout && isMacFaceLayout(d.deskCard.layout)) {
-      const want = 'macface:' + d.deskCard.layout
+    const want = nativePresetForLayout(d.deskCard?.layout)
+    if (!userTouched.value && want) {
       if (presetKey.value !== want) {
         const next = recipeForPreset(d, want, deskHubCards)
         presetKey.value = next.preset
@@ -607,7 +619,7 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
     if ((d.lcdPage || 0) !== 0) {
       go('setLcdPage', { id: d.id, page: 0 })
     }
-    if (nextKey.startsWith('macface:') && d.isLive && online(d) && !needsAuth) {
+    if ((nextKey.startsWith('macface:') || nextKey.startsWith('unraidface:') || nextKey.startsWith('bambuface:')) && d.isLive && online(d) && !needsAuth) {
       const nextRecipe = {
         preset: next.preset,
         title: next.title || '',
@@ -657,8 +669,25 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const curPage = (d.lcdPage || 0) % totalLcdPages
   const showWidgetPreview = lcdTab.value === 'widget' && curPage === 0
 
+  const isNativeMode = curMode === 'macface' || curMode === 'unraidface' || curMode === 'bambuface'
+  const activeChipFamily = curMode === 'macface'
+    ? { mode: 'macface', label: 'Mac mini 240x240 telemetry layouts', items: MAC_FACE_META }
+    : curMode === 'unraidface'
+    ? { mode: 'unraidface', label: 'Unraid Homelab 240x240 layouts', items: UNRAID_FACE_META }
+    : curMode === 'bambuface'
+    ? { mode: 'bambuface', label: 'Bambu Lab X2D 240x240 layouts', items: BAMBU_FACE_META }
+    : isUnraidHost
+    ? { mode: 'unraidface', label: 'Unraid Homelab 240x240 layouts', items: UNRAID_FACE_META }
+    : isMacHost
+    ? { mode: 'macface', label: 'Mac mini 240x240 telemetry layouts', items: MAC_FACE_META }
+    : null
+
   const syncSummary = curMode === 'macface'
     ? (d.isLive ? (deskHubConnected ? 'Mac mini · 2s live telemetry' : 'Desk Hub offline · Missing state') : 'Simulated 240×240 telemetry')
+    : curMode === 'unraidface'
+    ? (d.isLive ? (deskHubConnected ? 'Unraid Homelab · live telemetry' : 'Desk Hub offline · Missing state') : 'Simulated Unraid 240×240')
+    : curMode === 'bambuface'
+    ? (d.isLive ? (deskHubConnected ? 'Bambu Lab X2D · live telemetry' : 'Desk Hub offline · Missing state') : 'Simulated Bambu 240×240')
     : curMode === 'deskhub'
     ? (d.isLive ? (deskHubConnected ? 'Desk Hub · 15s live sync' : 'Desk Hub offline') : 'Simulated Desk Hub feed')
     : curMode === 'ondevice'
@@ -720,28 +749,28 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
           <label class="widget-field">
             <span class="widget-lbl">Header</span>
             <input type="text" aria-label="Widget header" maxlength="24"
-              disabled=${curMode === 'macface'}
+              disabled=${isNativeMode}
               placeholder=${autoHeader} value=${titleDraft.value}
               onInput=${e => { userTouched.value = true; titleDraft.value = e.currentTarget.value }} />
           </label>
         </div>
 
-        ${(curMode === 'macface' || isMacHost) && html`
-          <div class="macface-chip-grid" role="group" aria-label="Mac mini 240x240 telemetry layouts">
-            ${MAC_FACE_META.map(f => {
-              const active = curMode === 'macface' && curFace === f.id
+        ${activeChipFamily && html`
+          <div class="macface-chip-grid" role="group" aria-label=${activeChipFamily.label}>
+            ${activeChipFamily.items.map(f => {
+              const active = curMode === activeChipFamily.mode && curFace === f.id
               return html`<button type="button" key=${f.id} class=${'macface-chip' + (active ? ' active' : '')}
                 aria-pressed=${active}
-                onClick=${() => applyTemplate('macface:' + f.id)}>
+                onClick=${() => applyTemplate(activeChipFamily.mode + ':' + f.id)}>
                 <span class="macface-num">${f.num}</span> ${f.name}
               </button>`
             })}
           </div>
         `}
 
-        ${curMode === 'macface' ? html`
+        ${isNativeMode ? html`
           <div class="widget-simple-card">
-            <p class="caption widget-simple-lead">${(MAC_FACE_META.find(f => f.id === curFace) || MAC_FACE_META[0]).guide} Bottom physical button cycles all 6 faces on the Mini.</p>
+            <p class="caption widget-simple-lead">${((activeChipFamily?.items || MAC_FACE_META).find(f => f.id === curFace) || (activeChipFamily?.items || MAC_FACE_META)[0]).guide} Bottom physical button cycles all 6 faces on the Mini.</p>
             <div class="widget-summary-list">
               ${(draftCard.rows || []).map(([k, v]) => html`
                 <div class="row widget-summary-row" key=${k}>

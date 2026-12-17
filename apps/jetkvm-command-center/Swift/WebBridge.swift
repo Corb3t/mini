@@ -404,7 +404,10 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 return ["\(pair[0])", "\(pair[1])"]
             }
             let layout = (cObj["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let telemetry = MacDisplayTelemetry.parse(cObj["telemetry"] as? [String: Any])
+            let rawTelObj = cObj["telemetry"] as? [String: Any]
+            let isHomelabLayout = layout.map { DeskCardWidget.bambuFaceLayouts.contains($0) || DeskCardWidget.unraidFaceLayouts.contains($0) } ?? false
+            let telemetry = isHomelabLayout ? nil : MacDisplayTelemetry.parse(rawTelObj)
+            let rawTelemetry = isHomelabLayout ? rawTelObj?.mapValues(JSONValue.fromAny) : nil
             let card = DeskCardWidget(
                 title: title,
                 tag: tag,
@@ -417,7 +420,8 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 mode: mode,
                 faceId: faceId,
                 layout: (layout?.isEmpty == false) ? layout : nil,
-                telemetry: telemetry
+                telemetry: telemetry,
+                rawTelemetry: rawTelemetry
             )
             var parsedRecipe: DeskWidgetRecipe?
             if let rObj = body["recipe"] as? [String: Any],

@@ -505,6 +505,71 @@ struct MacDisplayTelemetry: Codable, Equatable, Sendable {
     }
 }
 
+enum JSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([JSONValue].self) {
+            self = .array(arr)
+        } else if let obj = try? container.decode([String: JSONValue].self) {
+            self = .object(obj)
+        } else {
+            self = .null
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let b): try container.encode(b)
+        case .number(let n): try container.encode(n)
+        case .string(let s): try container.encode(s)
+        case .array(let arr): try container.encode(arr)
+        case .object(let obj): try container.encode(obj)
+        }
+    }
+
+    static func fromAny(_ any: Any) -> JSONValue {
+        if any is NSNull { return .null }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return .bool(n.boolValue)
+            }
+            return .number(n.doubleValue)
+        }
+        if let s = any as? String { return .string(s) }
+        if let arr = any as? [Any] { return .array(arr.map(fromAny)) }
+        if let dict = any as? [String: Any] { return .object(dict.mapValues(fromAny)) }
+        return .null
+    }
+
+    func toAny() -> Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let b): return b
+        case .number(let n): return n
+        case .string(let s): return s
+        case .array(let arr): return arr.map { $0.toAny() }
+        case .object(let obj): return obj.mapValues { $0.toAny() }
+        }
+    }
+}
+
 struct DeskCardWidget: Codable, Equatable, Sendable {
     var title: String
     var tag: String
@@ -520,10 +585,112 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
     var statusTag: String?
     var layout: String? = nil
     var telemetry: MacDisplayTelemetry? = nil
+    var rawTelemetry: [String: JSONValue]? = nil
 
     static let macFaceLayouts: Set<String> = [
         "pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic"
     ]
+    static let bambuFaceLayouts: Set<String> = [
+        "bambu_build_plate", "bambu_time_dial", "bambu_thermals",
+        "bambu_spool_rack", "bambu_layer_stack", "bambu_job_ticket"
+    ]
+    static let unraidFaceLayouts: Set<String> = [
+        "unraid_array_bay", "unraid_container_wall", "unraid_airwaves",
+        "unraid_load_rings", "unraid_topology", "unraid_strip_chart"
+    ]
+    static let allNativeFaceLayouts: Set<String> = macFaceLayouts.union(bambuFaceLayouts).union(unraidFaceLayouts)
+
+    static func nativeMode(forLayout layout: String?) -> String? {
+        guard let l = layout?.trimmingCharacters(in: .whitespacesAndNewlines), !l.isEmpty else { return nil }
+        if macFaceLayouts.contains(l) { return "macface" }
+        if bambuFaceLayouts.contains(l) { return "bambuface" }
+        if unraidFaceLayouts.contains(l) { return "unraidface" }
+        return nil
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, tag, value, tone, bars, rows, ttlSec, ageSec, mode, faceId, allRows, statusTag, layout, telemetry
+    }
+
+    init(
+        title: String,
+        tag: String,
+        value: String,
+        tone: Int,
+        bars: [Int],
+        rows: [[String]],
+        ttlSec: Int,
+        ageSec: Int,
+        mode: String? = nil,
+        faceId: String? = nil,
+        allRows: [[String]]? = nil,
+        statusTag: String? = nil,
+        layout: String? = nil,
+        telemetry: MacDisplayTelemetry? = nil,
+        rawTelemetry: [String: JSONValue]? = nil
+    ) {
+        self.title = title
+        self.tag = tag
+        self.value = value
+        self.tone = tone
+        self.bars = bars
+        self.rows = rows
+        self.ttlSec = ttlSec
+        self.ageSec = ageSec
+        self.mode = mode
+        self.faceId = faceId
+        self.allRows = allRows
+        self.statusTag = statusTag
+        self.layout = layout
+        self.telemetry = telemetry
+        self.rawTelemetry = rawTelemetry
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decode(String.self, forKey: .title)
+        tag = try c.decode(String.self, forKey: .tag)
+        value = try c.decode(String.self, forKey: .value)
+        tone = try c.decode(Int.self, forKey: .tone)
+        bars = try c.decode([Int].self, forKey: .bars)
+        rows = try c.decode([[String]].self, forKey: .rows)
+        ttlSec = try c.decode(Int.self, forKey: .ttlSec)
+        ageSec = try c.decode(Int.self, forKey: .ageSec)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        faceId = try c.decodeIfPresent(String.self, forKey: .faceId)
+        allRows = try c.decodeIfPresent([[String]].self, forKey: .allRows)
+        statusTag = try c.decodeIfPresent(String.self, forKey: .statusTag)
+        layout = try c.decodeIfPresent(String.self, forKey: .layout)
+        if let l = layout, Self.bambuFaceLayouts.contains(l) || Self.unraidFaceLayouts.contains(l) {
+            telemetry = nil
+            rawTelemetry = try c.decodeIfPresent([String: JSONValue].self, forKey: .telemetry)
+        } else {
+            telemetry = try c.decodeIfPresent(MacDisplayTelemetry.self, forKey: .telemetry)
+            rawTelemetry = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(title, forKey: .title)
+        try c.encode(tag, forKey: .tag)
+        try c.encode(value, forKey: .value)
+        try c.encode(tone, forKey: .tone)
+        try c.encode(bars, forKey: .bars)
+        try c.encode(rows, forKey: .rows)
+        try c.encode(ttlSec, forKey: .ttlSec)
+        try c.encode(ageSec, forKey: .ageSec)
+        try c.encodeIfPresent(mode, forKey: .mode)
+        try c.encodeIfPresent(faceId, forKey: .faceId)
+        try c.encodeIfPresent(allRows, forKey: .allRows)
+        try c.encodeIfPresent(statusTag, forKey: .statusTag)
+        try c.encodeIfPresent(layout, forKey: .layout)
+        if let rawTelemetry, !(layout.map { Self.macFaceLayouts.contains($0) } ?? false) {
+            try c.encode(rawTelemetry, forKey: .telemetry)
+        } else {
+            try c.encodeIfPresent(telemetry, forKey: .telemetry)
+        }
+    }
 
     func clampedWirePayload(activate: Bool) -> [String: Any] {
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
@@ -553,7 +720,9 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
         ]
         if let layout = layout?.trimmingCharacters(in: .whitespacesAndNewlines), !layout.isEmpty {
             payload["layout"] = layout
-            if let telemetry {
+            if let rawTelemetry, !Self.macFaceLayouts.contains(layout) {
+                payload["telemetry"] = rawTelemetry.mapValues { $0.toAny() }
+            } else if let telemetry {
                 payload["telemetry"] = telemetry.wireDict()
             }
         }

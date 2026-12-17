@@ -1,19 +1,9 @@
 #include "jetkvm_screen_mac_faces.h"
+#include "jetkvm_screen_face_draw.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-
-#ifdef JETKVM_MAC_FACES_HOST_TEST
-#include "mac_faces_host_lvgl.h"
-#else
-#include "lvgl.h"
-#include "ui/fonts.h"
-#endif
-
-LV_FONT_DECLARE(ui_font_font_bold20);
-LV_FONT_DECLARE(ui_font_display_bold34);
-LV_FONT_DECLARE(ui_font_display_bold46);
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -59,6 +49,42 @@ uint8_t jetkvm_mac_face_from_name(const char *name)
     if (strcmp(name, "mosaic") == 0 || strcmp(name, "mac_mosaic") == 0) {
         return JETKVM_MAC_FACE_MOSAIC;
     }
+    if (strcmp(name, "bambu_build_plate") == 0) {
+        return JETKVM_BAMBU_FACE_BUILD_PLATE;
+    }
+    if (strcmp(name, "bambu_time_dial") == 0) {
+        return JETKVM_BAMBU_FACE_TIME_DIAL;
+    }
+    if (strcmp(name, "bambu_thermals") == 0) {
+        return JETKVM_BAMBU_FACE_THERMALS;
+    }
+    if (strcmp(name, "bambu_spool_rack") == 0) {
+        return JETKVM_BAMBU_FACE_SPOOL_RACK;
+    }
+    if (strcmp(name, "bambu_layer_stack") == 0) {
+        return JETKVM_BAMBU_FACE_LAYER_STACK;
+    }
+    if (strcmp(name, "bambu_job_ticket") == 0) {
+        return JETKVM_BAMBU_FACE_JOB_TICKET;
+    }
+    if (strcmp(name, "unraid_array_bay") == 0) {
+        return JETKVM_UNRAID_FACE_ARRAY_BAY;
+    }
+    if (strcmp(name, "unraid_container_wall") == 0) {
+        return JETKVM_UNRAID_FACE_CONTAINER_WALL;
+    }
+    if (strcmp(name, "unraid_airwaves") == 0) {
+        return JETKVM_UNRAID_FACE_AIRWAVES;
+    }
+    if (strcmp(name, "unraid_load_rings") == 0) {
+        return JETKVM_UNRAID_FACE_LOAD_RINGS;
+    }
+    if (strcmp(name, "unraid_topology") == 0) {
+        return JETKVM_UNRAID_FACE_TOPOLOGY;
+    }
+    if (strcmp(name, "unraid_strip_chart") == 0) {
+        return JETKVM_UNRAID_FACE_STRIP_CHART;
+    }
     return JETKVM_MAC_FACE_NONE;
 }
 
@@ -71,8 +97,38 @@ const char *jetkvm_mac_face_name(uint8_t layout)
     case JETKVM_MAC_FACE_TRAFFIC: return "traffic";
     case JETKVM_MAC_FACE_AGENT_WATCH: return "agent_watch";
     case JETKVM_MAC_FACE_MOSAIC: return "mosaic";
+    case JETKVM_BAMBU_FACE_BUILD_PLATE: return "bambu_build_plate";
+    case JETKVM_BAMBU_FACE_TIME_DIAL: return "bambu_time_dial";
+    case JETKVM_BAMBU_FACE_THERMALS: return "bambu_thermals";
+    case JETKVM_BAMBU_FACE_SPOOL_RACK: return "bambu_spool_rack";
+    case JETKVM_BAMBU_FACE_LAYER_STACK: return "bambu_layer_stack";
+    case JETKVM_BAMBU_FACE_JOB_TICKET: return "bambu_job_ticket";
+    case JETKVM_UNRAID_FACE_ARRAY_BAY: return "unraid_array_bay";
+    case JETKVM_UNRAID_FACE_CONTAINER_WALL: return "unraid_container_wall";
+    case JETKVM_UNRAID_FACE_AIRWAVES: return "unraid_airwaves";
+    case JETKVM_UNRAID_FACE_LOAD_RINGS: return "unraid_load_rings";
+    case JETKVM_UNRAID_FACE_TOPOLOGY: return "unraid_topology";
+    case JETKVM_UNRAID_FACE_STRIP_CHART: return "unraid_strip_chart";
     default: return "none";
     }
+}
+
+void jetkvm_face_family_bounds(uint8_t layout, uint8_t *first_out, uint8_t *last_out)
+{
+    uint8_t first = JETKVM_MAC_FACE_NONE;
+    uint8_t last = JETKVM_MAC_FACE_NONE;
+    if (jetkvm_is_mac_face(layout)) {
+        first = JETKVM_MAC_FACE_PULSE;
+        last = JETKVM_MAC_FACE_MOSAIC;
+    } else if (jetkvm_is_bambu_face(layout)) {
+        first = JETKVM_BAMBU_FACE_BUILD_PLATE;
+        last = JETKVM_BAMBU_FACE_JOB_TICKET;
+    } else if (jetkvm_is_unraid_face(layout)) {
+        first = JETKVM_UNRAID_FACE_ARRAY_BAY;
+        last = JETKVM_UNRAID_FACE_STRIP_CHART;
+    }
+    if (first_out != NULL) *first_out = first;
+    if (last_out != NULL) *last_out = last;
 }
 
 static inline uint16_t pack_rgb565(uint8_t r, uint8_t g, uint8_t b)
@@ -1000,6 +1056,257 @@ static void render_mosaic(uint16_t *fb, const jetkvm_screen_mac_telemetry_t *t,
     draw_trace(fb, h_agents, 60, 131.0f, 207.0f, 95.0f, 20.0f, ag_bound, COL_INK, 2.2f, true, true, false);
 }
 
+void jetkvm_fd_clear(uint16_t *fb, uint32_t hex)
+{
+    clear_fb(fb, hex);
+}
+
+void jetkvm_fd_fill_rrect(uint16_t *fb, float x, float y, float w, float h,
+                          float r, uint32_t hex, float opa)
+{
+    fill_rrect(fb, x, y, w, h, r, hex, opa);
+}
+
+void jetkvm_fd_line(uint16_t *fb, float x0, float y0, float x1, float y1,
+                    float width, uint32_t hex, float opa)
+{
+    draw_line_aa(fb, x0, y0, x1, y1, width, hex, opa);
+}
+
+void jetkvm_fd_dashed_line(uint16_t *fb, float x0, float y0, float x1, float y1,
+                           float width, uint32_t hex, float dash_len, float gap_len)
+{
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float total = hypotf(dx, dy);
+    if (total < 0.5f || dash_len <= 0.0f) {
+        return;
+    }
+    float ux = dx / total;
+    float uy = dy / total;
+    float step = dash_len + gap_len;
+    for (float d = 0.0f; d < total; d += step) {
+        float d1 = fminf(total, d + dash_len);
+        draw_line_aa(fb, x0 + ux * d, y0 + uy * d, x0 + ux * d1, y0 + uy * d1, width, hex, 1.0f);
+    }
+}
+
+void jetkvm_fd_dot(uint16_t *fb, float cx, float cy, float r, uint32_t hex)
+{
+    draw_dot_aa(fb, cx, cy, r, hex);
+}
+
+void jetkvm_fd_arc(uint16_t *fb, float cx, float cy, float radius, float stroke_w,
+                   float start_deg, float sweep_deg, uint32_t hex)
+{
+    draw_arc_aa(fb, cx, cy, radius, stroke_w, start_deg, sweep_deg, hex);
+}
+
+void jetkvm_fd_ellipse(uint16_t *fb, float cx, float cy, float rx, float ry,
+                       float stroke_w, uint32_t stroke_hex, bool has_fill, uint32_t fill_hex)
+{
+    if (rx <= 0.5f || ry <= 0.5f) {
+        return;
+    }
+    int x0 = (int)floorf(cx - rx - stroke_w - 1.5f);
+    int y0 = (int)floorf(cy - ry - stroke_w - 1.5f);
+    int x1 = (int)ceilf(cx + rx + stroke_w + 1.5f);
+    int y1 = (int)ceilf(cy + ry + stroke_w + 1.5f);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= W) x1 = W - 1;
+    if (y1 >= H) y1 = H - 1;
+    float half = stroke_w * 0.5f;
+    for (int py = y0; py <= y1; ++py) {
+        float dy = ((float)py + 0.5f - cy) / ry;
+        for (int px = x0; px <= x1; ++px) {
+            float dx = ((float)px + 0.5f - cx) / rx;
+            float n = sqrtf(dx * dx + dy * dy);
+            float scale = fminf(rx, ry);
+            float sd = (n - 1.0f) * scale;
+            if (has_fill && sd < 0.5f) {
+                float fc = clampf_v(0.5f - sd, 0.0f, 1.0f);
+                blend_px(fb, px, py, fill_hex, (uint8_t)(fc * 255.0f + 0.5f));
+            }
+            if (stroke_w > 0.0f) {
+                float sc = clampf_v(0.5f - (fabsf(sd) - half), 0.0f, 1.0f);
+                if (sc > 0.0f) {
+                    blend_px(fb, px, py, stroke_hex, (uint8_t)(sc * 255.0f + 0.5f));
+                }
+            }
+        }
+    }
+}
+
+void jetkvm_fd_diamond(uint16_t *fb, float cx, float cy, float rx, float ry,
+                       float stroke_w, uint32_t stroke_hex, bool has_fill, uint32_t fill_hex)
+{
+    if (rx <= 0.5f || ry <= 0.5f) {
+        return;
+    }
+    if (has_fill) {
+        int y0 = (int)floorf(cy - ry);
+        int y1 = (int)ceilf(cy + ry);
+        if (y0 < 0) y0 = 0;
+        if (y1 >= H) y1 = H - 1;
+        for (int py = y0; py <= y1; ++py) {
+            float t = 1.0f - fabsf((float)py + 0.5f - cy) / ry;
+            if (t <= 0.0f) continue;
+            float hw = rx * t;
+            int x0 = (int)floorf(cx - hw);
+            int x1 = (int)ceilf(cx + hw);
+            if (x0 < 0) x0 = 0;
+            if (x1 >= W) x1 = W - 1;
+            for (int px = x0; px <= x1; ++px) {
+                float edge = hw - fabsf((float)px + 0.5f - cx);
+                float cov = clampf_v(edge + 0.5f, 0.0f, 1.0f);
+                if (cov > 0.0f) {
+                    blend_px(fb, px, py, fill_hex, (uint8_t)(cov * 255.0f + 0.5f));
+                }
+            }
+        }
+    }
+    if (stroke_w > 0.0f) {
+        draw_line_aa(fb, cx - rx, cy, cx, cy - ry, stroke_w, stroke_hex, 1.0f);
+        draw_line_aa(fb, cx, cy - ry, cx + rx, cy, stroke_w, stroke_hex, 1.0f);
+        draw_line_aa(fb, cx + rx, cy, cx, cy + ry, stroke_w, stroke_hex, 1.0f);
+        draw_line_aa(fb, cx, cy + ry, cx - rx, cy, stroke_w, stroke_hex, 1.0f);
+    }
+}
+
+void jetkvm_fd_triangle(uint16_t *fb, float x0, float y0, float x1, float y1,
+                        float x2, float y2, uint32_t hex)
+{
+    int minx = (int)floorf(fminf(x0, fminf(x1, x2))) - 1;
+    int maxx = (int)ceilf(fmaxf(x0, fmaxf(x1, x2))) + 1;
+    int miny = (int)floorf(fminf(y0, fminf(y1, y2))) - 1;
+    int maxy = (int)ceilf(fmaxf(y0, fmaxf(y1, y2))) + 1;
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= W) maxx = W - 1;
+    if (maxy >= H) maxy = H - 1;
+    float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (fabsf(area) < 1e-4f) return;
+    float sgn = area > 0.0f ? 1.0f : -1.0f;
+    for (int py = miny; py <= maxy; ++py) {
+        float fy = (float)py + 0.5f;
+        for (int px = minx; px <= maxx; ++px) {
+            float fx = (float)px + 0.5f;
+            float e0 = ((x1 - x0) * (fy - y0) - (y1 - y0) * (fx - x0)) * sgn;
+            float e1 = ((x2 - x1) * (fy - y1) - (y2 - y1) * (fx - x1)) * sgn;
+            float e2 = ((x0 - x2) * (fy - y2) - (y0 - y2) * (fx - x2)) * sgn;
+            if (e0 >= -0.5f && e1 >= -0.5f && e2 >= -0.5f) {
+                blend_px(fb, px, py, hex, 255U);
+            }
+        }
+    }
+}
+
+void jetkvm_fd_text(uint16_t *fb, const lv_font_t *font, int x, int y_base,
+                    const char *s, uint32_t hex, int align, int letter_space)
+{
+    draw_text_lv(fb, font, x, y_base, s, hex, align, letter_space);
+}
+
+void jetkvm_fd_meter(uint16_t *fb, float x, float y, float w, float h,
+                     int val_pct, uint32_t color, uint32_t track,
+                     int count, float gap)
+{
+    draw_meter(fb, x, y, w, h, val_pct, color, track, count, gap);
+}
+
+void jetkvm_fd_trace(uint16_t *fb, const float *vals, int count,
+                     float x, float y, float w, float h, float max_v,
+                     uint32_t color, float sw, bool area, bool steps, bool end_dot)
+{
+    draw_trace(fb, vals, count, x, y, w, h, max_v, color, sw, area, steps, end_dot);
+}
+
+void jetkvm_fd_icon(uint16_t *fb, jetkvm_fd_icon_t kind, float x, float y,
+                    float size, uint32_t hex, float stroke)
+{
+    if (kind <= JETKVM_FD_ICON_OFFLINE) {
+        draw_icon(fb, (icon_kind_t)kind, x, y, size, hex, stroke);
+        return;
+    }
+    float s = size / 24.0f;
+    float sw = stroke * s;
+    if (sw < 1.2f) sw = 1.2f;
+#define HL(ax, ay, bx, by) draw_line_aa(fb, x + (ax) * s, y + (ay) * s, x + (bx) * s, y + (by) * s, sw, hex, 1.0f)
+    switch (kind) {
+    case JETKVM_FD_ICON_NOZZLE:
+        HL(6, 2, 18, 2); HL(18, 2, 18, 7); HL(18, 7, 6, 7); HL(6, 7, 6, 2);
+        HL(4, 10, 20, 10); HL(20, 10, 20, 15); HL(20, 15, 4, 15); HL(4, 15, 4, 10);
+        HL(8, 15, 11, 20); HL(11, 20, 13, 20); HL(13, 20, 16, 15);
+        HL(12, 21, 12, 22);
+        break;
+    case JETKVM_FD_ICON_BED:
+        HL(2, 19, 22, 19);
+        HL(4, 15, 20, 15);
+        HL(6, 11, 5, 7); HL(5, 7, 7, 3);
+        HL(12, 11, 11, 7); HL(11, 7, 13, 3);
+        HL(18, 11, 17, 7); HL(17, 7, 19, 3);
+        break;
+    case JETKVM_FD_ICON_CHAMBER:
+        HL(8, 5, 8, 13); HL(14, 5, 14, 13);
+        draw_arc_aa(fb, x + 11.0f * s, y + 5.0f * s, 3.0f * s, sw, 180.0f, 180.0f, hex);
+        draw_arc_aa(fb, x + 11.0f * s, y + 16.0f * s, 5.0f * s, sw, 0.0f, 360.0f, hex);
+        HL(11, 9, 11, 17);
+        HL(17, 5, 21, 5); HL(17, 9, 20, 9);
+        break;
+    case JETKVM_FD_ICON_LAYER:
+        HL(2, 7, 12, 2); HL(12, 2, 22, 7); HL(22, 7, 12, 12); HL(12, 12, 2, 7);
+        HL(2, 12, 12, 17); HL(12, 17, 22, 12);
+        HL(2, 17, 12, 22); HL(12, 22, 22, 17);
+        break;
+    case JETKVM_FD_ICON_SPOOL:
+        draw_arc_aa(fb, x + 12.0f * s, y + 12.0f * s, 9.0f * s, sw, 0.0f, 360.0f, hex);
+        draw_arc_aa(fb, x + 12.0f * s, y + 12.0f * s, 3.0f * s, sw, 0.0f, 360.0f, hex);
+        HL(12, 21, 22, 21);
+        break;
+    case JETKVM_FD_ICON_CLOCK:
+        draw_arc_aa(fb, x + 12.0f * s, y + 12.0f * s, 9.5f * s, sw, 0.0f, 360.0f, hex);
+        HL(12, 6, 12, 12); HL(12, 12, 16, 14);
+        break;
+    case JETKVM_FD_ICON_PRINT:
+        HL(4, 20, 4, 4); HL(4, 4, 20, 4); HL(20, 4, 20, 20);
+        HL(1, 21, 23, 21);
+        HL(9, 4, 9, 9); HL(9, 9, 12, 12); HL(12, 12, 15, 9); HL(15, 9, 15, 4);
+        HL(8, 17, 16, 17); HL(10, 14, 14, 14);
+        break;
+    case JETKVM_FD_ICON_WIFI:
+        draw_arc_aa(fb, x + 12.0f * s, y + 20.0f * s, 14.0f * s, sw, -135.0f, 90.0f, hex);
+        draw_arc_aa(fb, x + 12.0f * s, y + 20.0f * s, 9.5f * s, sw, -135.0f, 90.0f, hex);
+        draw_arc_aa(fb, x + 12.0f * s, y + 20.0f * s, 5.0f * s, sw, -135.0f, 90.0f, hex);
+        draw_dot_aa(fb, x + 12.0f * s, y + 20.0f * s, 1.6f * s, hex);
+        break;
+    case JETKVM_FD_ICON_DOCKER:
+        HL(2, 7, 12, 2); HL(12, 2, 22, 7); HL(22, 7, 22, 17); HL(22, 17, 12, 22);
+        HL(12, 22, 2, 17); HL(2, 17, 2, 7);
+        HL(2, 7, 12, 12); HL(12, 12, 22, 7); HL(12, 12, 12, 22);
+        HL(7, 4.5f, 17, 9.5f);
+        break;
+    case JETKVM_FD_ICON_ARRAY:
+        HL(4, 3, 20, 3); HL(20, 3, 22, 13); HL(22, 13, 22, 20); HL(22, 20, 2, 20);
+        HL(2, 20, 2, 13); HL(2, 13, 4, 3);
+        HL(2, 13, 22, 13);
+        draw_dot_aa(fb, x + 6.5f * s, y + 16.5f * s, 1.2f * s, hex);
+        draw_dot_aa(fb, x + 11.0f * s, y + 16.5f * s, 1.2f * s, hex);
+        break;
+    case JETKVM_FD_ICON_TOWER:
+        HL(3, 3, 21, 3); HL(21, 3, 21, 10); HL(21, 10, 3, 10); HL(3, 10, 3, 3);
+        HL(3, 14, 21, 14); HL(21, 14, 21, 21); HL(21, 21, 3, 21); HL(3, 21, 3, 14);
+        draw_dot_aa(fb, x + 6.0f * s, y + 6.5f * s, 1.1f * s, hex);
+        draw_dot_aa(fb, x + 9.0f * s, y + 6.5f * s, 1.1f * s, hex);
+        draw_dot_aa(fb, x + 6.0f * s, y + 17.5f * s, 1.1f * s, hex);
+        draw_dot_aa(fb, x + 9.0f * s, y + 17.5f * s, 1.1f * s, hex);
+        break;
+    default:
+        break;
+    }
+#undef HL
+}
+
 void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
                                    const jetkvm_screen_mac_telemetry_t *t)
 {
@@ -1007,37 +1314,41 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
         return;
     }
     s_clip_h = H;
-    float h_cpu[JETKVM_MAC_HIST_LEN];
-    float h_ram[JETKVM_MAC_HIST_LEN];
-    float h_down[JETKVM_MAC_HIST_LEN];
-    float h_up[JETKVM_MAC_HIST_LEN];
-    float h_net[JETKVM_MAC_HIST_LEN];
-    float h_agents[JETKVM_MAC_HIST_LEN];
-    float h_calls[JETKVM_MAC_HIST_LEN];
-    float bound = 5.0f, net_bound = 5.0f, ag_bound = 4.0f;
-    prepare_series(t, h_cpu, h_ram, h_down, h_up, h_net, h_agents, h_calls,
-                   &bound, &net_bound, &ag_bound);
+    if (jetkvm_is_bambu_face(t->layout) || jetkvm_is_unraid_face(t->layout)) {
+        jetkvm_screen_homelab_face_render(fb_rgb565, t);
+    } else {
+        float h_cpu[JETKVM_MAC_HIST_LEN];
+        float h_ram[JETKVM_MAC_HIST_LEN];
+        float h_down[JETKVM_MAC_HIST_LEN];
+        float h_up[JETKVM_MAC_HIST_LEN];
+        float h_net[JETKVM_MAC_HIST_LEN];
+        float h_agents[JETKVM_MAC_HIST_LEN];
+        float h_calls[JETKVM_MAC_HIST_LEN];
+        float bound = 5.0f, net_bound = 5.0f, ag_bound = 4.0f;
+        prepare_series(t, h_cpu, h_ram, h_down, h_up, h_net, h_agents, h_calls,
+                       &bound, &net_bound, &ag_bound);
 
-    switch (t->layout) {
-    case JETKVM_MAC_FACE_TWIN_DIALS:
-        render_twin_dials(fb_rgb565, t, h_down, h_up, bound);
-        break;
-    case JETKVM_MAC_FACE_CHANNELS:
-        render_channels(fb_rgb565, t, h_cpu, h_ram, h_net, h_agents, net_bound, ag_bound);
-        break;
-    case JETKVM_MAC_FACE_TRAFFIC:
-        render_traffic(fb_rgb565, t, h_down, h_up, bound);
-        break;
-    case JETKVM_MAC_FACE_AGENT_WATCH:
-        render_agent_watch(fb_rgb565, t, h_calls);
-        break;
-    case JETKVM_MAC_FACE_MOSAIC:
-        render_mosaic(fb_rgb565, t, h_cpu, h_net, h_agents, net_bound, ag_bound);
-        break;
-    case JETKVM_MAC_FACE_PULSE:
-    default:
-        render_pulse(fb_rgb565, t, h_cpu, h_agents, ag_bound);
-        break;
+        switch (t->layout) {
+        case JETKVM_MAC_FACE_TWIN_DIALS:
+            render_twin_dials(fb_rgb565, t, h_down, h_up, bound);
+            break;
+        case JETKVM_MAC_FACE_CHANNELS:
+            render_channels(fb_rgb565, t, h_cpu, h_ram, h_net, h_agents, net_bound, ag_bound);
+            break;
+        case JETKVM_MAC_FACE_TRAFFIC:
+            render_traffic(fb_rgb565, t, h_down, h_up, bound);
+            break;
+        case JETKVM_MAC_FACE_AGENT_WATCH:
+            render_agent_watch(fb_rgb565, t, h_calls);
+            break;
+        case JETKVM_MAC_FACE_MOSAIC:
+            render_mosaic(fb_rgb565, t, h_cpu, h_net, h_agents, net_bound, ag_bound);
+            break;
+        case JETKVM_MAC_FACE_PULSE:
+        default:
+            render_pulse(fb_rgb565, t, h_cpu, h_agents, ag_bound);
+            break;
+        }
     }
 
     int8_t hdmi_s = t->port_status_set ? t->hdmi_state : (t->missing ? -1 : 1);
