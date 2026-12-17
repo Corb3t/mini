@@ -1,11 +1,4 @@
 #!/bin/bash
-# Build, lint, self-test, snapshot, install, and launch JetKVM Command Center.
-#
-#   bash build.sh            validate preact-htm, bundle CommandCenter.htm, compile & sign JetKVMCommandCenter.app
-#   bash build.sh --check    run preact-htm check.py, compile, run Swift + WebKit self-tests & write 31 snapshots
-#   bash build.sh --window   compile and launch interactive macOS window + live menu bar item (Live Tailscale default)
-#   bash build.sh --run      compile and launch menu-bar-only app (Live Tailscale default)
-#   bash build.sh --install  install signed app to ~/Applications/JetKVM Command Center.app and launch in menu bar
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,7 +7,21 @@ bin="$app/Contents/MacOS/JetKVMCommandCenter"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" .build/snapshots
 
 echo "=== Checking zero-build Preact/htm/Signals modules ==="
-python3 ~/.gemini/config/skills/preact-htm/scripts/check.py ui
+check_script=""
+for candidate in \
+  "$HOME/.agent-config/skills/preact-htm/scripts/check.py" \
+  "$HOME/.gemini/config/skills/preact-htm/scripts/check.py"; do
+  if [ -f "$candidate" ]; then
+    check_script="$candidate"
+    break
+  fi
+done
+if [ -n "$check_script" ]; then
+  python3 "$check_script" ui
+else
+  echo "ERROR: preact-htm/scripts/check.py not found" >&2
+  exit 1
+fi
 
 echo "=== Bundling local WebKit document & portable HTML ==="
 python3 export_portable.py --native --out "$app/Contents/Resources/CommandCenter.htm"
@@ -45,9 +52,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.1.0</string>
+  <string>2.2.0</string>
   <key>CFBundleVersion</key>
-  <string>8</string>
+  <string>9</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>
@@ -71,7 +78,7 @@ xcrun swiftc -parse-as-library -O \
   -target "$target" \
   -module-cache-path "$PWD/.build/Modules" \
   -swift-version 5 \
-  Swift/Models.swift Swift/Services.swift Swift/LiveTailscaleCoordinator.swift Swift/WebBridge.swift Swift/NativeWindowsAndApp.swift \
+  Swift/Models.swift Swift/Services.swift Swift/KeychainAndDiscovery.swift Swift/JetKVMDeviceSession.swift Swift/LiveTailscaleCoordinator.swift Swift/WebBridge.swift Swift/NativeWindowsAndApp.swift \
   -o "$bin"
 
 codesign -s - --force --timestamp=none "$app"
@@ -91,11 +98,13 @@ case "${1:-}" in
     ;;
   --live-probe)
     echo "=== Running non-secret live Tailscale + JetKVM Mini telemetry & UI probe ==="
-    "$bin" --live-probe
+    shift
+    "$bin" --live-probe "$@"
     ;;
   --window)
     pkill -x JetKVMCommandCenter 2>/dev/null || true
-    nohup "$bin" --window >/dev/null 2>&1 &
+    shift
+    nohup "$bin" --window "$@" >/dev/null 2>&1 &
     echo "Launched JetKVM Command Center (window + menu bar, Live Tailscale mode)."
     ;;
   --run)

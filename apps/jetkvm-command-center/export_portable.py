@@ -25,11 +25,17 @@ def build(native: bool, out_path: Path) -> None:
     doc = doc.replace("./assets/app-icon.svg", asset("app-icon.svg"))
     doc = doc.replace('<link rel="manifest" href="./manifest.webmanifest">\n', "")
     doc = re.sub(r'<link rel="modulepreload" href="[^"]+">\n?', "", doc)
-    css = (UI / "style.css").read_text()
-    if "./assets/summit.webp" in css:
-        css = css.replace("./assets/summit.webp", asset("summit.webp"))
+    doc = doc.replace(
+        "script-src 'self' 'unsafe-inline' data:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'",
+        "script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'",
+    )
+    raw_css = (UI / "style.css").read_text()
     if native:
-        css = css + "\n" + (UI / "native.css").read_text()
+        if "url(./assets/summit.webp)" not in raw_css:
+            raise RuntimeError("Expected url(./assets/summit.webp) in style.css")
+        css = raw_css.replace("url(./assets/summit.webp)", "none") + "\n" + (UI / "native.css").read_text()
+    else:
+        css = raw_css.replace("./assets/summit.webp", asset("summit.webp"))
     doc = doc.replace('<link rel="stylesheet" href="./style.css">', "<style>" + css + "</style>")
 
     pattern = r'<script type="importmap">(.*?)</script>'
@@ -43,24 +49,33 @@ def build(native: bool, out_path: Path) -> None:
         k: asset(("pc" if k == "windows" else k) + ".svg")
         for k in ["windows", "mac", "linux", "server", "unraid"]
     }
+    screen_needle = "d.screen === 'windows' ? './assets/pc.svg' : './assets/' + d.screen + '.svg'"
+    replaced_screens = 0
+    replaced_hw = 0
 
     for folder in [".", "data", "variants"]:
         for p in sorted((UI / folder).glob("*.js")):
             rel = p.relative_to(UI)
             js = p.read_text()
-            js = js.replace(
-                "d.screen === 'windows' ? './assets/pc.svg' : './assets/' + d.screen + '.svg'",
-                "(" + json.dumps(screens) + ")[d.screen]",
-            )
+            if screen_needle in js:
+                replaced_screens += js.count(screen_needle)
+                js = js.replace(screen_needle, "(" + json.dumps(screens) + ")[d.screen]")
             if p.name == "hardware.js":
                 for model in ["mini", "nas", "tower", "rack"]:
-                    js = js.replace(f"./assets/{model}.svg", asset(f"{model}.svg"))
+                    token = f"./assets/{model}.svg"
+                    if token not in js:
+                        raise RuntimeError(f"Expected {token} in hardware.js")
+                    replaced_hw += 1
+                    js = js.replace(token, asset(f"{model}.svg"))
             js = re.sub(
                 r"""from (['"])(\.\.?/[^'"]+)\1""",
                 lambda m, parent=rel.parent: "from 'cc/" + posixpath.normpath(str(parent / m[2])) + "'",
                 js,
             )
             imports["cc/" + str(rel)] = b64(js.encode())
+
+    if replaced_screens != 1 or replaced_hw != 4:
+        raise RuntimeError(f"Bundler asset replacement mismatch: screens={replaced_screens}, hw={replaced_hw}")
 
     doc = re.sub(
         pattern,

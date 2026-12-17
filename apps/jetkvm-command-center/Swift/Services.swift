@@ -1,83 +1,120 @@
 import Foundation
 import AppKit
 
-// MARK: - Service Boundary Separating UI Presentation from Device Transport
-
-struct JetKVMEndpointConfig: Codable, Identifiable, Equatable, Sendable {
-    var id: String
-    var displayName: String
-    var baseURL: URL
-    var sshHost: String?
-    var keychainAccountRef: String
-}
-
-protocol JetKVMDeviceTransport: Sendable {
-    var isLiveNetworkEnabled: Bool { get }
-    func buildRPCRequest(endpoint: JetKVMEndpointConfig, method: String, params: [String: String]?, bearerToken: String) throws -> URLRequest
-    func buildScreenshotRequest(endpoint: JetKVMEndpointConfig, region: CGRect?, bearerToken: String) -> URLRequest
-}
-
-enum JetKVMTransportError: Error, Equatable {
+enum JetKVMTransportError: LocalizedError, Equatable {
     case liveNetworkDisabledInDemoMode
     case insecureCleartextRejected(URL)
+    case invalidRequestEncoding
+
+    var errorDescription: String? {
+        switch self {
+        case .liveNetworkDisabledInDemoMode:
+            return "Live network requests are disabled in Demo Mode"
+        case .insecureCleartextRejected(let url):
+            return "Refused cleartext HTTP outside Tailscale (\(url.host ?? "host")) — use Tailscale or https://"
+        case .invalidRequestEncoding:
+            return "Invalid JSON-RPC request payload"
+        }
+    }
 }
 
-/// Production-ready HTTP / JSON-RPC 2.0 request builder matching `docs/api.md` (`POST /api/rpc`, `GET /api/screenshot`).
-/// Explicitly disarmed in Demo Mode so no live devices, Tailscale peers, SSH hosts, or MCP endpoints are contacted unless authorized.
-struct JetKVMLiveTransportAdapter: JetKVMDeviceTransport {
+struct JetKVMLiveTransportAdapter: Sendable {
+    static let userAgent = "JetKVMCommandCenter/2.2 (macOS)"
+    static let clientAgentID = "jetkvm-command-center"
+    static let zeroedHIDKeyReport: [Int] = [0, 0, 0, 0, 0, 0]
     let isLiveNetworkEnabled: Bool
 
     init(isLiveNetworkEnabled: Bool = false) {
         self.isLiveNetworkEnabled = isLiveNetworkEnabled
     }
 
-    func buildRPCRequest(
-        endpoint: JetKVMEndpointConfig,
-        method: String,
-        params: [String: String]? = nil,
-        bearerToken: String
-    ) throws -> URLRequest {
+    private func validateTransportSecurity(for baseURL: URL) throws {
         guard isLiveNetworkEnabled else {
             throw JetKVMTransportError.liveNetworkDisabledInDemoMode
         }
-        let host = endpoint.baseURL.host?.lowercased() ?? ""
-        let isTrustedTailnetOrTLS = endpoint.baseURL.scheme == "https" || host.hasSuffix(".ts.net") || host.hasPrefix("100.")
-        guard isTrustedTailnetOrTLS else {
-            throw JetKVMTransportError.insecureCleartextRejected(endpoint.baseURL)
+        let scheme = baseURL.scheme?.lowercased() ?? ""
+        let host = baseURL.host ?? ""
+        let trusted = scheme == "https" || (scheme == "http" && JetKVMHostValidator.isTrustedTailscaleHost(host))
+        guard trusted else {
+            throw JetKVMTransportError.insecureCleartextRejected(baseURL)
         }
-        let rpcURL = endpoint.baseURL.appendingPathComponent("api/rpc")
-        var req = URLRequest(url: rpcURL)
+    }
+
+    func buildRPCRequest(
+        baseURL: URL,
+        method: String,
+        params: [String: Any]? = nil,
+        bearerToken: String
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/rpc"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-        let payload = JetKVMJSONRPCRequest(id: 1, method: method, params: params)
-        req.httpBody = try JSONEncoder().encode(payload)
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        var body: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": method]
+        if let params { body["params"] = params }
+        guard JSONSerialization.isValidJSONObject(body),
+              let encoded = try? JSONSerialization.data(withJSONObject: body) else {
+            throw JetKVMTransportError.invalidRequestEncoding
+        }
+        req.httpBody = encoded
         return req
     }
 
     func buildScreenshotRequest(
-        endpoint: JetKVMEndpointConfig,
+        baseURL: URL,
         region: CGRect? = nil,
         bearerToken: String
-    ) -> URLRequest {
-        var comps = URLComponents(url: endpoint.baseURL.appendingPathComponent("api/screenshot"), resolvingAgainstBaseURL: false)!
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/screenshot"), resolvingAgainstBaseURL: false) else {
+            throw JetKVMTransportError.invalidRequestEncoding
+        }
         if let r = region {
             comps.queryItems = [
                 URLQueryItem(name: "region", value: "\(Int(r.origin.x)),\(Int(r.origin.y)),\(Int(r.size.width)),\(Int(r.size.height))")
             ]
         }
-        var req = URLRequest(url: comps.url!)
+        guard let url = comps.url else {
+            throw JetKVMTransportError.invalidRequestEncoding
+        }
+        var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        return req
+    }
+
+    func buildMCPRequest(
+        baseURL: URL,
+        body: [String: Any],
+        bearerToken: String,
+        timeoutInterval: TimeInterval? = nil
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/mcp"))
+        req.httpMethod = "POST"
+        if let timeoutInterval {
+            req.timeoutInterval = timeoutInterval
+        }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        guard JSONSerialization.isValidJSONObject(body),
+              let encoded = try? JSONSerialization.data(withJSONObject: body) else {
+            throw JetKVMTransportError.invalidRequestEncoding
+        }
+        req.httpBody = encoded
         return req
     }
 }
 
-// MARK: - Pure Swift Unit Self-Tests
-
 enum PureSwiftSelfTests {
     static func run() throws {
-        // 1. Menu bar badge derivation across states
         let calm = PureMenuBarRules.deriveBadge(
             from: MenuBarStatusState(totalDevices: 4, onlineDevices: 4, faultCount: 0, activeMCPSessions: 2, mode: .demo(.ideal))
         )
@@ -99,40 +136,111 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected empty badge, got \(empty)"])
         }
 
-        // 2. Bonjour _jetkvm._tcp TXT parser (matching components/jetkvm_mdns/jetkvm_mdns_core.c)
         let txt = JetKVMMDNSTxtRecord.parse(["id": "0123456789ab", "setup": "true", "version": "0.4.8-p4"])
         guard txt?.deviceID == "0123456789ab", txt?.isSetup == true, txt?.firmwareVersion == "0.4.8-p4" else {
             throw NSError(domain: "SelfTest", code: 4, userInfo: [NSLocalizedDescriptionKey: "mDNS TXT parse failed"])
         }
 
-        // 3. Live transport safety guard (must reject calls when disarmed in Demo Mode, and reject cleartext untrusted HTTP)
-        let disarmed = JetKVMLiveTransportAdapter(isLiveNetworkEnabled: false)
-        let ep = JetKVMEndpointConfig(
-            id: "mini",
-            displayName: "Mac mini",
-            baseURL: URL(string: "https://mac-mini.dog-basilisk.ts.net")!,
-            sshHost: "mac-mini.dog-basilisk.ts.net",
-            keychainAccountRef: "op://Lab/JetKVM-Mini/token"
-        )
-        do {
-            _ = try disarmed.buildRPCRequest(endpoint: ep, method: "getDeviceID", bearerToken: "jk_demo")
-            throw NSError(domain: "SelfTest", code: 5, userInfo: [NSLocalizedDescriptionKey: "Disarmed transport should have thrown"])
-        } catch JetKVMTransportError.liveNetworkDisabledInDemoMode {
-            // Expected
+        guard JetKVMHostValidator.isTrustedTailscaleHost("mac-mini-kvm.dog-basilisk.ts.net"),
+              JetKVMHostValidator.isTrustedTailscaleHost("100.64.0.1"),
+              JetKVMHostValidator.isTrustedTailscaleHost("100.123.147.117"),
+              JetKVMHostValidator.isTrustedTailscaleHost("[fd7a:115c:a1e0::1]"),
+              !JetKVMHostValidator.isValidIPv6("fd7a:115c:a1e0::::::::"),
+              !JetKVMHostValidator.isTrustedTailscaleHost("fd7a:115c:a1e1::1"),
+              !JetKVMHostValidator.isTrustedTailscaleHost("100.0.1.1"),
+              !JetKVMHostValidator.isTrustedTailscaleHost("100.128.0.1"),
+              !JetKVMHostValidator.isTrustedTailscaleHost("100.evil.example"),
+              !JetKVMHostValidator.isTrustedTailscaleHost("192.168.1.111") else {
+            throw NSError(domain: "SelfTest", code: 10, userInfo: [NSLocalizedDescriptionKey: "Tailscale CGNAT/IPv6 host validation failed"])
         }
+
+        guard let v6EP = JetKVMHostValidator.parseEndpoint("[fd7a:115c:a1e0::42]:8080"),
+              let v6URL = JetKVMHostValidator.buildBaseURL(for: v6EP),
+              v6URL.absoluteString == "http://[fd7a:115c:a1e0::42]:8080",
+              JetKVMHostValidator.buildSSHURL("root@[fd7a:115c:a1e0::42]")?.absoluteString == "ssh://root@[fd7a:115c:a1e0::42]",
+              JetKVMHostValidator.parseEndpoint("foo.com/bar?x=1") == nil,
+              JetKVMHostValidator.parseEndpoint("mac-mini-kvm.dog-basilisk.ts.net")?.canonicalAuthority == "mac-mini-kvm.dog-basilisk.ts.net",
+              JetKVMHostValidator.buildSSHURL("root@alexandria.dog-basilisk.ts.net")?.absoluteString == "ssh://root@alexandria.dog-basilisk.ts.net",
+              JetKVMHostValidator.buildSSHURL("-oProxyCommand=id@host") == nil,
+              JetKVMHostValidator.buildSSHURL("root@-evil.host") == nil,
+              JetKVMHostValidator.isValidOnePasswordRef("op://Lab/JetKVM-Mini/token"),
+              !JetKVMHostValidator.isValidOnePasswordRef("op://-flag/item/field") else {
+            throw NSError(domain: "SelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "Endpoint / IPv6 / SSH / 1Password validator failed"])
+        }
+
+        let disarmed = JetKVMLiveTransportAdapter(isLiveNetworkEnabled: false)
+        let tsURL = URL(string: "http://mac-mini-kvm.dog-basilisk.ts.net")!
+        do {
+            _ = try disarmed.buildRPCRequest(baseURL: tsURL, method: "getDeviceID", bearerToken: "jk_demo")
+            throw NSError(domain: "SelfTest", code: 5, userInfo: [NSLocalizedDescriptionKey: "Disarmed transport should have thrown"])
+        } catch JetKVMTransportError.liveNetworkDisabledInDemoMode {}
 
         let armed = JetKVMLiveTransportAdapter(isLiveNetworkEnabled: true)
-        let req = try armed.buildRPCRequest(endpoint: ep, method: "wakeHost", bearerToken: "jk_test_only")
-        guard req.url?.path == "/api/rpc", req.httpMethod == "POST" else {
-            throw NSError(domain: "SelfTest", code: 6, userInfo: [NSLocalizedDescriptionKey: "Invalid RPC request URL"])
+        do {
+            _ = try armed.buildRPCRequest(baseURL: URL(string: "http://192.168.1.50")!, method: "getDeviceID", bearerToken: "jk_demo")
+            throw NSError(domain: "SelfTest", code: 12, userInfo: [NSLocalizedDescriptionKey: "Cleartext LAN HTTP should have thrown"])
+        } catch JetKVMTransportError.insecureCleartextRejected {}
+
+        do {
+            _ = try armed.buildScreenshotRequest(baseURL: URL(string: "http://100.evil.example")!, bearerToken: "jk_demo")
+            throw NSError(domain: "SelfTest", code: 13, userInfo: [NSLocalizedDescriptionKey: "Spoofed 100.* domain should have thrown"])
+        } catch JetKVMTransportError.insecureCleartextRejected {}
+
+        let releaseReq = try armed.buildRPCRequest(
+            baseURL: tsURL,
+            method: "keyboardReport",
+            params: ["modifier": 0, "keys": JetKVMLiveTransportAdapter.zeroedHIDKeyReport],
+            bearerToken: "jk_test_only"
+        )
+        guard releaseReq.url?.path == "/api/rpc",
+              let releaseBody = releaseReq.httpBody,
+              let releaseJSON = try JSONSerialization.jsonObject(with: releaseBody) as? [String: Any],
+              let releaseParams = releaseJSON["params"] as? [String: Any],
+              let releaseKeys = releaseParams["keys"] as? [Int],
+              releaseKeys == [0, 0, 0, 0, 0, 0] else {
+            throw NSError(domain: "SelfTest", code: 6, userInfo: [NSLocalizedDescriptionKey: "Invalid keyboardReport 6-key payload"])
         }
 
-        let regionReq = armed.buildScreenshotRequest(endpoint: ep, region: CGRect(x: 600, y: 0, width: 300, height: 168), bearerToken: "jk_test_only")
+        let regionReq = try armed.buildScreenshotRequest(baseURL: tsURL, region: CGRect(x: 600, y: 0, width: 300, height: 168), bearerToken: "jk_test_only")
         guard regionReq.url?.query == "region=600,0,300,168" else {
             throw NSError(domain: "SelfTest", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid screenshot region query"])
         }
 
-        // 4. Tailscale status --json parser & hardware MAC derivation from jetkvm-<mac> hostnames
+        let now = Date()
+        var snap = LiveDevicePollSnapshot()
+        snap.fault = "1080p60 refused"
+        snap.personControlUntil = now.addingTimeInterval(4)
+        let projected = PureLiveProjection.projectDevice(
+            id: "manual-1",
+            defaultName: "Studio",
+            host: "studio-kvm.dog-basilisk.ts.net",
+            ip: "100.88.1.9",
+            defaultMAC: nil,
+            defaultModel: "JetKVM Mini",
+            isManual: true,
+            tailscaleOnline: true,
+            directAddr: nil,
+            relayCode: nil,
+            defaultSSH: "studio.dog-basilisk.ts.net",
+            defaultScreen: "mac",
+            override: LiveDeviceOverride(name: "", screen: nil, ssh: "", model: nil, opTokenRef: nil),
+            hasKeychainToken: true,
+            snapshot: snap,
+            lcdPage: 0,
+            now: now
+        )
+        guard projected.name == "Studio",
+              projected.ssh == "studio.dog-basilisk.ts.net",
+              projected.lanIP == nil,
+              projected.isManual == true,
+              projected.fault == "1080p60 refused",
+              projected.webUIControlActive == true,
+              projected.displayRotation == nil,
+              projected.backlightBrightness == nil,
+              projected.layout == nil else {
+            throw NSError(domain: "SelfTest", code: 14, userInfo: [NSLocalizedDescriptionKey: "PureLiveProjection invariant failed"])
+        }
+
         let sampleTS = """
         {
           "MagicDNSSuffix": "dog-basilisk.ts.net",
