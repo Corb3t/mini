@@ -24,7 +24,8 @@ static const char *const s_view_methods[] = {
     "getKeyDownState", "getVideoState", "getUSBState", "getJigglerState",
     "getLocalVersion", "getUsbEmulationState", "getVirtualMediaState",
     "getStorageSpace", "listStorageFiles", "getStorageDownloadState",
-    "getKeyboardLayout", "getKeyboardTargetSystem",
+    "getKeyboardLayout", "getKeyboardTargetSystem", "getDeviceHealth",
+    "getActivityState",
 };
 
 static const char *const s_input_methods[] = {
@@ -386,6 +387,15 @@ bool jetkvm_api_token_expired(const jetkvm_api_token_t *token,
              "token in the JetKVM settings.",
              token->name, date);
     return true;
+}
+
+bool jetkvm_api_last_used_needs_save(int64_t saved_last_used,
+                                     int64_t last_used_at)
+{
+    return last_used_at > 0 &&
+           (saved_last_used <= 0 ||
+            last_used_at - saved_last_used >=
+                JETKVM_API_LAST_USED_SAVE_SECONDS);
 }
 
 bool jetkvm_api_method_refused(const jetkvm_api_identity_t *identity,

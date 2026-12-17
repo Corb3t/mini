@@ -1233,6 +1233,12 @@ export const useFailsafeModeStore = create<FailsafeModeState>(set => ({
 export interface AgentActivity {
   token: string;
   client: string;
+  agent?: string;
+  model?: string;
+  mcpClient?: string;
+  role?: "view" | "control" | "admin";
+  input?: boolean;
+  source?: string;
   action: string;
   pointer?: { x: number; y: number };
   click?: boolean;
@@ -1242,6 +1248,7 @@ export interface AgentActivity {
 export interface AgentState {
   activity: AgentActivity | null;
   active: boolean;
+  controlling: boolean;
   pointer: {
     x: number;
     y: number;
@@ -1259,15 +1266,16 @@ export interface AgentState {
 }
 
 const agentIdleMs = 20_000;
-const agentLastSeen = new Map<string, number>();
+const agentLastSeen = new Map<string, { at: number; controlling: boolean }>();
 let agentIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const agentWatching = (state: AgentState) =>
-  state.active && !state.personControl && state.videoShown;
+  state.active && state.controlling && !state.personControl && state.videoShown;
 
 export const useAgentStore = create<AgentState>((set, get) => ({
   activity: null,
   active: false,
+  controlling: false,
   pointer: null,
   otherTokens: 0,
   personControl: false,
@@ -1275,9 +1283,23 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   nudge: 0,
   applyActivity: activity => {
     const now = Date.now();
-    agentLastSeen.set(activity.token, now);
+    const isInput = activity.input !== false && activity.role !== "view";
+    const key = activity.agent || activity.token;
+    const prev = agentLastSeen.get(key);
+    agentLastSeen.set(key, {
+      at: now,
+      controlling: isInput || (prev ? prev.controlling && now - prev.at <= agentIdleMs : false),
+    });
     for (const [token, seen] of agentLastSeen) {
-      if (now - seen > agentIdleMs) agentLastSeen.delete(token);
+      if (now - seen.at > agentIdleMs) agentLastSeen.delete(token);
+    }
+
+    let controlling = false;
+    for (const seen of agentLastSeen.values()) {
+      if (seen.controlling) {
+        controlling = true;
+        break;
+      }
     }
 
     const previous = get().pointer;
@@ -1288,12 +1310,18 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           dragFrom: activity.dragFrom,
         }
       : previous;
-    set({ activity, active: true, pointer, otherTokens: agentLastSeen.size - 1 });
+    set({
+      activity,
+      active: true,
+      controlling,
+      pointer,
+      otherTokens: Math.max(0, agentLastSeen.size - 1),
+    });
 
     clearTimeout(agentIdleTimer);
     agentIdleTimer = setTimeout(() => {
       agentLastSeen.clear();
-      set({ active: false, pointer: null, otherTokens: 0 });
+      set({ active: false, controlling: false, pointer: null, otherTokens: 0 });
     }, agentIdleMs);
   },
   setPersonControl: personControl => set({ personControl }),

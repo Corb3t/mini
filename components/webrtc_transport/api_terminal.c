@@ -159,12 +159,9 @@ static size_t enter_keys(char *text)
 
 static void report_input(const api_call_t *call, const char *input)
 {
-    char caret[128];
-    char shown[200];
-    char action[240];
-    jetkvm_api_caret_text(input, caret, sizeof(caret));
-    jetkvm_api_action_text(caret, shown, sizeof(shown));
-    snprintf(action, sizeof(action), "Ran “%s” in the terminal", shown);
+    char action[64];
+    snprintf(action, sizeof(action), "Ran terminal command (%u bytes)",
+             (unsigned)strlen(input));
     api_report_activity(call, action, NULL, false, NULL);
 }
 

@@ -375,6 +375,26 @@ esp_err_t jetkvm_virtual_media_discard_upload_owned(
  * writer and a start, delete or mount may close it. */
 esp_err_t jetkvm_virtual_media_abort_upload(const char *upload_id);
 
+esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
+                                            uint64_t *file_bytes_out,
+                                            bool *card_available);
+
+esp_err_t jetkvm_virtual_media_read_audit_tail(char *buf, size_t cap,
+                                               size_t *out_len,
+                                               uint64_t *file_bytes_out,
+                                               bool *card_available);
+
+#define JETKVM_AUDIT_OFFSET_TAIL UINT64_MAX
+
+esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
+                                                  uint64_t offset,
+                                                  char *buf,
+                                                  size_t cap,
+                                                  size_t *out_len,
+                                                  uint64_t *seg_size_out,
+                                                  uint8_t *seg_count_out,
+                                                  bool *card_available);
+
 #if JETKVM_TF_CARD_TEST
 /**
  * Bench builds only: with `out`, the card reads as removed and loses its

@@ -1917,6 +1917,43 @@ static void test_wifi_band_rpc(void)
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"available\":false,\"connected\":false,\"applying\":false,\"apply_failed\":false,\"band\":\"auto\",\"ssid\":\"\",\"channel\":0,\"rssi\":0,\"connect_error\":\"\",\"provisioning\":false,\"switching\":false,\"access_point\":false,\"static_ssid\":\"\",\"max_networks\":8,\"networks\":[]}}");
 }
 
+static bool fake_wifi_unlinked(jetkvm_wifi_settings_t *settings, void *ctx)
+{
+    (void)ctx;
+    *settings = (jetkvm_wifi_settings_t){.available = true, .rssi = -61};
+    return true;
+}
+
+static bool fake_wifi_linked(jetkvm_wifi_settings_t *settings, void *ctx)
+{
+    (void)ctx;
+    *settings = (jetkvm_wifi_settings_t){.available = true, .connected = true, .rssi = -61};
+    return true;
+}
+
+static void test_device_health_rpc(void)
+{
+    jetkvm_control_context_t context = {.uptime_seconds = 93784, .reset_reason = 6};
+    expect_rpc_context(&context,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getDeviceHealth\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"uptimeSeconds\":93784,\"resetReason\":\"task_watchdog\"}}");
+    context.get_wifi_settings = fake_wifi_unlinked;
+    expect_rpc_context(&context,
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"getDeviceHealth\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"uptimeSeconds\":93784,\"resetReason\":\"task_watchdog\"}}");
+    context.get_wifi_settings = fake_wifi_linked;
+    context.reset_reason = 9;
+    expect_rpc_context(&context,
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"getDeviceHealth\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"uptimeSeconds\":93784,\"resetReason\":\"brownout\",\"wifiRssi\":-61}}");
+    assert(strcmp(jetkvm_control_reset_reason_name(0), "unknown") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(1), "power_on") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(4), "panic") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(15), "cpu_lockup") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(16), "unknown") == 0);
+    assert(strcmp(jetkvm_control_reset_reason_name(-1), "unknown") == 0);
+}
+
 static int public_ip_refreshes = -1;
 
 static const char *fake_public_ip(bool refresh, const char *cloud_url, char *ip,
@@ -2946,6 +2983,55 @@ static void test_method_names_and_key_usages(void)
     assert(!jetkvm_control_keyboard_key_usage(NULL, &usage));
 }
 
+static bool stub_activity_state(const void *params_cjson, void *result_cjson,
+                                void *ctx)
+{
+    (void)params_cjson;
+    cJSON *root = (cJSON *)result_cjson;
+    assert(ctx == (void *)0x1234);
+    return cJSON_AddBoolToObject(root, "ok", true) != NULL;
+}
+
+static bool stub_audit_ledger(const void *params_cjson, void *result_cjson,
+                              void *ctx)
+{
+    (void)params_cjson;
+    cJSON *root = (cJSON *)result_cjson;
+    assert(ctx == (void *)0x1234);
+    return cJSON_AddBoolToObject(root, "verified", true) != NULL;
+}
+
+static void test_activity_state(void)
+{
+    assert(!jetkvm_control_rpc_counts_as_activity("getActivityState"));
+    assert(!jetkvm_control_rpc_counts_as_activity("getAuditLedger"));
+    expect_rpc(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getActivityState\",\"id\":91}",
+        "{\"jsonrpc\":\"2.0\",\"id\":91,\"result\":{\"viewer\":{\"connected\":false,\"source\":\"\",\"peer\":\"\",\"connectedMs\":0},\"network\":{\"txBps\":0,\"rxBps\":0},\"storageAudit\":{\"cardAvailable\":false,\"enabled\":false},\"agents\":[]}}");
+    expect_rpc(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getAuditLedger\",\"id\":93}",
+        "{\"jsonrpc\":\"2.0\",\"id\":93,\"result\":{\"chain\":{\"cardAvailable\":false,\"chainIntact\":true,\"verifiedLines\":0},\"events\":[],\"hasMore\":false}}");
+    jetkvm_control_context_t ctx = {
+        .get_activity_state_json = stub_activity_state,
+        .get_audit_ledger_json = stub_audit_ledger,
+        .activity_state_ctx = (void *)0x1234,
+    };
+    char out[256];
+    size_t out_len = 0U;
+    static const char req[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getActivityState\",\"id\":92}";
+    assert(jetkvm_control_handle_rpc_with_context(
+               &ctx, (const uint8_t *)req, sizeof(req) - 1U, out, sizeof(out),
+               &out_len) == JETKVM_CONTROL_RESPONSE_READY);
+    assert(strcmp(out, "{\"jsonrpc\":\"2.0\",\"id\":92,\"result\":{\"ok\":true}}") == 0);
+    static const char ledger_req[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getAuditLedger\",\"params\":{\"limit\":10},\"id\":94}";
+    assert(jetkvm_control_handle_rpc_with_context(
+               &ctx, (const uint8_t *)ledger_req, sizeof(ledger_req) - 1U, out,
+               sizeof(out), &out_len) == JETKVM_CONTROL_RESPONSE_READY);
+    assert(strcmp(out, "{\"jsonrpc\":\"2.0\",\"id\":94,\"result\":{\"verified\":true}}") == 0);
+}
+
 int main(void)
 {
     test_api_access_rpc();
@@ -2954,6 +3040,7 @@ int main(void)
     test_media_state_rpc();
     test_storage_download_rpc();
     test_wifi_band_rpc();
+    test_device_health_rpc();
     test_public_ip_rpc();
     test_wifi_networks_rpc();
     test_wifi_access_point_rpc();
@@ -4937,6 +5024,7 @@ int main(void)
 
     test_local_display();
     test_display_schedule();
+    test_activity_state();
     puts("JetKVM control protocol vectors: OK");
     return 0;
 }

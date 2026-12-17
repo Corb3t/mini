@@ -12,7 +12,7 @@ import {
   LuShieldCheck,
   LuX,
 } from "react-icons/lu";
-import { SiClaude, SiOpenai, SiTailscale } from "react-icons/si";
+import { SiClaude, SiGoogle, SiOpenai, SiTailscale } from "react-icons/si";
 
 import { cx } from "@/cva.config";
 import { Button } from "@components/Button";
@@ -27,7 +27,7 @@ import { SettingsPageHeader } from "@components/SettingsPageheader";
 import { useCopyToClipboard } from "@components/useCopyToClipBoard";
 
 export type AgentRole = "view" | "control" | "admin";
-export type AgentClientId = "claude-code" | "codex" | "other" | "api";
+export type AgentClientId = "claude-code" | "codex" | "antigravity" | "other" | "api";
 
 export interface AgentAddress {
   network: "local" | "tailscale";
@@ -119,6 +119,37 @@ const agentClients: (AgentClient & { maker: string; defaultName: string })[] = [
         },
       ];
     },
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    maker: "Google",
+    Icon: SiGoogle,
+    defaultName: "antigravity",
+    status: {
+      waiting: "Waiting for Antigravity to connect",
+      connected: "Antigravity is connected",
+    },
+    instruction:
+      "Open MCP Servers > Manage MCP Servers > View raw config, merge this into mcp_config.json, then click Refresh.",
+    fields: (deviceUrl, secret, serverName) => [
+      {
+        text: JSON.stringify(
+          {
+            mcpServers: {
+              [serverName]: {
+                serverUrl: `${deviceUrl}/api/mcp`,
+                headers: {
+                  Authorization: `Bearer ${secret}`,
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    ],
   },
   {
     id: "other",
@@ -570,7 +601,7 @@ function ConnectFlow({
             )
           }
         >
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             {agentClients.map(option => (
               <button
                 key={option.id}
@@ -764,6 +795,17 @@ function ConnectFlow({
                 tabs={index === 0 ? addressTabs : undefined}
               />
             ))}
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              MCP clients identify themselves automatically. Add optional header{" "}
+              <code className="rounded-xs bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
+                X-Agent-Model
+              </code>{" "}
+              (and{" "}
+              <code className="rounded-xs bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
+                X-Agent-Name
+              </code>
+              ) to display the active model on the JetKVM screen and web UI.
+            </p>
             {client.note && (
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 {client.note.text}{" "}

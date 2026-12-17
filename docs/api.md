@@ -147,6 +147,29 @@ A failed call has an `error` object with a `code` and a `message`. The message s
 | 200 | -32603 | The method failed. The cause is in `data`. |
 | 503 | -32603 | No screenshot is available, or the Mini is busy with other API calls. The message gives the cause. |
 
+When the API queue is full or its worker cannot start, the rejected call has not run.
+All three endpoints return status 503 with `Retry-After: 30` and this JSON body:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": null,
+  "error": {
+    "code": -32603,
+    "message": "The JetKVM is busy with other API calls. Try again.",
+    "data": { "retry_after": 30 }
+  }
+}
+```
+
+Both retry values are in seconds. Wait at least that long before a bounded retry,
+optionally with additional random delay when several clients share the Mini.
+The delay does not reserve a place or guarantee that the next call will succeed.
+The ID is null because admission rejects the call before parsing its JSON.
+Other 503 causes, such as an unavailable screenshot, do not carry this hint.
+A network timeout does not establish that a call was rejected, so do not use this
+rule to replay input or other state-changing calls after an ambiguous timeout.
+
 ## Rules
 
 - **A person has priority.** After a person presses a key, clicks, or scrolls in the web UI, input methods return error -32005 for 5 seconds. Wait and send the call again. Other methods are not affected. Text that a token types and a keyboard macro that a token runs stop at that moment, and the call returns the error. A token gets the same error while a paste or a keyboard macro runs. A mouse move alone does not start the 5 seconds. It extends them while they run.
@@ -187,6 +210,7 @@ The methods are the methods of the web UI. They follow the firmware version, and
 - A screenshot from OS Services can have a maximum of 1 MiB. A larger one returns status 503.
 - `setUsbDebuggingState` works only in the web UI.
 - The Mini refuses 1920 by 1080 at 60 Hz until `setForce1080p60Capture` is called with `{"enabled": true}`. It then sends 30 frames a second.
+- The Mini has the View method `getDeviceHealth`. It returns `uptimeSeconds`, `resetReason` and, while a Wi-Fi link is up, `wifiRssi` in dBm.
 
 ## Methods
 
@@ -199,7 +223,7 @@ components/jetkvm_api/tests/test_api_reference.py --update
 <!-- methods:start -->
 ### View
 
-`getDeviceCapabilities`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
+`getActivityState`, `getAuditLedger`, `getDeviceCapabilities`, `getDeviceHealth`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
 
 ### Control
 

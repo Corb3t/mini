@@ -510,6 +510,7 @@ export default function WebRTCVideo({
   const keyDownHandler = useCallback(
     (e: KeyboardEvent) => {
       if (isOcrMode) return; // Let OCR overlay handle keys
+      if (isEditableTarget(e.target)) return;
       retryBlockedAudio();
       if (!e.repeat) {
         if (takesClipboardChord(e, guestClipboard)) clipboardChordCodes.current.add(e.code);
@@ -616,6 +617,7 @@ export default function WebRTCVideo({
   const keyUpHandler = useCallback(
     async (e: KeyboardEvent) => {
       if (isOcrMode) return; // Let OCR overlay handle keys
+      if (isEditableTarget(e.target)) return;
       // The clipboard chords never reached the target on keydown.
       if (clipboardChordCodes.current.delete(e.code)) return;
       e.preventDefault();

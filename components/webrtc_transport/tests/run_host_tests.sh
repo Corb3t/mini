@@ -48,6 +48,7 @@ python3 "${component_dir}/tests/test_peer_rx_slice.py"
 python3 "${component_dir}/tests/test_guest_buffers.py"
 python3 "${component_dir}/tests/test_no_signal_peer.py"
 python3 "${component_dir}/tests/test_usb_media_adapters.py"
+python3 "${component_dir}/tests/test_api_busy.py"
 
 cc -std=c11 -Wall -Wextra -Werror \
   -I"${component_dir}" \
@@ -92,6 +93,13 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   "${component_dir}/tests/test_guest_channels.c" \
   -o "${guest_channels_binary}"
 "${guest_channels_binary}"
+activity_binary="${TMPDIR:-/tmp}/kvm-p4-test-webrtc-activity"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I"${component_dir}" -I"${component_dir}/include" \
+  "${component_dir}/webrtc_activity.c" \
+  "${component_dir}/tests/test_webrtc_activity.c" \
+  -o "${activity_binary}"
+"${activity_binary}"
 node "${component_dir}/tests/check_controlled_session.mjs"
 node "${component_dir}/tests/check_reboot_ordering.mjs"
 node "${component_dir}/tests/check_acceptance_page.mjs"
@@ -109,6 +117,7 @@ python3 "${component_dir}/tests/test_stats_video_diagnostics.py"
 python3 "${component_dir}/tests/test_stats_hdmi_receiver.py"
 python3 "${component_dir}/tests/test_audio_pause.py"
 python3 "${component_dir}/tests/test_stats_audio.py"
+python3 "${component_dir}/tests/test_stats_wifi.py"
 node "${component_dir}/tests/check_peer_udp_timeout.mjs"
 
 echo "webrtc_transport host tests: OK (${repo_dir})"

@@ -362,20 +362,37 @@ bool jetkvm_api_authenticate(const char *authorization,
         jetkvm_api_token_t *token = &s_tokens.tokens[index];
         if (clock_ready) {
             token->last_used_at = now;
-            if (s_saved_last_used[index] == 0 ||
-                now - s_saved_last_used[index] >=
-                    JETKVM_API_LAST_USED_SAVE_SECONDS) {
-                if (save(&s_tokens) == ESP_OK) {
-                    s_saved_last_used[index] = now;
-                } else {
-                    ESP_LOGW(TAG, "failed to save the last use of a token");
-                }
-            }
         }
         copy_identity(token, identity);
     }
     xSemaphoreGive(s_lock);
     return error->status == 0;
+}
+
+void jetkvm_api_flush_last_used(void)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool dirty = false;
+    for (size_t i = 0U; i < s_tokens.count; ++i) {
+        if (jetkvm_api_last_used_needs_save(s_saved_last_used[i],
+                                            s_tokens.tokens[i].last_used_at)) {
+            dirty = true;
+            break;
+        }
+    }
+    if (dirty) {
+        if (save(&s_tokens) == ESP_OK) {
+            for (size_t i = 0U; i < s_tokens.count; ++i) {
+                s_saved_last_used[i] = s_tokens.tokens[i].last_used_at;
+            }
+        } else {
+            ESP_LOGW(TAG, "failed to save the last use of a token");
+        }
+    }
+    xSemaphoreGive(s_lock);
 }
 
 static bool check_access(const jetkvm_api_identity_t *identity, bool input,

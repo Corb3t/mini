@@ -3,6 +3,7 @@
 #include "jetkvm_network_settings.h"
 #include "jetkvm_mac_address.h"
 
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,6 +15,7 @@
 #include "esp_eth_phy_ip101.h"
 #include "esp_event.h"
 #include "esp_idf_version.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
@@ -452,6 +454,432 @@ static void screen_fill_static_state(jetkvm_screen_state_t *state,
     }
 }
 
+static void format_rate_compact(uint32_t bps, char *out, size_t cap)
+{
+    if (bps >= 1000000U) {
+        snprintf(out, cap, "%.1fM", (double)bps / 1000000.0);
+    } else if (bps >= 1000U) {
+        snprintf(out, cap, "%" PRIu32 "k", (bps + 500U) / 1000U);
+    } else if (bps > 0U) {
+        snprintf(out, cap, "%" PRIu32 "b", bps);
+    } else {
+        snprintf(out, cap, "0");
+    }
+}
+
+static bool contains_icase(const char *haystack, const char *needle)
+{
+    if (haystack == NULL || needle == NULL || needle[0] == '\0') {
+        return false;
+    }
+    for (const char *h = haystack; *h != '\0'; ++h) {
+        const char *p = h;
+        const char *q = needle;
+        while (*p != '\0' && *q != '\0' &&
+               tolower((unsigned char)*p) == tolower((unsigned char)*q)) {
+            ++p;
+            ++q;
+        }
+        if (*q == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint8_t match_activity_icon(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+    }
+    if (contains_icase(text, "claude") || contains_icase(text, "opus") ||
+        contains_icase(text, "sonnet") || contains_icase(text, "haiku") ||
+        contains_icase(text, "anthropic")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CLAUDE;
+    }
+    if (contains_icase(text, "gemini") || contains_icase(text, "gemma")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_GEMINI;
+    }
+    if (contains_icase(text, "codex")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CODEX;
+    }
+    if (contains_icase(text, "gpt") || contains_icase(text, "openai") ||
+        contains_icase(text, "chatgpt") || contains_icase(text, "o1") ||
+        contains_icase(text, "o3") || contains_icase(text, "o4")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_OPENAI;
+    }
+    if (contains_icase(text, "antigravity") || contains_icase(text, "agy")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_ANTIGRAVITY;
+    }
+    if (contains_icase(text, "cursor") || contains_icase(text, "windsurf") ||
+        contains_icase(text, "cline") || contains_icase(text, "roo") ||
+        contains_icase(text, "aider") || contains_icase(text, "copilot")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CURSOR;
+    }
+    if (contains_icase(text, "llama") || contains_icase(text, "ollama") ||
+        contains_icase(text, "deepseek") || contains_icase(text, "qwen") ||
+        contains_icase(text, "mistral") || contains_icase(text, "grok") ||
+        contains_icase(text, "local") || contains_icase(text, "lmstudio")) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_LOCAL;
+    }
+    return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+}
+
+static uint8_t viewer_source_icon_id(const char *source)
+{
+    if (source == NULL || source[0] == '\0') {
+        return JETKVM_SCREEN_ACTIVITY_ICON_EYE;
+    }
+    if (strcmp(source, "tailscale") == 0) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_TAILSCALE;
+    }
+    if (strcmp(source, "cloud") == 0) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_CLOUD;
+    }
+    if (strcmp(source, "hotspot") == 0) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_HOTSPOT;
+    }
+    return JETKVM_SCREEN_ACTIVITY_ICON_EYE;
+}
+
+static uint8_t resolve_activity_icon_id(const char *model, const char *agent)
+{
+    uint8_t icon = match_activity_icon(model);
+    if (icon != JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+        return icon;
+    }
+    icon = match_activity_icon(agent);
+    if (icon != JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
+        return icon;
+    }
+    if ((model != NULL && model[0] != '\0') ||
+        (agent != NULL && agent[0] != '\0')) {
+        return JETKVM_SCREEN_ACTIVITY_ICON_MCP;
+    }
+    return JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+}
+
+static const char *viewer_source_short(const char *source)
+{
+    if (source == NULL || source[0] == '\0') {
+        return "LAN";
+    }
+    if (strcmp(source, "tailscale") == 0) {
+        return "Tailscale";
+    }
+    if (strcmp(source, "cloud") == 0) {
+        return "Cloud";
+    }
+    if (strcmp(source, "hotspot") == 0) {
+        return "Hotspot";
+    }
+    return "LAN";
+}
+
+static void screen_apply_activity(jetkvm_screen_state_t *state)
+{
+    static webrtc_transport_activity_summary_t act;
+    webrtc_transport_get_activity_summary(&act);
+
+    char tx_str[16];
+    char rx_str[16];
+    char tmp[192];
+    format_rate_compact(act.tx_bps, tx_str, sizeof(tx_str));
+    format_rate_compact(act.rx_bps, rx_str, sizeof(rx_str));
+    screen_copy_text(state->home_tx, sizeof(state->home_tx), tx_str);
+    screen_copy_text(state->home_rx, sizeof(state->home_rx), rx_str);
+
+    const char *v_short = viewer_source_short(act.viewer_source);
+    if (act.viewer_connected) {
+        state->status_viewer_icon_id = viewer_source_icon_id(act.viewer_source);
+        if (strcmp(act.viewer_source, "cloud") == 0 ||
+            act.viewer_peer[0] == '\0') {
+            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                             v_short);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%s %s", v_short, act.viewer_peer);
+            screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                             tmp);
+        }
+    } else {
+        state->status_viewer_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+        screen_copy_text(state->status_viewer, sizeof(state->status_viewer),
+                         "None");
+    }
+
+    memset(state->home_icon_ids, 0, sizeof(state->home_icon_ids));
+    state->home_icon_count = 0U;
+    state->home_spotlight_index = 0U;
+    state->home_extra_count = 0U;
+    state->active_agent_total = act.active_actor_count;
+    memset(state->status_agent_icon_ids, 0, sizeof(state->status_agent_icon_ids));
+    memset(state->status_agents, 0, sizeof(state->status_agents));
+    state->status_agent_count = 0U;
+
+    if (act.has_active_agent && act.active_actor_count > 0U) {
+        const char *name0 = act.active_agent[0] != '\0' ?
+                                act.active_agent :
+                                act.active_token;
+        if (act.active_model[0] != '\0') {
+            snprintf(tmp, sizeof(tmp), "%s (%s)", name0, act.active_model);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%s", name0);
+        }
+        screen_copy_text(state->status_agent, sizeof(state->status_agent), tmp);
+        uint8_t primary_agent_icon =
+            resolve_activity_icon_id(act.active_model, name0);
+        state->status_agent_icon_id = primary_agent_icon;
+
+        uint8_t status_rows =
+            act.active_actor_count < JETKVM_SCREEN_STATUS_AGENTS_MAX ?
+                act.active_actor_count :
+                JETKVM_SCREEN_STATUS_AGENTS_MAX;
+        state->status_agent_count = status_rows;
+        for (uint8_t i = 0U; i < status_rows; ++i) {
+            const webrtc_transport_active_actor_t *a = &act.active_actors[i];
+            state->status_agent_icon_ids[i] =
+                resolve_activity_icon_id(a->model, a->agent);
+            const char *mode_tag = a->is_input ? "Ctrl" : "View";
+            if (a->model[0] != '\0') {
+                snprintf(tmp, sizeof(tmp), "%s (%s) [%s]", a->agent, a->model,
+                         mode_tag);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%s [%s]", a->agent, mode_tag);
+            }
+            screen_copy_text(state->status_agents[i],
+                             sizeof(state->status_agents[i]), tmp);
+        }
+
+        state->activity_badge_kind = act.active_agent_is_input ? 2U : 1U;
+        if (act.viewer_connected) {
+            state->activity_icon_id = state->status_viewer_icon_id;
+            if (act.active_agent_is_input) {
+                if (act.active_actor_count == 1U) {
+                    screen_copy_text(state->header_status,
+                                     sizeof(state->header_status), "You+Ctrl");
+                } else {
+                    snprintf(tmp, sizeof(tmp), "Ctrl +%u",
+                             (unsigned)act.active_actor_count);
+                    screen_copy_text(state->header_status,
+                                     sizeof(state->header_status), tmp);
+                }
+            } else {
+                snprintf(tmp, sizeof(tmp), "You +%u",
+                         (unsigned)act.active_actor_count);
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), tmp);
+            }
+        } else {
+            state->activity_icon_id = primary_agent_icon;
+            if (act.active_actor_count == 1U) {
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status),
+                                 act.active_agent_is_input ? "Control" : "View");
+            } else if (act.active_agent_is_input) {
+                snprintf(tmp, sizeof(tmp), "Ctrl +%u",
+                         (unsigned)(act.active_actor_count - 1U));
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), tmp);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%u View",
+                         (unsigned)act.active_actor_count);
+                screen_copy_text(state->header_status,
+                                 sizeof(state->header_status), tmp);
+            }
+        }
+
+        uint8_t total_entities =
+            (uint8_t)((act.viewer_connected ? 1U : 0U) + act.active_actor_count);
+        uint8_t shown = total_entities < JETKVM_SCREEN_HOME_ICONS_MAX ?
+                            total_entities :
+                            JETKVM_SCREEN_HOME_ICONS_MAX;
+        state->home_icon_count = shown;
+        state->home_extra_count =
+            total_entities > JETKVM_SCREEN_HOME_ICONS_MAX ?
+                (uint8_t)(total_entities - JETKVM_SCREEN_HOME_ICONS_MAX) :
+                0U;
+
+        uint8_t slot_idx = 0U;
+        if (act.viewer_connected && slot_idx < shown) {
+            state->home_icon_ids[slot_idx++] = state->status_viewer_icon_id;
+        }
+        for (uint8_t i = 0U;
+             i < act.active_actor_count && slot_idx < shown &&
+             i < WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX;
+             ++i) {
+            state->home_icon_ids[slot_idx++] = resolve_activity_icon_id(
+                act.active_actors[i].model, act.active_actors[i].agent);
+        }
+
+        if (total_entities == 1U) {
+            state->home_spotlight_index = 0U;
+            if (act.active_model[0] != '\0') {
+                snprintf(tmp, sizeof(tmp), "%s - %s", name0, act.active_model);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%s: %s", name0, act.active_action);
+            }
+            screen_copy_text(state->home_activity, sizeof(state->home_activity),
+                             tmp);
+        } else {
+            uint8_t spot = (uint8_t)((act.now_ms / 3000ULL) % shown);
+            state->home_spotlight_index = spot;
+            if (act.viewer_connected && spot == 0U) {
+                snprintf(tmp, sizeof(tmp), "%s %s/%s", v_short, tx_str, rx_str);
+            } else {
+                uint8_t aidx = act.viewer_connected ? (uint8_t)(spot - 1U) : spot;
+                if (aidx >= WEBRTC_ACTIVITY_SUMMARY_ACTORS_MAX) {
+                    aidx = 0U;
+                }
+                const webrtc_transport_active_actor_t *a =
+                    &act.active_actors[aidx];
+                const char *lbl = a->model[0] != '\0' ? a->model : a->agent;
+                if (a->is_input) {
+                    snprintf(tmp, sizeof(tmp), "Ctrl: %s", lbl);
+                } else {
+                    snprintf(tmp, sizeof(tmp), "%s", lbl);
+                }
+            }
+            screen_copy_text(state->home_activity, sizeof(state->home_activity),
+                             tmp);
+        }
+    } else {
+        if (act.has_last_agent && act.last_agent[0] != '\0') {
+            if (act.last_model[0] != '\0') {
+                snprintf(tmp, sizeof(tmp), "Last: %s (%s)", act.last_agent,
+                         act.last_model);
+            } else {
+                snprintf(tmp, sizeof(tmp), "Last: %s", act.last_agent);
+            }
+            screen_copy_text(state->status_agent, sizeof(state->status_agent),
+                             tmp);
+            state->status_agent_icon_id =
+                resolve_activity_icon_id(act.last_model, act.last_agent);
+        } else {
+            screen_copy_text(state->status_agent, sizeof(state->status_agent),
+                             "None");
+            state->status_agent_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+        }
+        if (act.viewer_connected) {
+            state->activity_badge_kind = 3U;
+            state->activity_icon_id = state->status_viewer_icon_id;
+            screen_copy_text(state->header_status, sizeof(state->header_status),
+                             v_short);
+        } else {
+            state->activity_badge_kind = 0U;
+            state->activity_icon_id = JETKVM_SCREEN_ACTIVITY_ICON_NONE;
+            state->header_status[0] = '\0';
+        }
+        state->home_activity[0] = '\0';
+    }
+
+    snprintf(tmp, sizeof(tmp),
+             act.sd_card_available ? "TX %s / RX %s (SD)" : "TX %s / RX %s",
+             tx_str, rx_str);
+    screen_copy_text(state->status_traffic, sizeof(state->status_traffic), tmp);
+
+    webrtc_transport_hdmi_receiver_t hdmi_rx = {0};
+    jetkvm_video_get_hdmi_receiver_stats(&hdmi_rx);
+    if (!state->hdmi_connected) {
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), "Off");
+        state->hdmi_tone = 0U;
+    } else if (hdmi_rx.detect_ran && hdmi_rx.detected_height > 0U) {
+        if (hdmi_rx.detected_height >= 2100U) {
+            snprintf(tmp, sizeof(tmp), "4K%u",
+                     (unsigned)(hdmi_rx.detected_fps > 0U ? hdmi_rx.detected_fps : 30U));
+        } else if (hdmi_rx.detected_fps > 0U) {
+            snprintf(tmp, sizeof(tmp), "%up%u",
+                     (unsigned)hdmi_rx.detected_height,
+                     (unsigned)hdmi_rx.detected_fps);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%ux%u",
+                     (unsigned)hdmi_rx.detected_width,
+                     (unsigned)hdmi_rx.detected_height);
+        }
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), tmp);
+        state->hdmi_tone = 1U;
+    } else if (hdmi_rx.status_read && !hdmi_rx.sync) {
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), "No Sync");
+        state->hdmi_tone = 4U;
+    } else {
+        screen_copy_text(state->hdmi_detail, sizeof(state->hdmi_detail), "Active");
+        state->hdmi_tone = 1U;
+    }
+
+    if (!state->usb_connected) {
+        screen_copy_text(state->usb_detail, sizeof(state->usb_detail), "Off");
+        state->usb_tone = 5U;
+    } else if (state->usb_debugging_active) {
+        screen_copy_text(state->usb_detail, sizeof(state->usb_detail), "HID+USB");
+        state->usb_tone = 1U;
+    } else {
+        screen_copy_text(state->usb_detail, sizeof(state->usb_detail), "HID");
+        state->usb_tone = 1U;
+    }
+
+    if (state->wifi_connection && state->wifi_signal_valid) {
+        snprintf(tmp, sizeof(tmp), "%d", (int)state->wifi_rssi);
+        screen_copy_text(state->link_badge, sizeof(state->link_badge), tmp);
+        state->link_tone = state->wifi_rssi >= -65 ? 1U :
+                           state->wifi_rssi >= -75 ? 4U : 5U;
+    } else if (state->network_connected) {
+        screen_copy_text(state->link_badge, sizeof(state->link_badge),
+                         state->wifi_connection ? "WiFi" : "ETH");
+        state->link_tone = 1U;
+    } else {
+        screen_copy_text(state->link_badge, sizeof(state->link_badge), "Down");
+        state->link_tone = 5U;
+    }
+
+    if (act.sd_card_available) {
+        if (act.sd_file_bytes >= 1048576ULL) {
+            snprintf(tmp, sizeof(tmp), "%.1fM",
+                     (double)act.sd_file_bytes / 1048576.0);
+        } else if (act.sd_file_bytes >= 1024ULL) {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "K",
+                     act.sd_file_bytes / 1024ULL);
+        } else {
+            snprintf(tmp, sizeof(tmp), "SD");
+        }
+        screen_copy_text(state->sd_pill, sizeof(state->sd_pill), tmp);
+        state->sd_tone = 1U;
+    } else {
+        screen_copy_text(state->sd_pill, sizeof(state->sd_pill), "RAM");
+        state->sd_tone = 4U;
+    }
+
+    size_t free_kb =
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024U;
+    snprintf(tmp, sizeof(tmp), "%uK", (unsigned)free_kb);
+    screen_copy_text(state->ram_pill, sizeof(state->ram_pill), tmp);
+    state->ram_tone = free_kb >= 100U ? 1U : (free_kb >= 60U ? 4U : 5U);
+
+    uint64_t up_s = act.now_ms / 1000ULL;
+    if (act.denied_calls > 0U && ((up_s / 4ULL) % 2ULL) == 0ULL) {
+        snprintf(tmp, sizeof(tmp), "!%" PRIu32, act.denied_calls);
+        screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
+        state->sec_tone = 5U;
+        state->sec_is_uptime = false;
+    } else if (((up_s / 6ULL) % 2ULL) == 0ULL && act.agent_calls > 0U) {
+        snprintf(tmp, sizeof(tmp), "%" PRIu32, act.agent_calls);
+        screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
+        state->sec_tone = act.agent_input_calls > 0U ? 3U : 2U;
+        state->sec_is_uptime = false;
+    } else {
+        if (up_s >= 86400ULL) {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "d%" PRIu64 "h",
+                     up_s / 86400ULL, (up_s % 86400ULL) / 3600ULL);
+        } else if (up_s >= 3600ULL) {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "h%" PRIu64 "m",
+                     up_s / 3600ULL, (up_s % 3600ULL) / 60ULL);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%" PRIu64 "m", up_s / 60ULL);
+        }
+        screen_copy_text(state->sec_pill, sizeof(state->sec_pill), tmp);
+        state->sec_tone = 2U;
+        state->sec_is_uptime = true;
+    }
+}
+
 static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
 {
     screen_network_apply(state);
@@ -474,6 +902,7 @@ static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
         /* The P4 transport intentionally owns at most one browser session. */
         state->active_sessions = 1;
     }
+    screen_apply_activity(state);
 
     jetkvm_device_cloud_public_state_t public_state;
     if (jetkvm_device_state_cloud_public_snapshot(&public_state) != ESP_OK) {
@@ -501,7 +930,7 @@ static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
 static void screen_status_task(void *argument)
 {
     (void)argument;
-    jetkvm_screen_state_t state;
+    static EXT_RAM_BSS_ATTR jetkvm_screen_state_t state;
     screen_fill_static_state(&state, JETKVM_SCREEN_PAGE_AUTO);
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t update_failures = 0;
