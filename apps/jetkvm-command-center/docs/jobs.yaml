@@ -5,7 +5,7 @@ widths:
     height: 478
 jobs:
   - id: glance-fleet-health
-    says: Glance at connected host screens and physical JetKVM displays without scrolling
+    says: Glance at connected host screens, viewer and MCP eye badges, and physical JetKVM displays without scrolling
     width: popover
     start: "?v=a&data=ideal&node=devices"
     steps:
@@ -15,7 +15,8 @@ jobs:
       scrolls: 0
     done:
       - visible: ".grid.pairs"
-      - eval: "document.querySelectorAll('.pair .host-frame').length === 4 && document.querySelectorAll('.pair .lcd').length === 4"
+      - visible: ".viewer-overlay"
+      - eval: "document.querySelectorAll('.pair .host-frame').length === 4 && document.querySelectorAll('.pair .lcd').length === 4 && document.querySelectorAll('.grid .viewer-overlay').length === 3"
   - id: quick-switch-search
     says: Filter devices by name or IP in Quick Switch and select a host
     width: popover

@@ -2,12 +2,15 @@ import { html } from 'htm/preact'
 import { icon } from '../icons.js'
 import { Indicator, Snapshot, Tools } from '../views.js'
 import { Hardware, hardware } from '../hardware.js'
-import { connected, isAuthFault, platform } from '../data/model.js'
+import { connected, isAuthFault, platform, viewerSummaryText } from '../data/model.js'
 
 export function render(node, { rows, d, pendingOps, opErrors }, go) {
   return html`<div class="scroll grid pairs" data-point="snapshot" aria-label="KVM snapshots">
-    ${rows.map(x => html`<div class="tile" key=${x.id}>
-      <button class="pick" data-unit=${x.id} title=${x.name + ' · ' + hardware(x) + ' · ' + platform(x) + ' · ' + x.model} aria-description=${hardware(x) + ' · ' + platform(x) + ' · ' + x.model + ' · ' + (x.fault || 'Online')} aria-pressed=${x.id === d.id}
+    ${rows.map(x => {
+      const vSum = viewerSummaryText(x)
+      const baseMeta = hardware(x) + ' · ' + platform(x) + ' · ' + x.model
+      return html`<div class="tile" key=${x.id}>
+      <button class="pick" data-unit=${x.id} title=${x.name + ' · ' + baseMeta + (vSum ? ' · ' + vSum : '')} aria-description=${baseMeta + ' · ' + (x.fault || 'Online') + (vSum ? ' · ' + vSum : '')} aria-pressed=${x.id === d.id}
         onClick=${e => {
           const lcdEl = (x.isLive || x.model === 'JetKVM Mini') ? e.currentTarget.querySelector('.lcd-frame') : null
           const box = lcdEl && e.detail > 0 ? lcdEl.getBoundingClientRect() : null
@@ -31,7 +34,8 @@ export function render(node, { rows, d, pendingOps, opErrors }, go) {
         </span>
       </button>
       <button class="enlarge" title=${'Preview ' + x.name + ' (Space)'} aria-label=${'Preview ' + x.name} onClick=${() => go('preview', x.id)}>${icon('expand', 15)}</button>
-    </div>`)}
+    </div>`
+    })}
   </div>
   <div data-point="target"><${Tools} d=${d} go=${go} pendingOps=${pendingOps} opErrors=${opErrors} /></div>`
 }

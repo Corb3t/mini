@@ -7,7 +7,7 @@ import { icon } from './icons.js'
 import ideal from './data/ideal.js'
 import empty from './data/empty.js'
 import edge from './data/edge.js'
-import { device, online, available, connected, controlled, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec } from './data/model.js'
+import { device, online, available, connected, controlled, personViewers, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec } from './data/model.js'
 import { Playback, flash, sample, wake, toggle } from './feeds.js'
 import { lcdReady } from './displays.js'
 import { endAll, afterRoute, refreshMotion, stampMotion, numberMotion, lcdPageMotion } from './motion.js'
@@ -1097,6 +1097,7 @@ function App() {
   const active = liveMode
     ? list.reduce((n, x) => n + (x.liveAgents?.length || 0), 0)
     : list.filter(connected).length
+  const activeViewers = list.reduce((n, x) => n + personViewers(x), 0)
   const home = node === 'devices' && !isDetached
   const down = list.filter(x => !online(x)).length
   const realFaults = list.filter(x => x.fault && x.fault !== 'Needs token').length
@@ -1106,6 +1107,7 @@ function App() {
     total: list.length,
     online: list.length - down,
     faults: faultCount,
+    activeViewers,
     activeMCP: active
   })
   const badgeAlert = badge.isAlert
@@ -1155,11 +1157,12 @@ function App() {
         total: list.length,
         online: list.length - down,
         faults: faultCount,
+        activeViewers,
         activeMCP: active,
         scenario: data
       })
     }
-  }, [theme, layout, webHost, list.length, down, faultCount, active, data, isDetached, badge.isAlert, badge.text, d?.name])
+  }, [theme, layout, webHost, list.length, down, faultCount, activeViewers, active, data, isDetached, badge.isAlert, badge.text, d?.name])
 
   useLayoutEffect(() => {
     if (webHost) {
@@ -1228,10 +1231,10 @@ function App() {
         <div class="title">
           <div class="title-line row">
             <h1>${title}</h1>
-            ${webHost && !isDetached && (badge.isAlert || badge.isMCP) && html`
+            ${webHost && !isDetached && (badge.isAlert || badge.isViewing || badge.isMCP) && html`
               <button class=${'status-pill' + (badge.isAlert ? ' alert' : '')} title=${badge.label}
                 onClick=${() => go(badge.isAlert ? 'jumpAlert' : 'agents')}>
-                ${icon(badge.isAlert ? 'warn' : 'mcp', 13)} ${badge.text}
+                ${icon(badge.isAlert ? 'warn' : badge.isMCP && !activeViewers ? 'mcp' : 'eye', 13)} ${badge.text}
               </button>
             `}
           </div>
@@ -1290,8 +1293,10 @@ function App() {
           ? html`<button class="foot-link" data-point=${list.length ? null : 'mcp'} onClick=${() => go('devices')}>${icon('grid', 16)} Devices</button>`
           : html`<button class="foot-link" data-point="mcp" onClick=${() => go('agents')} title="MCP & API access (M)">
               ${icon('mcp', 18)}${liveMode ? 'API & MCP' : 'MCP activity'}
-              ${active > 0 && html`<span class="active">${active} active</span>`}
-              ${liveMode && active === 0 && list.length > 0 && (() => {
+              ${active > 0 && activeViewers > 0 && html`<span class="active">${activeViewers} viewing · ${active} MCP</span>`}
+              ${active > 0 && activeViewers === 0 && html`<span class="active">${active} active</span>`}
+              ${active === 0 && activeViewers > 0 && html`<span class="active">${activeViewers} viewing</span>`}
+              ${liveMode && active === 0 && activeViewers === 0 && list.length > 0 && (() => {
                 const authedCount = list.filter(x => x.tokenConfigured && !isAuthFault(x) && x.tokenRole != null).length
                 const lbl = authedCount === 0 ? 'Setup needed' : authedCount === list.length ? authedCount + ' ready' : authedCount + '/' + list.length + ' ready'
                 return html`<span class="active">${lbl}</span>`

@@ -52,6 +52,10 @@ actor JetKVMDeviceSession {
     private var cachedJigglerEnabled: Bool = false
     private var cachedForce1080p60: Bool?
     private var cachedPersonControlUntil: Date?
+    private var cachedViewerConnected: Bool = false
+    private var cachedViewerSource: String?
+    private var cachedViewerPeer: String?
+    private var cachedViewerConnectedMs: Int?
     private var cachedUptimeSeconds: Int?
     private var cachedResetReason: String?
     private var cachedLiveAgents: [LiveAgentActor] = []
@@ -151,6 +155,10 @@ actor JetKVMDeviceSession {
         cachedJigglerEnabled = false
         cachedForce1080p60 = nil
         cachedPersonControlUntil = nil
+        cachedViewerConnected = false
+        cachedViewerSource = nil
+        cachedViewerPeer = nil
+        cachedViewerConnectedMs = nil
         cachedUptimeSeconds = nil
         cachedResetReason = nil
         cachedLiveAgents = []
@@ -241,6 +249,23 @@ actor JetKVMDeviceSession {
             case .success(let actVal):
                 supportsActivityState = true
                 if let aDict = actVal as? [String: Any] {
+                    if let vDict = aDict["viewer"] as? [String: Any] {
+                        cachedViewerConnected = (vDict["connected"] as? Bool) ?? false
+                        let src = (vDict["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        cachedViewerSource = (src?.isEmpty == false) ? src : nil
+                        let peer = (vDict["peer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        cachedViewerPeer = (peer?.isEmpty == false) ? peer : nil
+                        if let ms = (vDict["connectedMs"] as? NSNumber)?.intValue, ms > 0 {
+                            cachedViewerConnectedMs = ms
+                        } else {
+                            cachedViewerConnectedMs = nil
+                        }
+                    } else {
+                        cachedViewerConnected = false
+                        cachedViewerSource = nil
+                        cachedViewerPeer = nil
+                        cachedViewerConnectedMs = nil
+                    }
                     if let la = aDict["lastAgent"] as? String {
                         if PureMenuBarRules.isInternalDaemonAgentName(la) {
                             cachedLastAgentName = nil
@@ -298,8 +323,16 @@ actor JetKVMDeviceSession {
                 }
             case .failure(let err) where err.rpcCode == -32601:
                 supportsActivityState = false
+                cachedViewerConnected = false
+                cachedViewerSource = nil
+                cachedViewerPeer = nil
+                cachedViewerConnectedMs = nil
                 cachedLiveAgents = []
             case .failure:
+                cachedViewerConnected = false
+                cachedViewerSource = nil
+                cachedViewerPeer = nil
+                cachedViewerConnectedMs = nil
                 cachedLiveAgents = []
             }
         }
@@ -605,6 +638,10 @@ actor JetKVMDeviceSession {
         snap.jigglerEnabled = cachedJigglerEnabled
         snap.force1080p60Enabled = cachedForce1080p60
         snap.personControlUntil = cachedPersonControlUntil
+        snap.viewerConnected = cachedViewerConnected
+        snap.viewerSource = cachedViewerSource
+        snap.viewerPeer = cachedViewerPeer
+        snap.viewerConnectedMs = cachedViewerConnectedMs
         snap.uptimeSeconds = cachedUptimeSeconds
         snap.resetReason = cachedResetReason
         snap.liveAgents = cachedLiveAgents

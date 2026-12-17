@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#D8DCE2", "#38BDF8", "#0F172A"],
+  "prompt": "Macro front-facing studio product photograph of a sleek almond-shaped brushed silver aluminum optical eye badge framing a curved dark sapphire glass lens with a luminous sky-cyan and warm amber human iris ring, crisp round black pupil, and bright white studio catchlight dot, bold clean silhouette centered with generous margin on a plain pure white seamless backdrop, even studio lighting, no text, no letters, no logos, no wires",
+  "name": "eye-person",
+  "out": "apps/jetkvm-command-center/Art"
+}

@@ -1,5 +1,6 @@
 import { html } from 'htm/preact'
 import { icon } from './icons.js'
+import { ViewerOverlay } from './eyes.js'
 import { Feed, live, captureIds } from './feeds.js'
 import { lcdReady } from './displays.js'
 import {
@@ -11,6 +12,8 @@ import {
   platform,
   connected,
   controlled,
+  personViewers,
+  activeViewerEyes,
   isAuthFault,
   canControlLive,
   isUsbDetached,
@@ -26,16 +29,22 @@ export function Indicator({ d }) {
 }
 
 function HostFrame({ d, tag, showAgentRing }) {
+  const eyes = activeViewerEyes(d)
+  const hasMcp = connected(d)
+  const hasPerson = personViewers(d) > 0
+  const hasControl = eyes.some(x => x.isControl)
+  const ringCls =
+    (hasControl ? ' control-ring' : hasMcp ? ' mcp-ring' : hasPerson ? ' viewer-ring' : '')
+
   if (d.isLive) {
     const needsToken = !d.tokenConfigured || d.fault === 'Needs token'
     const authErr = d.fault === 'Token invalid' || d.fault === 'API off' || d.fault === 'Insecure HTTP'
     const stale = isStaleLiveFrame(d)
-    const liveAgent = showAgentRing && connected(d) ? d.liveAgents[0] : null
-    return html`<span class=${'host-frame live-shot' + (stale ? ' faded' : '') + (liveAgent ? ' mcp-ring' : '')}>
+    return html`<span class=${'host-frame live-shot' + (stale ? ' faded' : '') + ringCls}>
       ${d.waking
         ? html`<span class="no-image">${icon('bolt', 25)}Negotiating HDMI EDID…</span>`
         : d.liveImage
-        ? html`<img src=${d.liveImage} alt=${platform(d) + ' live screen of ' + d.name} draggable="false" />`
+        ? html`<img class="host-shot" src=${d.liveImage} width=${d.screenshotWidth || 1280} height=${d.screenshotHeight || 720} alt=${platform(d) + ' live screen of ' + d.name} draggable="false" />`
         : d.isCheckingInitial
         ? html`<span class="no-image">${icon('clock', 23)}Connecting…</span>`
         : !online(d)
@@ -47,27 +56,21 @@ function HostFrame({ d, tag, showAgentRing }) {
         : d.fault === '1080p60 refused'
         ? html`<span class="no-image">${icon('monitor', 24)}1080p60 refused</span>`
         : html`<span class="no-image">${icon('monitor', 25)}No HDMI signal</span>`}
-      ${liveAgent && html`<span class=${'mcp-banner' + (liveAgent.isInput ? ' control-mode' : '')}>
-        ${icon('mcp', 12)} ${liveAgent.agent}${liveAgent.model ? ' (' + liveAgent.model + ')' : ''}${liveAgent.action ? ' · ' + liveAgent.action : ''}
-      </span>`}
+      <${ViewerOverlay} d=${d} detailed=${showAgentRing} />
       ${d.fault && d.liveImage && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault} · Last frame</span>`}
       ${tag && d.liveImage && html`<span class="stamp">${stale ? 'Last · ' + age(d) : age(d)}</span>`}
     </span>`
   }
 
-  const agentActive = showAgentRing && connected(d)
-  const lastTool = d.agent === 'Codex' ? 'screenshot' : 'zoom'
   const demoScreen = d.screen === 'windows' ? './assets/pc.svg' : './assets/' + d.screen + '.svg'
-  return html`<span class=${'host-frame' + (d.fault ? ' faded' : '') + (agentActive ? ' mcp-ring' : '')}>
+  return html`<span class=${'host-frame' + (d.fault ? ' faded' : '') + ringCls}>
     ${d.waking
       ? html`<span class="no-image">${icon('bolt', 25)}Negotiating HDMI EDID…</span>`
       : d.age == null
       ? html`<span class="no-image">${icon('monitor', 27)}No HDMI signal</span>`
-      : html`<img src=${demoScreen} alt=${platform(d) + ' screen of ' + d.name} draggable="false" />`}
+      : html`<img class="host-shot" src=${demoScreen} width="1280" height="720" alt=${platform(d) + ' screen of ' + d.name} draggable="false" />`}
     <${Feed} d=${d} lcd=${false} />
-    ${agentActive && html`<span class=${'mcp-banner' + (controlled(d) ? ' control-mode' : '')}>
-      ${icon('mcp', 12)} ${d.agent} · ${d.taken ? 'Input paused' : lastTool}
-    </span>`}
+    <${ViewerOverlay} d=${d} detailed=${showAgentRing} />
     ${d.locked && html`<span class="locked">${icon('monitor', 26)}Locked</span>`}
     ${d.fault && d.age != null && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault}</span>`}
     ${tag && d.age != null && (!live.value || d.fault || captureIds.value.includes(d.id)) && html`<span class="stamp">${age(d)}</span>`}

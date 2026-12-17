@@ -76,6 +76,7 @@ struct MenuBarStatusState: Equatable, Sendable {
     var totalDevices: Int = 0
     var onlineDevices: Int = 0
     var faultCount: Int = 0
+    var activePersonViewers: Int = 0
     var activeMCPSessions: Int = 0
     var mode: DataSourceMode = .liveConfigured(endpointCount: 0)
 }
@@ -106,9 +107,25 @@ enum PureMenuBarRules {
                 accessibilityLabel: "JetKVM Command Center alert: \(text)"
             )
         }
+        if state.activePersonViewers > 0 && state.activeMCPSessions > 0 {
+            return MenuBarBadge(
+                symbolName: "eye.fill",
+                titleText: "\(state.activePersonViewers) · \(state.activeMCPSessions) MCP",
+                isAlert: false,
+                accessibilityLabel: "JetKVM Command Center: \(state.onlineDevices) online, \(state.activePersonViewers) person viewing, \(state.activeMCPSessions) active MCP sessions"
+            )
+        }
+        if state.activePersonViewers > 0 {
+            return MenuBarBadge(
+                symbolName: "eye.fill",
+                titleText: "\(state.activePersonViewers) viewing",
+                isAlert: false,
+                accessibilityLabel: "JetKVM Command Center: \(state.onlineDevices) online, \(state.activePersonViewers) person viewing"
+            )
+        }
         if state.activeMCPSessions > 0 {
             return MenuBarBadge(
-                symbolName: "display.2",
+                symbolName: "eye",
                 titleText: "\(state.activeMCPSessions) MCP",
                 isAlert: false,
                 accessibilityLabel: "JetKVM Command Center: \(state.onlineDevices) online, \(state.activeMCPSessions) active MCP sessions"
@@ -122,6 +139,13 @@ enum PureMenuBarRules {
         )
     }
 
+    // getVideoState.streaming reports whether the H.264 encoder is awake (woken by /api/screenshot), not peer sessions.
+    static func personViewerCount(for device: LiveDeviceUIModel) -> Int {
+        guard device.fault != "Offline" else { return 0 }
+        if device.viewerConnected || device.webUIControlActive || device.localWebRTCOpen { return 1 }
+        return 0
+    }
+
     static func deriveLiveStatusState(devices: [LiveDeviceUIModel], tailscaleError: String?) -> MenuBarStatusState {
         let total = devices.count
         let down = devices.filter { $0.fault == "Offline" }.count
@@ -130,11 +154,13 @@ enum PureMenuBarRules {
         if total == 0 && tailscaleError != nil {
             faults += 1
         }
+        let activeViewers = devices.reduce(0) { $0 + personViewerCount(for: $1) }
         let activeMCP = devices.reduce(0) { $0 + $1.liveAgents.count }
         return MenuBarStatusState(
             totalDevices: total,
             onlineDevices: online,
             faultCount: faults,
+            activePersonViewers: activeViewers,
             activeMCPSessions: activeMCP,
             mode: .liveConfigured(endpointCount: total)
         )
@@ -897,6 +923,10 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var heldModifiersMask: Int = 0
     var capsLockOn: Bool = false
     var personControlUntil: Date?
+    var viewerConnected: Bool = false
+    var viewerSource: String?
+    var viewerPeer: String?
+    var viewerConnectedMs: Int?
     var uptimeSeconds: Int?
     var resetReason: String?
     var liveAgents: [LiveAgentActor] = []
@@ -972,6 +1002,11 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var heldModifiersMask: Int
     var capsLockOn: Bool
     var webUIControlActive: Bool
+    var viewerConnected: Bool
+    var viewerSource: String?
+    var viewerPeer: String?
+    var viewerConnectedMs: Int?
+    var localWebRTCOpen: Bool
     var uptimeSeconds: Int?
     var resetReason: String?
     var liveAgents: [LiveAgentActor]
@@ -1043,6 +1078,7 @@ enum PureLiveProjection {
         snapshot snap: LiveDevicePollSnapshot?,
         lcdPage: Int,
         isPendingActivation: Bool = false,
+        localWebRTCOpen: Bool = false,
         now: Date
     ) -> LiveDeviceUIModel {
         let opRef = ov?.opTokenRef
@@ -1178,6 +1214,11 @@ enum PureLiveProjection {
             heldModifiersMask: snap?.heldModifiersMask ?? 0,
             capsLockOn: snap?.capsLockOn ?? false,
             webUIControlActive: webUILocked,
+            viewerConnected: snap?.viewerConnected ?? false,
+            viewerSource: snap?.viewerSource,
+            viewerPeer: snap?.viewerPeer,
+            viewerConnectedMs: snap?.viewerConnectedMs,
+            localWebRTCOpen: localWebRTCOpen,
             uptimeSeconds: snap?.uptimeSeconds,
             resetReason: snap?.resetReason,
             liveAgents: snap?.liveAgents ?? [],

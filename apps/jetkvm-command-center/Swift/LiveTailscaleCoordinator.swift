@@ -70,6 +70,10 @@ final class LiveWebRTCWindowManager {
 
     private var entries: [String: SessionEntry] = [:]
 
+    func hasOpenSession(for id: String) -> Bool {
+        entries[id] != nil
+    }
+
     func openInteractiveSession(id: String, name: String, baseURLString: String) {
         guard let url = URL(string: baseURLString),
               let scheme = url.scheme?.lowercased(),
@@ -104,8 +108,10 @@ final class LiveWebRTCWindowManager {
         let entry = SessionEntry(id: id, allowedHost: host, allowedPort: url.port, allowedScheme: scheme, window: win, webView: wv)
         entry.onClose = { [weak self] closedId in
             self?.entries.removeValue(forKey: closedId)
+            LiveFleetCoordinator.shared.noteLocalWebRTCWindowChanged()
         }
         entries[id] = entry
+        LiveFleetCoordinator.shared.noteLocalWebRTCWindowChanged()
 
         wv.load(URLRequest(url: url))
         win.makeKeyAndOrderFront(nil)
@@ -387,7 +393,7 @@ final class LiveFleetCoordinator: ObservableObject {
         let localElapsed = lastInteractiveActionAt[deviceId].map { now.timeIntervalSince($0) }
         let pushElapsed = lastBackgroundWidgetPushAt[deviceId].map { now.timeIntervalSince($0) }
         return PureMenuBarRules.shouldDeferBackgroundWidgetPush(
-            streamingViewers: snap.streamingViewers ?? 0,
+            streamingViewers: snap.viewerConnected ? 1 : 0,
             activeAgentCount: snap.liveAgents.count,
             personControlActive: personActive,
             heldKeyCount: snap.heldKeyCount,
@@ -2291,6 +2297,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 snapshot: snap,
                 lcdPage: lcdPages[item.id] ?? 0,
                 isPendingActivation: pendingDisplayActivation.contains(item.id),
+                localWebRTCOpen: LiveWebRTCWindowManager.shared.hasOpenSession(for: item.id),
                 now: now
             ))
         }
@@ -2318,6 +2325,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 snapshot: snap,
                 lcdPage: lcdPages[m.id] ?? 0,
                 isPendingActivation: pendingDisplayActivation.contains(m.id),
+                localWebRTCOpen: LiveWebRTCWindowManager.shared.hasOpenSession(for: m.id),
                 now: now
             ))
         }
@@ -2328,6 +2336,10 @@ final class LiveFleetCoordinator: ObservableObject {
         for listener in listeners.values {
             listener(built, tailnetSuffix, tailscaleError, liveAuditEvents, deskHubCards, deskHubConnected)
         }
+    }
+
+    func noteLocalWebRTCWindowChanged() {
+        rebuildProjectedModels()
     }
 
     private struct SharedConfigEnvelope: Codable {

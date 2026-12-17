@@ -325,7 +325,14 @@ enum VerificationGate {
                     const a = row.querySelector('.host-frame').getBoundingClientRect(), b = row.querySelector('.lcd').getBoundingClientRect();
                     return a.width >= 177.5 && b.width >= 99.5 && a.right <= b.left + 1 && Math.abs(a.height - b.height) < 2;
                 }) &&
-                (\(count) !== 4 || document.querySelector('.grid').scrollHeight <= document.querySelector('.grid').clientHeight + 1) &&
+                (\(count) !== 4 || (
+                    document.querySelector('.grid').scrollHeight <= document.querySelector('.grid').clientHeight + 1 &&
+                    document.querySelectorAll('.grid .viewer-overlay').length === 3 &&
+                    document.querySelector('[data-unit=mini] .viewer-overlay')?.textContent?.includes('Codex') &&
+                    document.querySelector('[data-unit=alex] .viewer-overlay')?.textContent?.includes('1 + Claude') &&
+                    document.querySelector('[data-unit=win] .viewer-overlay')?.textContent?.includes('1 viewing') &&
+                    !document.querySelector('[data-unit=pve] .viewer-overlay')
+                )) &&
                 [...document.images].every(im => im.naturalWidth > 0) &&
                 document.body.scrollWidth <= window.innerWidth &&
                 document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1
@@ -486,7 +493,9 @@ enum VerificationGate {
               quality: 'Auto',
               resolutionLabel: null,
               fps: null,
-              streamingViewers: null,
+              streamingViewers: 1,
+              viewerConnected: true,
+              viewerSource: 'tailscale',
               usbState: null,
               firmware: null,
               tokenConfigured: false,
@@ -513,7 +522,7 @@ enum VerificationGate {
             throw GateError.assertionFailed("live-onboarding-dark: expected compact 1-row popover height < 370, got \(controller.popoverHeight)")
         }
         let liveGridOK = try await controller.webView.evaluateJavaScript(
-            "document.querySelectorAll('.pick').length === 2 && !document.querySelector('.feed-layer') && document.body.textContent.includes('80:F1:B2:DB:B4:EC') && document.body.textContent.includes('Connect token') && (document.querySelector('[data-point=target]').getBoundingClientRect().top - document.querySelector('.grid').getBoundingClientRect().bottom <= 6) && document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1"
+            "document.querySelectorAll('.pick').length === 2 && !document.querySelector('.feed-layer') && document.querySelector('[data-unit=\"alexandria-kvm\"] .viewer-overlay')?.textContent?.includes('1 viewing') && !document.querySelector('[data-unit=\"mac-mini-kvm\"] .viewer-overlay') && document.body.textContent.includes('80:F1:B2:DB:B4:EC') && document.body.textContent.includes('Connect token') && (document.querySelector('[data-point=target]').getBoundingClientRect().top - document.querySelector('.grid').getBoundingClientRect().bottom <= 6) && document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1"
         ) as? Bool ?? false
         guard liveGridOK else {
             throw GateError.assertionFailed("live-onboarding-dark: expected 2 live Minis with zero excess whitespace and real MAC")

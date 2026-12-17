@@ -3,8 +3,8 @@ import { device } from './model.js'
 export default {
   devices: [
     device('mini', 'Mac mini', 'mac', 12, 5, { agent: 'Codex', role: 'View', latency: 7 }),
-    device('alex', 'Alexandria', 'unraid', 24, 12, { agent: 'Claude Code', role: 'View', latency: 3 }),
-    device('win', 'Windows PC', 'windows', 36, 18, { latency: 14 }),
+    device('alex', 'Alexandria', 'unraid', 24, 12, { agent: 'Claude Code', role: 'View', viewers: 1, latency: 3 }),
+    device('win', 'Windows PC', 'windows', 36, 18, { viewers: 1, latency: 14 }),
     device('pve', 'Proxmox', 'server', 48, 25, { latency: 5 })
   ],
   audit: [

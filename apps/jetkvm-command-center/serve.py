@@ -784,6 +784,10 @@ class JetKVMDeviceSession:
         self._media: list[dict] = []
         self._uptime_seconds: int | None = None
         self._reset_reason: str | None = None
+        self._viewer_connected = False
+        self._viewer_source: str | None = None
+        self._viewer_peer: str | None = None
+        self._viewer_connected_ms: int | None = None
         self._live_agents: list[dict] = []
         self._last_agent_name: str | None = None
         self._last_model_name: str | None = None
@@ -836,6 +840,10 @@ class JetKVMDeviceSession:
         self._media = []
         self._uptime_seconds = None
         self._reset_reason = None
+        self._viewer_connected = False
+        self._viewer_source = None
+        self._viewer_peer = None
+        self._viewer_connected_ms = None
         self._live_agents = []
         self._last_agent_name = None
         self._last_model_name = None
@@ -1097,6 +1105,20 @@ class JetKVMDeviceSession:
                 ok_act, act_val, act_err = self._call_rpc_unlocked("getActivityState", token, {"lite": True})
                 if ok_act and isinstance(act_val, dict):
                     self._supports_activity_state = True
+                    v_obj = act_val.get("viewer")
+                    if isinstance(v_obj, dict):
+                        self._viewer_connected = bool(v_obj.get("connected", False))
+                        v_src = str(v_obj.get("source") or "").strip()
+                        self._viewer_source = v_src or None
+                        v_peer = str(v_obj.get("peer") or "").strip()
+                        self._viewer_peer = v_peer or None
+                        v_ms = v_obj.get("connectedMs")
+                        self._viewer_connected_ms = int(v_ms) if isinstance(v_ms, (int, float)) and v_ms > 0 else None
+                    else:
+                        self._viewer_connected = False
+                        self._viewer_source = None
+                        self._viewer_peer = None
+                        self._viewer_connected_ms = None
                     la = act_val.get("lastAgent")
                     if isinstance(la, str) and la:
                         if _is_internal_daemon_agent(la):
@@ -1143,6 +1165,10 @@ class JetKVMDeviceSession:
                     self._live_agents = parsed_agents
                 elif act_err and act_err.get("rpcCode") == -32601:
                     self._supports_activity_state = False
+                    self._viewer_connected = False
+                    self._viewer_source = None
+                    self._viewer_peer = None
+                    self._viewer_connected_ms = None
                     self._live_agents = []
 
             now = time.monotonic()
@@ -1338,6 +1364,10 @@ class JetKVMDeviceSession:
         snap["media"] = list(self._media)
         snap["uptimeSeconds"] = self._uptime_seconds
         snap["resetReason"] = self._reset_reason
+        snap["viewerConnected"] = self._viewer_connected
+        snap["viewerSource"] = self._viewer_source
+        snap["viewerPeer"] = self._viewer_peer
+        snap["viewerConnectedMs"] = self._viewer_connected_ms
         snap["liveAgents"] = list(self._live_agents)
         snap["lastAgentName"] = self._last_agent_name
         snap["lastModelName"] = self._last_model_name
@@ -3075,6 +3105,11 @@ class LiveFleetHub:
             "jigglerEnabled": bool(snap.get("jigglerEnabled", False)),
             "uptimeSeconds": snap.get("uptimeSeconds"),
             "resetReason": snap.get("resetReason"),
+            "viewerConnected": bool(snap.get("viewerConnected", False)),
+            "viewerSource": snap.get("viewerSource"),
+            "viewerPeer": snap.get("viewerPeer"),
+            "viewerConnectedMs": snap.get("viewerConnectedMs"),
+            "localWebRTCOpen": False,
             "liveAgents": snap.get("liveAgents") or [],
             "lastAgentName": snap.get("lastAgentName"),
             "lastModelName": snap.get("lastModelName"),
@@ -4356,6 +4391,10 @@ def run_self_test() -> None:
             assert save_snippet_obj["ok"] is True and "Admin access verified" in save_snippet_obj["notice"]
             assert save_snippet_obj["fleet"]["devices"][0]["tokenRole"] == "Admin"
             assert save_snippet_obj["fleet"]["devices"][0]["liveAgents"] == [], "internal daemon agent leaked into liveAgents"
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerConnected"] is True
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerSource"] == "tailscale"
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerPeer"] == "100.64.0.1"
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerConnectedMs"] == 12000
             assert save_snippet_obj["fleet"]["devices"][0]["uptimeSeconds"] == 90061
             assert save_snippet_obj["fleet"]["devices"][0]["netTxBps"] == 245000
 

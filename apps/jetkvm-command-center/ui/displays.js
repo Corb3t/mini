@@ -1,15 +1,15 @@
 import { html } from 'htm/preact'
 import { useId } from 'preact/hooks'
-import { connected, online, isAuthFault } from './data/model.js'
+import { connected, online, isAuthFault, personViewers } from './data/model.js'
 import { deskToneHex } from './data/widgets.js'
 import { isMacFaceLayout, renderMacFaceInnerSvg, renderMiniPortBarSvg, demoMacTelemetry } from './mac_faces.js'
 import { isHomelabFaceLayout, isBambuFaceLayout, renderHomelabFaceInnerSvg, demoBambuTelemetry, demoUnraidTelemetry } from './homelab_faces.js'
 
-export function sessionCount(d, t) {
+export function sessionCount(d) {
   if (d.isLive) {
-    return d.streamingViewers != null ? d.streamingViewers : 0
+    return personViewers(d)
   }
-  return 1 + Number(!!connected(d)) + Number((t + Number((d.ip || '0').split('.').at(-1))) % 11 < 5)
+  return personViewers(d) + Number(!!connected(d))
 }
 
 export const lcdReady = d => online(d) && d.fault !== 'Busy'
@@ -206,6 +206,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
   const isEthernetBoard = d.sku === 'jetkvm-mini-ethernet'
   const telemetryPending = d.isLive && !authPending && online(d) && d.streamingViewers == null && d.usbState == null
 
+  const liveViewers = personViewers(d)
   const headerRight = !online(d)
     ? 'Offline'
     : !d.isLive && demoCount != null
@@ -216,7 +217,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
     ? 'Hotspot'
     : d.streamingViewers == null
     ? 'Checking…'
-    : d.streamingViewers + ' active'
+    : liveViewers + ' active'
 
   const address = d.lanIP || d.ip || '—'
   const macLower = (d.macAddress || '—').toLowerCase()
@@ -229,11 +230,11 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
   const portStatus = !online(d)
     ? { video: null, usb: null, sessions: null, issue: 'offline' }
     : !d.isLive
-    ? { video: true, usb: true, sessions: demoCount ?? sessionCount(d, t), issue: macExpired || deskExpired ? 'stale' : null }
+    ? { video: true, usb: true, sessions: demoCount ?? sessionCount(d), issue: macExpired || deskExpired ? 'stale' : null }
     : {
         video: hdmiKnown ? hdmiConnected : null,
         usb: usbKnown ? usbConnected : null,
-        sessions: d.streamingViewers != null ? d.streamingViewers : null,
+        sessions: d.streamingViewers != null ? liveViewers : null,
         issue: macExpired || deskExpired ? 'stale' : null
       }
 
@@ -261,7 +262,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
     ? 'Not connected'
     : 'Admin token req.'
 
-  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? demoCount ?? 0} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'} data-layout=${isNativeFace ? activeCard.layout : ''}
+  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.isLive ? liveViewers : (demoCount ?? 0)} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'} data-layout=${isNativeFace ? activeCard.layout : ''}
     role="img" aria-label=${isNativeFace
       ? ('JetKVM Mini 240x240 telemetry face, ' + (activeCard.title || activeCard.layout) + ', ' + (activeCard.value || ''))
       : activeCard
@@ -387,13 +388,14 @@ function LiveStandardDisplay({ d, prefix }) {
   const authPending = !d.tokenConfigured || isAuthFault(d)
   const address = d.lanIP || d.ip || '—'
   const mac = d.macAddress || '—'
+  const stdViewers = personViewers(d)
   const headerRight = !online(d)
     ? 'Offline'
     : authPending
     ? 'Tailnet'
     : d.streamingViewers == null
     ? 'Checking…'
-    : d.streamingViewers + ' active'
+    : stdViewers + ' active'
 
   const usbKnown = !authPending && d.usbState != null
   const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'

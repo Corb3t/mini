@@ -52,6 +52,7 @@ def build(native: bool, out_path: Path) -> None:
     screen_needle = "d.screen === 'windows' ? './assets/pc.svg' : './assets/' + d.screen + '.svg'"
     replaced_screens = 0
     replaced_hw = 0
+    replaced_eyes = 0
 
     for folder in [".", "data", "variants"]:
         for p in sorted((UI / folder).glob("*.js")):
@@ -67,6 +68,13 @@ def build(native: bool, out_path: Path) -> None:
                         raise RuntimeError(f"Expected {token} in hardware.js")
                     replaced_hw += 1
                     js = js.replace(token, asset(f"{model}.svg"))
+            if p.name == "eyes.js":
+                for eye_kind in ["person", "claude", "codex", "gemini", "mcp"]:
+                    token = f"./assets/eye-{eye_kind}.webp"
+                    if token not in js:
+                        raise RuntimeError(f"Expected {token} in eyes.js")
+                    replaced_eyes += 1
+                    js = js.replace(token, asset(f"eye-{eye_kind}.webp"))
             js = re.sub(
                 r"""from (['"])(\.\.?/[^'"]+)\1""",
                 lambda m, parent=rel.parent: "from 'cc/" + posixpath.normpath(str(parent / m[2])) + "'",
@@ -74,8 +82,10 @@ def build(native: bool, out_path: Path) -> None:
             )
             imports["cc/" + str(rel)] = b64(js.encode())
 
-    if replaced_screens != 1 or replaced_hw != 4:
-        raise RuntimeError(f"Bundler asset replacement mismatch: screens={replaced_screens}, hw={replaced_hw}")
+    if replaced_screens != 1 or replaced_hw != 4 or replaced_eyes != 5:
+        raise RuntimeError(
+            f"Bundler asset replacement mismatch: screens={replaced_screens}, hw={replaced_hw}, eyes={replaced_eyes}"
+        )
 
     doc = re.sub(
         pattern,

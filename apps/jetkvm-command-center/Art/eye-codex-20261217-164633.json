@@ -1,0 +1,71 @@
+{
+ "machine": "macbook",
+ "server": "http://127.0.0.1:7865",
+ "preset": "hardware-qwen",
+ "final_size": [
+  512,
+  512
+ ],
+ "license": "Apache 2.0",
+ "personal_site": null,
+ "loras": [
+  "qwen-lightning",
+  "studio-realism"
+ ],
+ "client": "antigravity",
+ "prior": [
+  "visual-vault/preset-icon3d",
+  "hire-corbet/lab-tunnel-bulkhead",
+  "hire-corbet/tex-brushed-metal-klein"
+ ],
+ "mode": "txt2img",
+ "made": "20261217-164633",
+ "files": [
+  "eye-codex-20261217-164633.png"
+ ],
+ "request": {
+  "prompt": "Macro front-facing studio product photograph of a precision hexagonal-bezel dark gunmetal aluminum robotic sensor eye framing a dark optical glass lens with six luminous emerald-jade mechanical aperture blades forming a glowing hexagonal iris ring around a dark pupil core and crisp catchlight, bold clean hexagon silhouette centered with generous margin on a plain pure white seamless backdrop, even studio lighting, no text, no letters, no logos, no wires, studio product photo, soft overhead light, plain off-white backdrop, centered, no text",
+  "steps": 4,
+  "guidance_scale": 1.0,
+  "sampler": "Euler A Trailing",
+  "shift": 3.0,
+  "resolution_dependent_shift": true,
+  "sharpness": 0.0,
+  "zero_negative_prompt": true,
+  "width": 512,
+  "height": 512,
+  "seed": 2401272558,
+  "loras": [
+   {
+    "file": "qwen2512_lightning_4step_v1.0_lora_f16.ckpt",
+    "weight": 1.0
+   },
+   {
+    "file": "qwen_studio_realism_lora_f16.ckpt",
+    "weight": 0.7
+   }
+  ],
+  "tiled_decoding": true,
+  "decoding_tile_width": 640,
+  "decoding_tile_height": 640,
+  "decoding_tile_overlap": 128,
+  "model": "qwen_image_2512_i8x.ckpt"
+ },
+ "tags": {
+  "category": "icon",
+  "styles": [
+   "studio-product"
+  ],
+  "subjects": [
+   "hexagonal sensor lens",
+   "emerald aperture",
+   "agent indicator"
+  ],
+  "tags": [
+   "3d-badge",
+   "cutout",
+   "jetkvm",
+   "eye"
+  ]
+ }
+}
