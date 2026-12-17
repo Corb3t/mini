@@ -1083,29 +1083,27 @@ static const char *const BUTTONS[] = { "left", "right", "middle", NULL };
 static const char *const DIRECTIONS[] = { "up", "down", "left", "right", NULL };
 static bool tool_audit_query(tool_run_t *run)
 {
-    cJSON *out = cJSON_CreateObject();
-    if (out == NULL) {
-        snprintf(run->result->text, sizeof(run->result->text),
-                 "Internal error");
-        return false;
+    cJSON *params = NULL;
+    if (run->args != NULL) {
+        params = cJSON_Duplicate(run->args, true);
+        if (params == NULL) {
+            return fail(run, "Out of memory");
+        }
     }
-    if (!webrtc_audit_build_ledger_json(run->args, out)) {
-        cJSON_Delete(out);
-        snprintf(run->result->text, sizeof(run->result->text),
-                 "Could not read audit ledger");
-        return false;
+    cJSON *out = NULL;
+    char error[sizeof(run->result->text)];
+    if (!call_method(run, "getAuditLedger", params, true, &out, error,
+                     sizeof(error))) {
+        return fail(run, "%s", error);
     }
     char *json = cJSON_PrintUnformatted(out);
     cJSON_Delete(out);
     if (json == NULL) {
-        snprintf(run->result->text, sizeof(run->result->text),
-                 "Out of memory formatting audit ledger");
-        return false;
+        return fail(run, "Out of memory formatting audit ledger");
     }
     run->result->long_text_heap = json;
     run->result->long_text = json;
-    api_report_activity_ex(run->call, "Queried audit ledger", NULL, false, NULL,
-                           false);
+    view_activity(run, "Queried audit ledger");
     return true;
 }
 

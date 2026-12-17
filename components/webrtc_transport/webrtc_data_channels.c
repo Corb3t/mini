@@ -1901,7 +1901,6 @@ jetkvm_control_result_t webrtc_api_rpc_dispatch(
     jetkvm_control_context_t context;
     rpc_context_build(ctx, &storage, &context);
     context.get_activity_state_json = rpc_get_activity_state_adapter;
-    context.get_audit_ledger_json = rpc_get_audit_ledger_adapter;
     context.activity_state_ctx =
         is_admin ? WEBRTC_AUDIT_CTX_ADMIN : WEBRTC_AUDIT_CTX_RESTRICTED;
     context.session_through_tailscale = through_tailscale;

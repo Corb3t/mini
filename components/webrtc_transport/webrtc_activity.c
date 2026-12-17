@@ -1974,6 +1974,9 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
         s_ring_count = 0U;
         s_in_flight_count = 0U;
         s_audit_len = 0U;
+        s_next_seq = 1U;
+        memcpy(s_chain_hash, GENESIS_HASH, sizeof(s_chain_hash));
+        s_dropped_since_last_line = 0U;
     }
 
     const char *p = jsonl;

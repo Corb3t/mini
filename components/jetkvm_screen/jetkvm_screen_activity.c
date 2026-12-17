@@ -1788,12 +1788,47 @@ lv_obj_t *jetkvm_screen_activity_view_panel(uint8_t mode)
     }
 }
 
+static void sync_mac_face_on_view_enter(void)
+{
+    if (s_view_mode != JETKVM_HOME_VIEW_DESK_HUB) {
+        return;
+    }
+    int64_t mac_updated = 0;
+    bool dirty = false;
+    desk_lock();
+    dirty = s_mac_card_dirty;
+    if (dirty) {
+        s_mac_snapshot = s_mac_card;
+        s_mac_card_dirty = false;
+    }
+    mac_updated = s_mac_updated_sec;
+    desk_unlock();
+    if (!jetkvm_screen_mac_face_fullbleed_active()) {
+        return;
+    }
+    if (s_mac_face_pixels == NULL || !screen_home_lit_and_visible()) {
+        s_mac_render_deferred = true;
+        return;
+    }
+    if (dirty || !s_mac_has_rendered || s_mac_render_deferred) {
+        jetkvm_screen_mac_telemetry_t render_t;
+        memset(&render_t, 0, sizeof(render_t));
+        prepare_mac_render_state(&render_t, desk_now_sec(), mac_updated,
+                                 s_mac_last_active_agents, s_mac_local_tick);
+        jetkvm_screen_mac_face_render(s_mac_face_pixels, &render_t);
+        s_mac_last_rendered = render_t;
+        s_mac_has_rendered = true;
+        s_mac_render_deferred = false;
+        if (s_mac_face_img != NULL) {
+            lv_obj_invalidate(s_mac_face_img);
+        }
+    }
+}
+
 void jetkvm_screen_activity_set_view_mode(uint8_t mode)
 {
     s_view_mode = mode % JETKVM_HOME_VIEW_COUNT;
-    if (jetkvm_screen_mac_face_fullbleed_active()) {
-        s_mac_render_deferred = true;
-    }
+    sync_mac_face_on_view_enter();
     update_view_visibility();
 }
 
@@ -1843,9 +1878,7 @@ uint8_t jetkvm_screen_activity_cycle_view_mode(void)
         }
     }
     s_view_mode = (uint8_t)((s_view_mode + 1U) % JETKVM_HOME_VIEW_COUNT);
-    if (jetkvm_screen_mac_face_fullbleed_active()) {
-        s_mac_render_deferred = true;
-    }
+    sync_mac_face_on_view_enter();
     update_view_visibility();
     return s_view_mode;
 }

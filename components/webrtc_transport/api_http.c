@@ -298,12 +298,13 @@ static void api_flush_audit(bool force)
             break;
         }
         uint64_t file_bytes = 0U;
+        uint8_t seg_count = 0U;
         bool card_available = false;
         esp_err_t err = jetkvm_virtual_media_append_audit(
-            buf, pending, &file_bytes, &card_available);
+            buf, pending, &file_bytes, &seg_count, &card_available);
         if (err == ESP_OK) {
             webrtc_activity_consume_audit(pending, lines, card_available,
-                                          file_bytes, 0U);
+                                          file_bytes, seg_count);
             s_last_audit_flush_ms = now_ms;
         } else if (err == ESP_ERR_NOT_FOUND) {
             webrtc_activity_set_sd_status(false, 0U, 0U);
@@ -329,12 +330,13 @@ static void api_try_hydrate_from_sd_locked(void)
     }
     size_t out_len = 0U;
     uint64_t file_bytes = 0U;
+    uint8_t seg_count = 0U;
     bool card_available = false;
-    esp_err_t err = jetkvm_virtual_media_read_audit_tail(
-        buf, 8192U, &out_len, &file_bytes, &card_available);
-    if (err == ESP_OK) {
-        webrtc_activity_set_sd_status(card_available, file_bytes,
-                                      file_bytes > 0U ? 1U : 0U);
+    esp_err_t err = jetkvm_virtual_media_read_audit_segment(
+        0U, JETKVM_AUDIT_OFFSET_TAIL, buf, 8192U, &out_len, &file_bytes,
+        &seg_count, &card_available);
+    if (err == ESP_OK || (err == ESP_ERR_NOT_FOUND && card_available)) {
+        webrtc_activity_set_sd_status(card_available, file_bytes, seg_count);
         if (out_len > 0U) {
             (void)webrtc_activity_hydrate_jsonl(buf, out_len);
             if (webrtc_activity_is_hydrated()) {
@@ -952,6 +954,7 @@ static void audit_export_task(void *arg)
     uint16_t status = 200U;
     const char *outcome = "ok";
     const char *action = "Exported audit ledger";
+    bool socket_aborted = false;
 
     if (chunk == NULL) {
         jetkvm_api_error_t err = make_error(503, -32603, "No memory free.");
@@ -982,6 +985,7 @@ static void audit_export_task(void *arg)
             httpd_resp_set_hdr(job->req, "Content-Disposition",
                                "attachment; filename=\"jetkvm-audit.jsonl\"");
             bool sent_any = false;
+            bool chunk_started = false;
             bool ok = true;
             for (int seg = 3; ok && seg >= 0; --seg) {
                 uint64_t off = 0U;
@@ -1003,6 +1007,7 @@ static void audit_export_task(void *arg)
                     if (got == 0U) {
                         break;
                     }
+                    chunk_started = true;
                     if (httpd_resp_send_chunk(job->req, chunk, (ssize_t)got) !=
                         ESP_OK) {
                         ok = false;
@@ -1027,6 +1032,7 @@ static void audit_export_task(void *arg)
                 uint32_t lines = 0U;
                 size_t pending = webrtc_activity_peek_audit(src, cap, &lines);
                 if (pending > 0U) {
+                    chunk_started = true;
                     if (httpd_resp_send_chunk(job->req, src,
                                               (ssize_t)pending) == ESP_OK) {
                         webrtc_activity_add_api_tx(pending);
@@ -1038,20 +1044,34 @@ static void audit_export_task(void *arg)
                 jetkvm_memory_policy_control_free(ram_buf);
             }
             if (ok) {
-                (void)httpd_resp_send_chunk(job->req, NULL, 0);
-            } else {
+                chunk_started = true;
+                if (httpd_resp_send_chunk(job->req, NULL, 0) != ESP_OK) {
+                    ok = false;
+                }
+            }
+            if (!ok) {
                 status = 503U;
                 outcome = "error";
                 action = "Audit export interrupted";
-                if (!sent_any) {
+                if (!chunk_started) {
                     jetkvm_api_error_t err = make_error(
                         503, -32603,
                         "MicroSD audit storage read failed. Try again.");
                     api_send_error(job->req, NULL, &err, NULL);
+                } else {
+                    socket_aborted = true;
+                    if (sockfd >= 0) {
+                        (void)shutdown(sockfd, SHUT_RDWR);
+                    }
                 }
             }
         }
         jetkvm_memory_policy_control_free(chunk);
+    }
+
+    if (!socket_aborted && sockfd >= 0) {
+        struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     }
 
     int64_t end_us = esp_timer_get_time();

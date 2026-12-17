@@ -4391,10 +4391,14 @@ static uint8_t audit_count_segments_locked(void)
 
 esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
                                             uint64_t *file_bytes_out,
+                                            uint8_t *seg_count_out,
                                             bool *card_available)
 {
     if (file_bytes_out != NULL) {
         *file_bytes_out = 0U;
+    }
+    if (seg_count_out != NULL) {
+        *seg_count_out = 0U;
     }
     if (card_available != NULL) {
         *card_available = false;
@@ -4433,19 +4437,23 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
             jsonl != NULL && length >= s_ctx.audit_pending_write_len &&
             audit_fnv1a_32(jsonl, s_ctx.audit_pending_write_len) ==
                 s_ctx.audit_pending_write_crc;
-        uint64_t committed_size = s_ctx.audit_pending_final_size;
-        size_t committed_len = s_ctx.audit_pending_write_len;
-        s_ctx.audit_retry_committed = false;
-        s_ctx.audit_pending_write_len = 0U;
         if (matched) {
-            if (committed_len == length) {
+            if (s_ctx.audit_pending_write_len == length) {
                 if (file_bytes_out != NULL) {
-                    *file_bytes_out = committed_size;
+                    *file_bytes_out = s_ctx.audit_pending_final_size;
                 }
+                if (seg_count_out != NULL) {
+                    *seg_count_out = audit_count_segments_locked();
+                }
+                s_ctx.audit_retry_committed = false;
+                s_ctx.audit_pending_write_len = 0U;
                 unlock_context();
                 return ESP_OK;
             }
-            start_offset = committed_len;
+            start_offset = s_ctx.audit_pending_write_len;
+        } else {
+            s_ctx.audit_retry_committed = false;
+            s_ctx.audit_pending_write_len = 0U;
         }
     }
 
@@ -4533,14 +4541,26 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
     uint64_t final_size = (uint64_t)f_size(&s_ctx.audit_file);
     esp_err_t close_err = close_audit_file_locked();
     heap_caps_free(chunk);
-    if (close_err != ESP_OK && offset > start_offset && jsonl != NULL) {
+    if (fr == FR_OK && close_err == ESP_OK) {
+        s_ctx.audit_retry_committed = false;
+        s_ctx.audit_pending_write_len = 0U;
+        if (file_bytes_out != NULL) {
+            *file_bytes_out = final_size;
+        }
+        if (seg_count_out != NULL) {
+            *seg_count_out = audit_count_segments_locked();
+        }
+    } else if (close_err != ESP_OK && offset > 0U && jsonl != NULL) {
         s_ctx.audit_pending_write_len = offset;
         s_ctx.audit_pending_write_crc = audit_fnv1a_32(jsonl, offset);
         s_ctx.audit_pending_final_size = final_size;
         s_ctx.audit_retry_committed = false;
-    }
-    if (fr == FR_OK && close_err == ESP_OK && file_bytes_out != NULL) {
-        *file_bytes_out = final_size;
+    } else if (fr != FR_OK && close_err == ESP_OK && offset > start_offset &&
+               jsonl != NULL) {
+        s_ctx.audit_pending_write_len = offset;
+        s_ctx.audit_pending_write_crc = audit_fnv1a_32(jsonl, offset);
+        s_ctx.audit_pending_final_size = final_size;
+        s_ctx.audit_retry_committed = true;
     }
     unlock_context();
     return fr != FR_OK ? fat_result(fr) : close_err;
