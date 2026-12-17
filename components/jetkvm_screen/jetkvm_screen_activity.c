@@ -118,6 +118,7 @@ static bool s_desk_dirty;
 static int64_t s_desk_updated_sec;
 static bool s_mac_has_data;
 static bool s_mac_dirty;
+static bool s_mac_local_override;
 static int64_t s_mac_updated_sec;
 static int64_t s_mac_last_render_sec;
 static uint32_t s_mac_local_tick;
@@ -144,6 +145,7 @@ void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card)
     s_desk_dirty = true;
     s_desk_updated_sec = desk_now_sec() - (int64_t)card->age_sec;
     s_mac_card.layout = JETKVM_MAC_FACE_NONE;
+    s_mac_local_override = false;
     s_mac_dirty = true;
 #ifdef ESP_PLATFORM
     portEXIT_CRITICAL(&s_desk_lock);
@@ -159,14 +161,34 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
 #ifdef ESP_PLATFORM
     portENTER_CRITICAL(&s_desk_lock);
 #endif
-    s_mac_card = *telemetry;
-    s_mac_has_data = telemetry->layout != JETKVM_MAC_FACE_NONE;
+    if (telemetry->activate || telemetry->layout == JETKVM_MAC_FACE_NONE) {
+        s_mac_local_override = false;
+        s_mac_card = *telemetry;
+    } else {
+        uint8_t keep_layout = (s_mac_local_override && s_mac_card.layout != JETKVM_MAC_FACE_NONE)
+            ? s_mac_card.layout : telemetry->layout;
+        s_mac_card = *telemetry;
+        s_mac_card.layout = keep_layout;
+    }
+    s_mac_has_data = s_mac_card.layout != JETKVM_MAC_FACE_NONE;
     s_mac_dirty = true;
     s_mac_updated_sec = desk_now_sec();
 #ifdef ESP_PLATFORM
     portEXIT_CRITICAL(&s_desk_lock);
     local_display_wake();
 #endif
+}
+
+uint8_t jetkvm_screen_get_mac_face_layout(void)
+{
+#ifdef ESP_PLATFORM
+    portENTER_CRITICAL(&s_desk_lock);
+#endif
+    uint8_t layout = s_mac_card.layout;
+#ifdef ESP_PLATFORM
+    portEXIT_CRITICAL(&s_desk_lock);
+#endif
+    return layout;
 }
 
 bool jetkvm_screen_mac_face_fullbleed_active(void)
@@ -1525,7 +1547,16 @@ uint8_t jetkvm_screen_activity_cycle_view_mode(void)
     if (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB &&
         s_mac_snapshot.layout != JETKVM_MAC_FACE_NONE) {
         if (s_mac_snapshot.layout < JETKVM_MAC_FACE_COUNT) {
-            s_mac_snapshot.layout++;
+            uint8_t next_layout = (uint8_t)(s_mac_snapshot.layout + 1U);
+#ifdef ESP_PLATFORM
+            portENTER_CRITICAL(&s_desk_lock);
+#endif
+            s_mac_card.layout = next_layout;
+            s_mac_local_override = true;
+#ifdef ESP_PLATFORM
+            portEXIT_CRITICAL(&s_desk_lock);
+#endif
+            s_mac_snapshot.layout = next_layout;
             s_mac_last_render_sec = -1;
             jetkvm_screen_mac_face_render(s_mac_face_pixels, &s_mac_snapshot);
             if (s_mac_face_img != NULL) {
@@ -1534,6 +1565,14 @@ uint8_t jetkvm_screen_activity_cycle_view_mode(void)
             update_view_visibility();
             return s_view_mode;
         }
+#ifdef ESP_PLATFORM
+        portENTER_CRITICAL(&s_desk_lock);
+#endif
+        s_mac_card.layout = JETKVM_MAC_FACE_PULSE;
+        s_mac_local_override = false;
+#ifdef ESP_PLATFORM
+        portEXIT_CRITICAL(&s_desk_lock);
+#endif
         s_mac_snapshot.layout = JETKVM_MAC_FACE_PULSE;
     }
     s_view_mode = (uint8_t)((s_view_mode + 1U) % JETKVM_HOME_VIEW_COUNT);

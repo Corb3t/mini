@@ -2680,6 +2680,21 @@ class LiveFleetHub:
                             tok = self._token_for_device(dev)
                             if tok:
                                 ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
+                    elif wmode == "macface":
+                        layout_id = wface if wface in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") else "pulse"
+                        active_auto = self._active_desk_hub_card(dev)
+                        if active_auto and active_auto.get("layout") in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") and active_auto["layout"] != layout_id:
+                            layout_id = str(active_auto["layout"])
+                            ov_mut = dict(self.overrides.get(did) or {})
+                            ov_mut["widgetFaceId"] = layout_id
+                            self.overrides[did] = ov_mut
+                        base_card = dict(self.desk_hub_cards.get(f"mac_{layout_id}") or self.desk_hub_cards.get("mac_pulse") or custom or {})
+                        if base_card:
+                            base_card["layout"] = layout_id
+                            base_card["mode"] = "macface"
+                            base_card["faceId"] = layout_id
+                            snap["deskCard"] = base_card
+                            self.poll_snapshots[did] = snap
                     elif wmode == "deskhub":
                         base_card = (
                             self._active_desk_hub_card(dev)

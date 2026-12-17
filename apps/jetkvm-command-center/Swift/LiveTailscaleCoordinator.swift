@@ -890,6 +890,18 @@ final class LiveFleetCoordinator: ObservableObject {
             let titleOv = (defaultHubTitle != nil && resolvedCard.title != defaultHubTitle) ? resolvedCard.title : ""
             let toneOv = (defaultHubTone != nil && resolvedCard.tone != defaultHubTone) ? resolvedCard.tone : 0
             await notifyDeskHubPin(for: dev, mode: normalizedMode, faceId: normalizedFace, titleOverride: titleOv, toneOverride: toneOv)
+            if normalizedMode == "macface" {
+                let layoutId = DeskCardWidget.macFaceLayouts.contains(normalizedFace) ? normalizedFace : "pulse"
+                if var latest = deskHubCards["mac_\(layoutId)"] {
+                    latest.layout = layoutId
+                    latest.mode = "macface"
+                    latest.faceId = layoutId
+                    var updatedSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+                    updatedSnap.deskCard = latest
+                    pollSnapshots[deviceId] = updatedSnap
+                }
+            }
+            rebuildProjectedModels()
             return (true, "Pushed \"\(resolvedCard.title)\" to \(dev.name) physical display")
         }
 
@@ -1971,7 +1983,16 @@ final class LiveFleetCoordinator: ObservableObject {
                     _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
                 }
             } else if wMode == "macface" {
-                let layoutId = DeskCardWidget.macFaceLayouts.contains(wFace) ? wFace : "pulse"
+                var layoutId = DeskCardWidget.macFaceLayouts.contains(wFace) ? wFace : "pulse"
+                if let activeAuto = activeDeskHubCard(for: dev),
+                   let activeLayout = activeAuto.layout,
+                   DeskCardWidget.macFaceLayouts.contains(activeLayout),
+                   activeLayout != layoutId {
+                    layoutId = activeLayout
+                    var updatedOv = overrides[dev.id] ?? LiveDeviceOverride()
+                    updatedOv.widgetFaceId = activeLayout
+                    overrides[dev.id] = updatedOv
+                }
                 let baseCard = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"] ?? ov?.customWidget
                 if var c = baseCard {
                     c.layout = layoutId
