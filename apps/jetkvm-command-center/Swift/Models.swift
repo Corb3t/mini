@@ -185,6 +185,45 @@ enum PureMenuBarRules {
         }
         return trimmed
     }
+
+    static func isKVMActivelyBusy(
+        activeAgentCount: Int,
+        personControlActive: Bool,
+        heldKeyCount: Int,
+        secondsSinceLocalInteraction: TimeInterval?
+    ) -> Bool {
+        if activeAgentCount > 0 || personControlActive || heldKeyCount > 0 {
+            return true
+        }
+        if let sec = secondsSinceLocalInteraction, sec >= 0, sec < 6.0 {
+            return true
+        }
+        return false
+    }
+
+    static func shouldDeferBackgroundWidgetPush(
+        streamingViewers: Int,
+        activeAgentCount: Int,
+        personControlActive: Bool,
+        heldKeyCount: Int,
+        secondsSinceLocalInteraction: TimeInterval?,
+        secondsSinceLastWidgetPush: TimeInterval?
+    ) -> Bool {
+        if isKVMActivelyBusy(
+            activeAgentCount: activeAgentCount,
+            personControlActive: personControlActive,
+            heldKeyCount: heldKeyCount,
+            secondsSinceLocalInteraction: secondsSinceLocalInteraction
+        ) {
+            return true
+        }
+        if streamingViewers > 0 {
+            if let lastPush = secondsSinceLastWidgetPush, lastPush >= 0, lastPush < 10.0 {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 enum JetKVMHostValidator {
@@ -1003,6 +1042,7 @@ enum PureLiveProjection {
         hasKeychainToken: Bool,
         snapshot snap: LiveDevicePollSnapshot?,
         lcdPage: Int,
+        isPendingActivation: Bool = false,
         now: Date
     ) -> LiveDeviceUIModel {
         let opRef = ov?.opTokenRef
@@ -1090,12 +1130,12 @@ enum PureLiveProjection {
         let wMode = ov?.widgetMode
         let wFace = ov?.widgetFaceId
         let activeCard: DeskCardWidget?
-        if wMode == "custom", let cw = ov?.customWidget {
+        if !isPendingActivation, wMode == "custom", let cw = ov?.customWidget {
             activeCard = cw
         } else if let sc = snap?.deskCard {
             activeCard = sc
         } else {
-            activeCard = ov?.customWidget
+            activeCard = isPendingActivation ? nil : ov?.customWidget
         }
 
         return LiveDeviceUIModel(

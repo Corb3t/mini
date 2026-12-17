@@ -796,6 +796,7 @@ class JetKVMDeviceSession:
         self._supports_device_health: bool | None = None
         self._supports_activity_state: bool | None = None
         self._last_meta_refresh = 0.0
+        self._widget_busy_until = 0.0
 
     def invalidate_static_cache(self) -> None:
         with self._lock:
@@ -855,6 +856,7 @@ class JetKVMDeviceSession:
         token: str,
         json_body: dict | None = None,
         timeout: float = 11.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, str], bytes, str | None]:
         url = f"{self.base_url}{path}"
         headers = {
@@ -862,6 +864,8 @@ class JetKVMDeviceSession:
             "User-Agent": "JetKVMCommandCenter/2.2 (WebUI)",
             "X-JetKVM-Agent": "jetkvm-command-center",
         }
+        if extra_headers:
+            headers.update(extra_headers)
         body_bytes = None
         if json_body is not None:
             headers["Content-Type"] = "application/json"
@@ -1491,15 +1495,23 @@ class JetKVMDeviceSession:
 
     def push_display_card(self, card: dict, activate: bool, token: str) -> dict:
         with self._lock:
+            now_mono = time.monotonic()
+            if not activate and now_mono < self._widget_busy_until:
+                return {"ok": True, "deferred": True, "message": "Deferred background widget push while KVM is active", "shot": None}
             payload = self.clamp_desk_card_payload(card, activate=activate)
-            status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
+            card_headers = {"X-Display-Activate": "1" if activate else "0"}
+            status, headers, raw, net_err = self._http_request(
+                "POST", "/api/display/card", token, payload, timeout=8.0, extra_headers=card_headers
+            )
             if status == 503:
                 try:
                     retry_after = max(0.2, min(2.0, float(headers.get("retry-after", "0.35"))))
                 except Exception:
                     retry_after = 0.35
                 time.sleep(retry_after)
-                status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
+                status, headers, raw, net_err = self._http_request(
+                    "POST", "/api/display/card", token, payload, timeout=8.0, extra_headers=card_headers
+                )
             if status == 0:
                 return {"ok": False, "message": net_err or "Unreachable", "shot": None}
             if status == 401:
@@ -1507,6 +1519,19 @@ class JetKVMDeviceSession:
             if status == 403:
                 return {"ok": False, "message": "Insufficient token role — Control or Admin required", "shot": None}
             if 200 <= status <= 299:
+                parsed_ok = None
+                if raw:
+                    try:
+                        parsed_ok = json.loads(raw.decode("utf-8", errors="replace"))
+                    except Exception:
+                        parsed_ok = None
+                if isinstance(parsed_ok, dict) and (parsed_ok.get("deferred") or parsed_ok.get("kvmBusy") or headers.get("x-kvm-busy")):
+                    retry_ms = float(parsed_ok.get("retryAfterMs") or 5000.0)
+                    self._widget_busy_until = time.monotonic() + min(30.0, max(2.0, retry_ms / 1000.0))
+                    kvm_busy = bool(parsed_ok.get("kvmBusy") or headers.get("x-kvm-busy"))
+                    reason = "while video stream is active" if (headers.get("x-display-throttled") and not kvm_busy) else "while KVM is active"
+                    return {"ok": True, "deferred": True, "message": f'Deferred "{payload["title"]}" {reason}', "shot": None}
+                self._widget_busy_until = 0.0
                 return {"ok": True, "message": f'Pushed "{payload["title"]}" to physical display', "shot": None}
             err_msg = f"HTTP {status}"
             if raw:
@@ -1873,6 +1898,9 @@ class LiveFleetHub:
         self.rtt_history_by_device: dict[str, list[int]] = {}
         self.mcp_history_by_device: dict[str, list[int]] = {}
         self.net_history_by_device: dict[str, list[int]] = {}
+        self._last_interactive_action_at: dict[str, float] = {}
+        self._last_bg_widget_push_at: dict[str, float] = {}
+        self._pending_display_activation: set[str] = set()
         self.devices: list[dict] = []
         self.polling_paused = False
 
@@ -2663,7 +2691,8 @@ class LiveFleetHub:
                             snap["netHistory"] = list(self.net_history_by_device.get(dev_id) or [])
                             self.poll_snapshots[dev_id] = snap
 
-            ondevice_pushes: list[tuple[JetKVMDeviceSession, dict, str]] = []
+            ondevice_pushes: list[tuple[str, JetKVMDeviceSession, dict, str, bool]] = []
+            now_mono = time.monotonic()
             with self._lock:
                 for dev in self.devices:
                     did = dev["id"]
@@ -2676,16 +2705,38 @@ class LiveFleetHub:
                     wface = str(ov.get("widgetFaceId") or "auto")
                     recipe = ov.get("widgetRecipe") if isinstance(ov.get("widgetRecipe"), dict) else None
                     custom = ov.get("customWidget") if isinstance(ov.get("customWidget"), dict) else None
+                    needs_activate = did in self._pending_display_activation
+                    last_interact = self._last_interactive_action_at.get(did)
+                    last_push = self._last_bg_widget_push_at.get(did)
+                    kvm_actively_busy = (
+                        bool(snap.get("liveAgents"))
+                        or bool(snap.get("webUIControlActive"))
+                        or int(snap.get("heldKeyCount") or 0) > 0
+                        or (last_interact is not None and (now_mono - last_interact) < 8.0)
+                    )
+                    kvm_busy_snap = kvm_actively_busy or (
+                        int(snap.get("streamingViewers") or 0) > 0
+                        and last_push is not None
+                        and (now_mono - last_push) < 10.0
+                    )
+                    can_push = (not kvm_actively_busy) if needs_activate else (not kvm_busy_snap)
+                    candidate_card: dict | None = None
+                    queued_this_tick = False
                     if wmode in ("composite", "ondevice") and recipe:
                         fresh = self._evaluate_widget_recipe(recipe, dev, snap, str(wmode), wface)
-                        snap["deskCard"] = fresh
+                        candidate_card = fresh
+                        if not needs_activate:
+                            snap["deskCard"] = fresh
                         self.poll_snapshots[did] = snap
-                        if dev.get("fault") != "Offline":
+                        if dev.get("fault") != "Offline" and can_push:
                             tok = self._token_for_device(dev)
                             if tok:
-                                ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
+                                ondevice_pushes.append((did, self._session_for(dev["host"], dev["baseURL"]), fresh, tok, needs_activate))
+                                queued_this_tick = True
                     elif wmode == "custom" and custom:
-                        snap["deskCard"] = custom
+                        candidate_card = custom
+                        if not needs_activate:
+                            snap["deskCard"] = custom
                         self.poll_snapshots[did] = snap
                     elif wmode == "ondevice":
                         fresh = self._synthesize_ondevice_card(
@@ -2695,16 +2746,19 @@ class LiveFleetHub:
                             title_override=custom.get("title") if custom else None,
                             tone_override=int(custom["tone"]) if (custom and custom.get("tone")) else None,
                         )
-                        snap["deskCard"] = fresh
+                        candidate_card = fresh
+                        if not needs_activate:
+                            snap["deskCard"] = fresh
                         self.poll_snapshots[did] = snap
-                        if dev.get("fault") != "Offline":
+                        if dev.get("fault") != "Offline" and can_push:
                             tok = self._token_for_device(dev)
                             if tok:
-                                ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
+                                ondevice_pushes.append((did, self._session_for(dev["host"], dev["baseURL"]), fresh, tok, needs_activate))
+                                queued_this_tick = True
                     elif wmode == "macface":
                         layout_id = wface if wface in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") else "pulse"
                         active_auto = self._active_desk_hub_card(dev)
-                        if active_auto and active_auto.get("layout") in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") and active_auto["layout"] != layout_id:
+                        if not needs_activate and active_auto and active_auto.get("layout") in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") and active_auto["layout"] != layout_id:
                             layout_id = str(active_auto["layout"])
                             ov_mut = dict(self.overrides.get(did) or {})
                             ov_mut["widgetFaceId"] = layout_id
@@ -2714,8 +2768,10 @@ class LiveFleetHub:
                             base_card["layout"] = layout_id
                             base_card["mode"] = "macface"
                             base_card["faceId"] = layout_id
-                            snap["deskCard"] = base_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = base_card
+                            if not needs_activate:
+                                snap["deskCard"] = base_card
+                        self.poll_snapshots[did] = snap
                     elif wmode in ("unraidface", "bambuface"):
                         valid_set = (
                             ("unraid_array_bay", "unraid_container_wall", "unraid_airwaves", "unraid_load_rings", "unraid_topology", "unraid_strip_chart")
@@ -2724,7 +2780,7 @@ class LiveFleetHub:
                         )
                         layout_id = wface if wface in valid_set else valid_set[0]
                         active_auto = self._active_desk_hub_card(dev)
-                        if active_auto and active_auto.get("layout") in valid_set and active_auto["layout"] != layout_id:
+                        if not needs_activate and active_auto and active_auto.get("layout") in valid_set and active_auto["layout"] != layout_id:
                             layout_id = str(active_auto["layout"])
                             ov_mut = dict(self.overrides.get(did) or {})
                             ov_mut["widgetFaceId"] = layout_id
@@ -2734,8 +2790,10 @@ class LiveFleetHub:
                             base_card["layout"] = layout_id
                             base_card["mode"] = wmode
                             base_card["faceId"] = layout_id
-                            snap["deskCard"] = base_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = base_card
+                            if not needs_activate:
+                                snap["deskCard"] = base_card
+                        self.poll_snapshots[did] = snap
                     elif wmode == "deskhub":
                         base_card = (
                             self._active_desk_hub_card(dev)
@@ -2751,19 +2809,41 @@ class LiveFleetHub:
                                 base_card["tone"] = max(1, min(5, int(custom["tone"])))
                             base_card["mode"] = "deskhub"
                             base_card["faceId"] = wface
-                            snap["deskCard"] = base_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = base_card
+                            if not needs_activate:
+                                snap["deskCard"] = base_card
+                        self.poll_snapshots[did] = snap
                     else:
                         auto_card = self._active_desk_hub_card(dev)
                         if auto_card:
-                            snap["deskCard"] = auto_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = auto_card
+                            if not needs_activate:
+                                snap["deskCard"] = auto_card
+                        self.poll_snapshots[did] = snap
+                    if needs_activate and not queued_this_tick and dev.get("fault") != "Offline" and not kvm_actively_busy:
+                        card_act = candidate_card or custom
+                        tok = self._token_for_device(dev)
+                        if isinstance(card_act, dict) and tok:
+                            ondevice_pushes.append((did, self._session_for(dev["host"], dev["baseURL"]), card_act, tok, True))
                 self._rebuild_projected()
-            for sess_push, card_push, tok_push in ondevice_pushes:
+            activated_any = False
+            for did_push, sess_push, card_push, tok_push, act_push in ondevice_pushes:
                 try:
-                    sess_push.push_display_card(card_push, activate=False, token=tok_push)
+                    res_push = sess_push.push_display_card(card_push, activate=act_push, token=tok_push)
+                    if res_push.get("ok") and not res_push.get("deferred"):
+                        with self._lock:
+                            self._last_bg_widget_push_at[did_push] = time.monotonic()
+                            if act_push and did_push in self._pending_display_activation:
+                                self._pending_display_activation.discard(did_push)
+                                snap_done = dict(self.poll_snapshots.get(did_push) or {})
+                                snap_done["deskCard"] = card_push
+                                self.poll_snapshots[did_push] = snap_done
+                                activated_any = True
                 except Exception:
                     pass
+            if activated_any:
+                with self._lock:
+                    self._rebuild_projected()
             self._broadcast("fleet", self.envelope())
         finally:
             if only_device_id is None and self._refresh_lock.locked():
@@ -3035,7 +3115,11 @@ class LiveFleetHub:
             "widgetMode": ov.get("widgetMode"),
             "widgetFaceId": ov.get("widgetFaceId"),
             "widgetRecipe": ov.get("widgetRecipe"),
-            "deskCard": snap.get("deskCard") or (ov.get("customWidget") if ov.get("widgetMode") == "custom" else None),
+            "deskCard": snap.get("deskCard") or (
+                ov.get("customWidget")
+                if (ov.get("widgetMode") == "custom" and dev_id not in self._pending_display_activation)
+                else None
+            ),
             "rttHistory": list(snap.get("rttHistory") or self.rtt_history_by_device.get(dev_id) or []),
             "mcpHistory": list(snap.get("mcpHistory") or self.mcp_history_by_device.get(dev_id) or []),
             "netHistory": list(snap.get("netHistory") or self.net_history_by_device.get(dev_id) or []),
@@ -3285,6 +3369,9 @@ class LiveFleetHub:
             refresh_cat = str(body.get("refreshCategory") or "")
             out = sess.invoke_allowed_rpc(rpc_method, rpc_params, token)
             is_write = rpc_method in ALLOWED_RPC_WRITE_METHODS
+            if is_write:
+                with self._lock:
+                    self._last_interactive_action_at[dev_id] = time.monotonic()
             if out["ok"] and is_write and rpc_method not in ("reboot", "factoryReset"):
                 self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
             resp_obj: dict[str, object] = {
@@ -3306,6 +3393,24 @@ class LiveFleetHub:
                 cat_data = sess.load_settings_category(refresh_cat, token)
                 resp_obj["deviceSettings"] = {"id": dev_id, **cat_data}
             return resp_obj
+
+        if action_type in (
+            "liveRemoteDrag",
+            "liveRemoteScroll",
+            "liveShortcut",
+            "liveTypeHid",
+            "liveWake",
+            "liveToggleMedia",
+            "liveSendWOL",
+            "liveRegionZoom",
+            "liveRemoteClick",
+            "liveSetOsDisplay",
+            "liveGuestTerminal",
+            "livePushGuestClipboard",
+            "livePullGuestClipboard",
+        ):
+            with self._lock:
+                self._last_interactive_action_at[dev_id] = time.monotonic()
 
         if action_type == "liveRemoteDrag":
             x1 = int(body.get("x1", 0))
@@ -3522,7 +3627,9 @@ class LiveFleetHub:
             tone_ov = int(resolved["tone"]) if (default_hub and resolved["tone"] != default_hub.get("tone")) else 0
             self._notify_desk_hub_pin(dev, norm_mode, norm_face, title_ov, tone_ov)
 
+            is_deferred = bool(out.get("deferred"))
             with self._lock:
+                prev_card = (self.poll_snapshots.get(dev_id) or {}).get("deskCard")
                 ov = dict(self.overrides.get(dev_id) or {})
                 ov["widgetMode"] = norm_mode
                 ov["widgetFaceId"] = norm_face
@@ -3535,13 +3642,27 @@ class LiveFleetHub:
                 self._persist_config()
                 self.lcd_pages[dev_id] = 0
                 snap_upd = dict(self.poll_snapshots.get(dev_id) or {})
-                snap_upd["deskCard"] = resolved
+                if is_deferred:
+                    self._pending_display_activation.add(dev_id)
+                    if prev_card:
+                        snap_upd["deskCard"] = prev_card
+                    else:
+                        snap_upd.pop("deskCard", None)
+                else:
+                    self._pending_display_activation.discard(dev_id)
+                    snap_upd["deskCard"] = resolved
                 self.poll_snapshots[dev_id] = snap_upd
                 self._rebuild_projected()
             self._broadcast("fleet", self.envelope())
+            notice_text = (
+                f'Queued "{resolved["title"]}" for {dev["name"]} (deferred while KVM is active)'
+                if is_deferred
+                else f'Pushed "{resolved["title"]}" to {dev["name"]} physical display'
+            )
             return {
                 "ok": True,
-                "notice": f'Pushed "{resolved["title"]}" to {dev["name"]} physical display',
+                "deferred": is_deferred,
+                "notice": notice_text,
                 "fleet": self.envelope(),
             }
 

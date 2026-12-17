@@ -27,6 +27,7 @@ free_job = between("static void free_job(", "static void run_job(")
 admission = between("static bool ensure_task(", "esp_err_t api_server_register(")
 
 stubs = r'''
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -34,6 +35,7 @@ stubs = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>

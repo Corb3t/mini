@@ -41,6 +41,15 @@
 
 static const char *TAG = "board_network";
 static bool s_screen_started;
+static TaskHandle_t s_screen_status_task;
+
+static void poke_screen_status_task(void)
+{
+    TaskHandle_t t = __atomic_load_n(&s_screen_status_task, __ATOMIC_ACQUIRE);
+    if (t != NULL) {
+        xTaskNotifyGive(t);
+    }
+}
 
 typedef struct {
     bool link_up;
@@ -905,6 +914,9 @@ static void screen_update_dynamic_state(jetkvm_screen_state_t *state)
         /* The P4 transport intentionally owns at most one browser session. */
         state->active_sessions = 1;
     }
+    bool viewer_streaming = false;
+    state->kvm_busy = webrtc_transport_is_kvm_busy(&viewer_streaming);
+    state->viewer_streaming = viewer_streaming || state->active_sessions > 0U;
     screen_apply_activity(state);
 
     jetkvm_device_cloud_public_state_t public_state;
@@ -935,7 +947,6 @@ static void screen_status_task(void *argument)
     (void)argument;
     static EXT_RAM_BSS_ATTR jetkvm_screen_state_t state;
     screen_fill_static_state(&state, JETKVM_SCREEN_PAGE_AUTO);
-    TickType_t last_wake = xTaskGetTickCount();
     uint32_t update_failures = 0;
 
     for (;;) {
@@ -950,7 +961,10 @@ static void screen_status_task(void *argument)
         } else {
             update_failures = 0;
         }
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(SCREEN_STATUS_UPDATE_MS));
+        uint32_t delay_ms = state.kvm_busy ? 2500U :
+                            (state.viewer_streaming ? 1500U :
+                                                      SCREEN_STATUS_UPDATE_MS);
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay_ms));
     }
 }
 
@@ -1139,11 +1153,15 @@ void jetkvm_board_network_screen_status_start(void)
     if (!s_screen_started) {
         return;
     }
+    TaskHandle_t handle = NULL;
     BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
         screen_status_task, "screen_status", SCREEN_STATUS_TASK_STACK,
-        NULL, tskIDLE_PRIORITY + 1, NULL, SCREEN_STATUS_CORE,
+        NULL, tskIDLE_PRIORITY + 1, &handle, SCREEN_STATUS_CORE,
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (created != pdPASS) {
         ESP_LOGW(TAG, "screen status task unavailable; local video continues");
+    } else {
+        __atomic_store_n(&s_screen_status_task, handle, __ATOMIC_RELEASE);
+        jetkvm_screen_set_view_change_hook(poke_screen_status_task);
     }
 }

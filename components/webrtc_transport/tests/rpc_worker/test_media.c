@@ -173,6 +173,9 @@ bool rpc_get_activity_state_adapter(const void *params, void *result, void *ctx)
 { (void)params; (void)result; (void)ctx; ++blocking_calls; return true; }
 bool rpc_get_audit_ledger_adapter(const void *params, void *result, void *ctx)
 { (void)params; (void)result; (void)ctx; ++blocking_calls; return true; }
+void webrtc_activity_kvm_call_enter(void) {}
+void webrtc_activity_kvm_call_exit(void) {}
+void webrtc_activity_note_kvm_interaction(uint64_t now_ms) { (void)now_ms; }
 
 static const rpc_worker_origin_t origin = {
     .session_id = 7, .generation = 9, .stream_id = 11, .access_epoch = 5,

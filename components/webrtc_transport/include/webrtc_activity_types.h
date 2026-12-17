@@ -209,6 +209,8 @@ typedef struct {
 void webrtc_transport_get_activity_summary(
     webrtc_transport_activity_summary_t *out);
 
+bool webrtc_transport_is_kvm_busy(bool *viewer_streaming_out);
+
 #ifdef __cplusplus
 }
 #endif

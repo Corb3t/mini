@@ -127,6 +127,9 @@ bool rpc_get_activity_state_adapter(const void *params, void *result, void *ctx)
 { (void)params; (void)result; (void)ctx; media_adapter_called(); return false; }
 bool rpc_get_audit_ledger_adapter(const void *params, void *result, void *ctx)
 { (void)params; (void)result; (void)ctx; media_adapter_called(); return false; }
+void webrtc_activity_kvm_call_enter(void) {}
+void webrtc_activity_kvm_call_exit(void) {}
+void webrtc_activity_note_kvm_interaction(uint64_t now_ms) { (void)now_ms; }
 jetkvm_mqtt_context_t jetkvm_control_default_mqtt_context(void)
 {
     return (jetkvm_mqtt_context_t){ 0 };

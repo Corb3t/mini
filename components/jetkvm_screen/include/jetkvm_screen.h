@@ -185,6 +185,8 @@ typedef struct {
     char sec_pill[10];
     uint8_t sec_tone;
     bool sec_is_uptime;
+    bool kvm_busy;
+    bool viewer_streaming;
 
     jetkvm_screen_page_t page;
 } jetkvm_screen_state_t;
@@ -315,6 +317,7 @@ void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card);
 void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *telemetry);
 uint8_t jetkvm_screen_get_mac_face_layout(void);
 bool jetkvm_screen_mac_face_fullbleed_active(void);
+void jetkvm_screen_set_view_change_hook(void (*hook)(void));
 
 #ifdef __cplusplus
 }

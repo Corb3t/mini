@@ -699,6 +699,172 @@ static void test_early_events_rechained_from_genesis_on_non_v2_hydrate(void)
     assert(st.last_seq == 2U);
 }
 
+static void test_kvm_busy_preemption_and_daemon_exclusion(void)
+{
+    webrtc_activity_reset();
+    bool streaming = true;
+    assert(!webrtc_activity_is_kvm_busy(1000U, &streaming));
+    assert(!streaming);
+
+    assert(webrtc_activity_is_internal_daemon_actor(
+        "jetkvm-command-center", "", ""));
+    assert(webrtc_activity_is_internal_daemon_actor(
+        "", "jetkvm-desk-hub", ""));
+    assert(webrtc_activity_is_internal_daemon_actor(
+        "", "", "JetKVM-Command-Center/2.2 (macOS)"));
+    assert(webrtc_activity_is_internal_daemon_actor(
+        "", "", "JetKVMCommandCenter/2.2 (macOS)"));
+    assert(!webrtc_activity_is_internal_daemon_actor(
+        "Claude Code", "antigravity-admin", "claude-code/1.0"));
+
+    webrtc_activity_record_t bg_poll = {
+        .now_ms = 2000U,
+        .unix_sec = 1765900200LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-cc",
+        .token_name = "command-center",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "getDeviceHealth",
+        .action = "getDeviceHealth",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&bg_poll, NULL) > 0U);
+    assert(!webrtc_activity_is_kvm_busy(2100U, &streaming));
+
+    webrtc_activity_kvm_call_enter();
+    assert(webrtc_activity_kvm_calls_in_flight() == 1U);
+    assert(webrtc_activity_is_kvm_busy(2200U, NULL));
+    webrtc_activity_kvm_call_exit();
+    assert(webrtc_activity_kvm_calls_in_flight() == 0U);
+    assert(!webrtc_activity_is_kvm_busy(2200U, NULL));
+
+    webrtc_activity_record_t mcp_call = {
+        .now_ms = 5000U,
+        .unix_sec = 1765900205LL,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-ag",
+        .token_name = "antigravity-admin",
+        .header_agent = "Antigravity",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "screenshot",
+        .action = "Captured screenshot",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&mcp_call, NULL) > 0U);
+    assert(webrtc_activity_is_kvm_busy(5000U, NULL));
+    assert(webrtc_activity_is_kvm_busy(8499U, NULL));
+    assert(!webrtc_activity_is_kvm_busy(8500U, NULL));
+
+    webrtc_activity_set_viewer(true, "lan", "192.168.1.99", 9000U);
+    assert(!webrtc_activity_is_kvm_busy(9000U, &streaming));
+    assert(streaming);
+    webrtc_activity_note_kvm_interaction(9500U);
+    assert(webrtc_activity_is_kvm_busy(12000U, &streaming));
+    assert(!webrtc_activity_is_kvm_busy(13001U, &streaming));
+
+    webrtc_activity_record_t spoofed_mcp = {
+        .now_ms = 20000U,
+        .unix_sec = 1765900220LL,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-spoof",
+        .token_name = "antigravity-admin",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "getDeviceHealth",
+        .action = "getDeviceHealth",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&spoofed_mcp, NULL) > 0U);
+    assert(webrtc_activity_is_kvm_busy(20100U, NULL));
+    assert(!webrtc_activity_is_kvm_busy(23600U, NULL));
+
+    webrtc_activity_record_t mutating_cc_rpc = {
+        .now_ms = 30000U,
+        .unix_sec = 1765900230LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-cc",
+        .token_name = "command-center",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "control",
+        .source = "tailscale",
+        .tool = "wakeHost",
+        .action = "wakeHost",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&mutating_cc_rpc, NULL) > 0U);
+    assert(webrtc_activity_is_kvm_busy(30100U, NULL));
+    assert(!webrtc_activity_is_kvm_busy(33600U, NULL));
+
+    webrtc_activity_note_kvm_interaction(0xFFFFF800ULL);
+    assert(webrtc_activity_is_kvm_busy(0x100000100ULL, NULL));
+    assert(!webrtc_activity_is_kvm_busy(0x100000600ULL, NULL));
+    assert(!webrtc_activity_is_kvm_busy(0x1FFFFF900ULL, NULL));
+
+    webrtc_activity_record_t ua_only_daemon = {
+        .now_ms = 55000U,
+        .unix_sec = 1765900255LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-mbp",
+        .token_name = "macbook",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "getVideoState",
+        .action = "getVideoState",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&ua_only_daemon, NULL) > 0U);
+    assert(!webrtc_activity_is_kvm_busy(55100U, NULL));
+
+    webrtc_activity_record_t nosignal_shot = {
+        .now_ms = 56000U,
+        .unix_sec = 1765900256LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "busy",
+        .status = 503U,
+        .token_id = "tok-mbp",
+        .token_name = "macbook",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "screenshot",
+        .target = "full",
+        .action = "NO_SIGNAL",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&nosignal_shot, NULL) > 0U);
+    assert(!webrtc_activity_is_kvm_busy(56100U, NULL));
+
+    webrtc_transport_activity_summary_t sum_after_bg;
+    webrtc_activity_get_summary_at(56100U, &sum_after_bg);
+    assert(!sum_after_bg.has_active_agent);
+    assert(sum_after_bg.active_actor_count == 0U);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -714,6 +880,7 @@ int main(void)
     test_internal_daemons_excluded_from_active_agents();
     test_auth_denied_403_rate_limit_and_spoof_resistance();
     test_early_events_rechained_from_genesis_on_non_v2_hydrate();
+    test_kvm_busy_preemption_and_daemon_exclusion();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

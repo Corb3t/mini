@@ -153,6 +153,8 @@ struct JetKVMLiveTransportAdapter: Sendable {
         req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        let activate = (cardPayload["activate"] as? Bool) ?? true
+        req.setValue(activate ? "1" : "0", forHTTPHeaderField: "X-Display-Activate")
         guard JSONSerialization.isValidJSONObject(cardPayload),
               let encoded = try? JSONSerialization.data(withJSONObject: cardPayload) else {
             throw JetKVMTransportError.invalidRequestEncoding
@@ -270,8 +272,15 @@ enum PureSwiftSelfTests {
             cardPayload: sampleCard.clampedWirePayload(activate: true),
             bearerToken: "jk_test_only"
         )
+        let bgCardReq = try armed.buildDisplayCardRequest(
+            baseURL: tsURL,
+            cardPayload: sampleCard.clampedWirePayload(activate: false),
+            bearerToken: "jk_test_only"
+        )
         guard cardReq.url?.path == "/api/display/card",
               cardReq.httpMethod == "POST",
+              cardReq.value(forHTTPHeaderField: "X-Display-Activate") == "1",
+              bgCardReq.value(forHTTPHeaderField: "X-Display-Activate") == "0",
               let cardBody = cardReq.httpBody,
               let cardJSON = try JSONSerialization.jsonObject(with: cardBody) as? [String: Any],
               (cardJSON["title"] as? String) == "Alexandria Array",
@@ -431,6 +440,30 @@ enum PureSwiftSelfTests {
               JetKVMHostValidator.isValidOnePasswordRef("op://Homelab/xru2nbarwvxd5tkv3bikj7xt5m/credential"),
               JetKVMHostValidator.isValidOnePasswordRef("op://Homelab/JetKVM Mini Alexandria Antigravity Admin/credential") else {
             throw NSError(domain: "SelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "Token extraction mismatch"])
+        }
+
+        guard !PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 0, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 1.0),
+              PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 0, activeAgentCount: 1, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 20.0),
+              PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 0, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: 2.5, secondsSinceLastWidgetPush: 20.0),
+              PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 1, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 4.0),
+              !PureMenuBarRules.shouldDeferBackgroundWidgetPush(
+                  streamingViewers: 1, activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 12.0),
+              !PureMenuBarRules.isKVMActivelyBusy(
+                  activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil),
+              PureMenuBarRules.isKVMActivelyBusy(
+                  activeAgentCount: 1, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil) else {
+            throw NSError(domain: "SelfTest", code: 13, userInfo: [NSLocalizedDescriptionKey: "Widget KVM deferral policy mismatch"])
         }
 
         let tmpVault = FileManager.default.temporaryDirectory.appendingPathComponent("jetkvm-vault-\(UUID().uuidString).json")

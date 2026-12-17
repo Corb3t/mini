@@ -1452,6 +1452,8 @@ static void hidrpc_submit_event(const jetkvm_hidrpc_event_t *event, void *arg)
          event->data.abs_mouse.buttons == 0U) ||
         (event->type == JETKVM_HIDRPC_EVENT_REL_MOUSE_REPORT &&
          event->data.rel_mouse.buttons == 0U));
+    webrtc_activity_note_kvm_interaction(
+        (uint64_t)(esp_timer_get_time() / 1000LL));
     jetkvm_hid_input_submit_result_t result =
         submit->movement_only
             ? jetkvm_hid_input_submit_movement(submit->generation, event)
@@ -1597,6 +1599,18 @@ static void complete_accepted_reboot_request(
     }
 }
 
+static void peer_note_kvm_only_activity(void)
+{
+    webrtc_activity_note_kvm_interaction(
+        (uint64_t)(esp_timer_get_time() / 1000LL));
+}
+
+static void peer_note_local_and_kvm_activity(void)
+{
+    jetkvm_access_note_activity();
+    peer_note_kvm_only_activity();
+}
+
 int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
 {
     transport_ctx_t *ctx = arg;
@@ -1653,6 +1667,8 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
 
     if (is_camera) {
         if (guest_current) {
+            webrtc_activity_note_kvm_interaction(
+                (uint64_t)(esp_timer_get_time() / 1000LL));
             camera_chunk(ctx, frame);
         }
         return ESP_PEER_ERR_NONE;
@@ -1760,8 +1776,9 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
         rpc_context_storage_t context_storage;
         jetkvm_control_context_t control_context;
         rpc_context_build(ctx, &context_storage, &control_context);
-        control_context.note_local_activity =
-            rpc_cloud_authority ? NULL : jetkvm_access_note_activity;
+        control_context.note_local_activity = rpc_cloud_authority ?
+                                                  peer_note_kvm_only_activity :
+                                                  peer_note_local_and_kvm_activity;
         control_context.session_through_tailscale = rpc_through_tailscale;
         control_context.request_reboot = rpc_request_reboot;
         control_context.request_reboot_ctx = &reboot_request;
@@ -1836,6 +1853,8 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
             &ctx->guest_channels, &guest_handler, frame->stream_id,
             frame->type == ESP_PEER_DATA_CHANNEL_STRING, frame->data,
             (size_t)frame->size)) {
+        webrtc_activity_note_kvm_interaction(
+            (uint64_t)(esp_timer_get_time() / 1000LL));
         return ESP_PEER_ERR_NONE;
     }
 

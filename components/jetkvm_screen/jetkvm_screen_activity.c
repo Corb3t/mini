@@ -162,9 +162,16 @@ static bool s_mac_dirty;
 static bool s_mac_local_override;
 static int64_t s_mac_updated_sec;
 static int64_t s_mac_last_render_sec;
+static int64_t s_mac_last_raster_sec;
 static uint32_t s_mac_local_tick;
 static bool s_mac_has_rendered;
 static bool s_mac_render_deferred;
+static bool s_pending_layout_switch;
+static bool s_public_fullbleed;
+static uint8_t s_populated_view_mode = UINT8_MAX;
+static bool s_populated_fullbleed;
+static void (*s_view_change_hook)(void);
+static void notify_view_changed(void);
 static uint8_t s_mac_last_active_agents;
 static bool s_hw_ports_known;
 static bool s_hw_hdmi;
@@ -198,14 +205,14 @@ void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card)
     s_mac_card.layout = JETKVM_MAC_FACE_NONE;
     s_mac_local_override = false;
     s_mac_dirty = true;
+    __atomic_store_n(&s_public_fullbleed, false, __ATOMIC_RELEASE);
     desk_unlock();
-#ifdef ESP_PLATFORM
     if (activate) {
+#ifdef ESP_PLATFORM
         local_display_notice();
-    }
-#else
-    (void)activate;
 #endif
+        notify_view_changed();
+    }
 }
 
 void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *telemetry)
@@ -234,14 +241,18 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
     s_mac_has_data = s_mac_card.layout != JETKVM_MAC_FACE_NONE;
     s_mac_dirty = true;
     s_mac_updated_sec = desk_now_sec();
-    desk_unlock();
-#ifdef ESP_PLATFORM
-    if (activate) {
-        local_display_notice();
+    if (!s_mac_has_data) {
+        __atomic_store_n(&s_public_fullbleed, false, __ATOMIC_RELEASE);
+    } else if (activate) {
+        __atomic_store_n(&s_public_fullbleed, true, __ATOMIC_RELEASE);
     }
-#else
-    (void)activate;
+    desk_unlock();
+    if (activate) {
+#ifdef ESP_PLATFORM
+        local_display_notice();
 #endif
+        notify_view_changed();
+    }
 }
 
 uint8_t jetkvm_screen_get_mac_face_layout(void)
@@ -252,10 +263,15 @@ uint8_t jetkvm_screen_get_mac_face_layout(void)
     return layout;
 }
 
-bool jetkvm_screen_mac_face_fullbleed_active(void)
+static bool local_fullbleed_active(void)
 {
     return s_view_mode == JETKVM_HOME_VIEW_DESK_HUB &&
            s_mac_snapshot.layout != JETKVM_MAC_FACE_NONE;
+}
+
+bool jetkvm_screen_mac_face_fullbleed_active(void)
+{
+    return __atomic_load_n(&s_public_fullbleed, __ATOMIC_ACQUIRE);
 }
 
 static uint32_t parse_rate_kbps(const char *txt)
@@ -350,9 +366,10 @@ static void update_view_visibility(void)
     bool show_overview = (s_view_mode == JETKVM_HOME_VIEW_OVERVIEW);
     bool show_ai = (s_view_mode == JETKVM_HOME_VIEW_AI_OPS);
     bool show_net = (s_view_mode == JETKVM_HOME_VIEW_NETWORK);
-    bool show_mac_full = jetkvm_screen_mac_face_fullbleed_active();
+    bool show_mac_full = local_fullbleed_active();
+    __atomic_store_n(&s_public_fullbleed, show_mac_full, __ATOMIC_RELEASE);
     bool show_desk = (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB) && !show_mac_full;
-    sync_overlay_positions(show_desk);
+    sync_overlay_positions(show_desk || show_mac_full);
     if (s_mac_face_img != NULL) {
         if (show_mac_full) {
             lv_obj_clear_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
@@ -534,6 +551,13 @@ static void set_obj_visible(lv_obj_t *obj, bool visible)
         lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void set_image_src_if_changed(lv_obj_t *img, const void *src)
+{
+    if (img != NULL && lv_image_get_src(img) != src) {
+        lv_image_set_src(img, src);
     }
 }
 
@@ -1139,7 +1163,7 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
         const lv_image_dsc_t *icon = jetkvm_activity_icon_image(icon_id);
         if (icon != NULL) {
             set_obj_visible(objects.cloud_status_icon, true);
-            lv_image_set_src(objects.cloud_status_icon, icon);
+            set_image_src_if_changed(objects.cloud_status_icon, icon);
             lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER,
                                  LV_PART_MAIN);
         } else if (!cloud_configured) {
@@ -1171,7 +1195,60 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
     s_hw_network = view->network_connected;
     bool desk_expired = false;
 
-    if (s_home_row != NULL) {
+    const char *tx_val =
+        (view->home_tx != NULL && view->home_tx[0] != '\0') ? view->home_tx : "0";
+    const char *rx_val =
+        (view->home_rx != NULL && view->home_rx[0] != '\0') ? view->home_rx : "0";
+    push_tx_sample(parse_rate_kbps(tx_val));
+
+    bool mac_dirty = false;
+    int64_t mac_updated = 0;
+    desk_lock();
+    mac_dirty = s_mac_dirty;
+    mac_updated = s_mac_updated_sec;
+    if (mac_dirty) {
+        s_mac_snapshot = s_mac_card;
+        s_mac_dirty = false;
+    }
+    bool has_desk_card = s_desk_has_card;
+    bool was_desk_dirty = s_desk_dirty;
+    int64_t desk_updated_sec = s_desk_updated_sec;
+    if (has_desk_card && was_desk_dirty) {
+        s_desk_snapshot = s_desk_card;
+        s_desk_dirty = false;
+    }
+    desk_unlock();
+
+    bool pending_fullbleed_activate =
+        mac_dirty && s_mac_snapshot.layout != JETKVM_MAC_FACE_NONE &&
+        s_mac_snapshot.activate;
+    if (pending_fullbleed_activate) {
+        bool face_hidden = s_mac_face_img == NULL ||
+                           lv_obj_has_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
+        if (!s_mac_has_rendered || face_hidden ||
+            s_mac_snapshot.layout != s_mac_last_rendered.layout) {
+            s_pending_layout_switch = true;
+        }
+        s_view_mode = JETKVM_HOME_VIEW_DESK_HUB;
+        __atomic_store_n(&s_public_fullbleed, true, __ATOMIC_RELEASE);
+        if (!s_pending_layout_switch) {
+            update_view_visibility();
+        }
+    } else if (mac_dirty && s_mac_snapshot.layout == JETKVM_MAC_FACE_NONE) {
+        s_pending_layout_switch = false;
+        update_view_visibility();
+    } else if (has_desk_card && was_desk_dirty && s_desk_snapshot.activate) {
+        s_pending_layout_switch = false;
+        s_view_mode = JETKVM_HOME_VIEW_DESK_HUB;
+        update_view_visibility();
+    }
+
+    bool fullbleed_now = local_fullbleed_active();
+    bool view_needs_populate = (s_view_mode != s_populated_view_mode) ||
+                               (fullbleed_now != s_populated_fullbleed);
+    bool allow_panel_update = !view->kvm_busy || view_needs_populate;
+
+    if (allow_panel_update && !fullbleed_now && s_home_row != NULL) {
         bool allow = !view->hotspot_active && !view->ipv6_active;
         bool has_text =
             view->home_activity != NULL && view->home_activity[0] != '\0';
@@ -1214,7 +1291,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                         jetkvm_activity_icon_image(icon_ids[i]);
                     set_obj_visible(s_home_icons[i], img != NULL);
                     if (img != NULL) {
-                        lv_image_set_src(s_home_icons[i], img);
+                        set_image_src_if_changed(s_home_icons[i], img);
                         lv_opa_t opa =
                             (n_icons == 1U || i == view->home_spotlight_index) ?
                                 LV_OPA_COVER :
@@ -1256,156 +1333,146 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         }
     }
 
-    if (objects.hdmi_status_label != NULL && view->hdmi_detail != NULL &&
-        view->hdmi_detail[0] != '\0') {
-        set_label_if_changed(objects.hdmi_status_label, view->hdmi_detail);
-        uint32_t col = tone_fg_hex(view->hdmi_tone);
-        lv_obj_set_style_text_color(objects.hdmi_status_label,
-                                    lv_color_hex(col),
-                                    LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_text_color(objects.hdmi_status_label,
-                                    lv_color_hex(col),
-                                    LV_PART_MAIN | LV_STATE_CHECKED);
-    }
-    if (objects.usb_status_label != NULL && view->usb_detail != NULL &&
-        view->usb_detail[0] != '\0') {
-        set_label_if_changed(objects.usb_status_label, view->usb_detail);
-        uint32_t col = tone_fg_hex(view->usb_tone);
-        lv_obj_set_style_text_color(objects.usb_status_label,
-                                    lv_color_hex(col),
-                                    LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_text_color(objects.usb_status_label,
-                                    lv_color_hex(col),
-                                    LV_PART_MAIN | LV_STATE_CHECKED);
-    }
-    if (s_home_net_row != NULL) {
-        bool has_net = !view->hotspot_active &&
-                       view->home_tx != NULL && view->home_tx[0] != '\0' &&
-                       view->home_rx != NULL && view->home_rx[0] != '\0';
-        set_obj_visible(s_home_net_row, has_net);
-        if (has_net) {
-            set_label_if_changed(s_net_tx_label, view->home_tx);
-            set_label_if_changed(s_net_rx_label, view->home_rx);
-            const char *link_txt =
-                view->link_badge != NULL ? view->link_badge : "";
-            set_label_if_changed(s_net_link_label, link_txt);
-            lv_obj_set_style_text_color(s_net_link_label,
-                                        lv_color_hex(tone_fg_hex(view->link_tone)),
-                                        LV_PART_MAIN);
+    if (allow_panel_update && !fullbleed_now) {
+        if (objects.hdmi_status_label != NULL && view->hdmi_detail != NULL &&
+            view->hdmi_detail[0] != '\0') {
+            set_label_if_changed(objects.hdmi_status_label, view->hdmi_detail);
+            uint32_t col = tone_fg_hex(view->hdmi_tone);
+            lv_obj_set_style_text_color(objects.hdmi_status_label,
+                                        lv_color_hex(col),
+                                        LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_text_color(objects.hdmi_status_label,
+                                        lv_color_hex(col),
+                                        LV_PART_MAIN | LV_STATE_CHECKED);
         }
-    }
-    if (s_home_pill_row != NULL) {
-        bool has_pills = !view->hotspot_active &&
-                         ((view->sd_pill != NULL && view->sd_pill[0] != '\0') ||
-                          (view->ram_pill != NULL && view->ram_pill[0] != '\0') ||
-                          (view->sec_pill != NULL && view->sec_pill[0] != '\0'));
-        set_obj_visible(s_home_pill_row, has_pills);
-        if (has_pills) {
-            style_metric_pill(s_pill_sd, s_pill_sd_label, view->sd_pill,
-                              view->sd_tone);
-            style_metric_pill(s_pill_ram, s_pill_ram_label, view->ram_pill,
-                              view->ram_tone);
-            if (s_pill_sec_icon != NULL) {
-                lv_image_set_src(s_pill_sec_icon,
-                                 view->sec_is_uptime ? &img_act_clock :
-                                                       &img_act_shield);
+        if (objects.usb_status_label != NULL && view->usb_detail != NULL &&
+            view->usb_detail[0] != '\0') {
+            set_label_if_changed(objects.usb_status_label, view->usb_detail);
+            uint32_t col = tone_fg_hex(view->usb_tone);
+            lv_obj_set_style_text_color(objects.usb_status_label,
+                                        lv_color_hex(col),
+                                        LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_text_color(objects.usb_status_label,
+                                        lv_color_hex(col),
+                                        LV_PART_MAIN | LV_STATE_CHECKED);
+        }
+        if (s_home_net_row != NULL) {
+            bool has_net = !view->hotspot_active &&
+                           view->home_tx != NULL && view->home_tx[0] != '\0' &&
+                           view->home_rx != NULL && view->home_rx[0] != '\0';
+            set_obj_visible(s_home_net_row, has_net);
+            if (has_net) {
+                set_label_if_changed(s_net_tx_label, view->home_tx);
+                set_label_if_changed(s_net_rx_label, view->home_rx);
+                const char *link_txt =
+                    view->link_badge != NULL ? view->link_badge : "";
+                set_label_if_changed(s_net_link_label, link_txt);
+                lv_obj_set_style_text_color(
+                    s_net_link_label, lv_color_hex(tone_fg_hex(view->link_tone)),
+                    LV_PART_MAIN);
             }
-            style_metric_pill(s_pill_sec, s_pill_sec_label, view->sec_pill,
-                              view->sec_tone);
+        }
+        if (s_home_pill_row != NULL) {
+            bool has_pills =
+                !view->hotspot_active &&
+                ((view->sd_pill != NULL && view->sd_pill[0] != '\0') ||
+                 (view->ram_pill != NULL && view->ram_pill[0] != '\0') ||
+                 (view->sec_pill != NULL && view->sec_pill[0] != '\0'));
+            set_obj_visible(s_home_pill_row, has_pills);
+            if (has_pills) {
+                style_metric_pill(s_pill_sd, s_pill_sd_label, view->sd_pill,
+                                  view->sd_tone);
+                style_metric_pill(s_pill_ram, s_pill_ram_label, view->ram_pill,
+                                  view->ram_tone);
+                if (s_pill_sec_icon != NULL) {
+                    set_image_src_if_changed(s_pill_sec_icon,
+                                             view->sec_is_uptime ?
+                                                 &img_act_clock :
+                                                 &img_act_shield);
+                }
+                style_metric_pill(s_pill_sec, s_pill_sec_label, view->sec_pill,
+                                  view->sec_tone);
+            }
         }
     }
 
     const lv_image_dsc_t *viewer_icon =
         jetkvm_activity_icon_image(view->status_viewer_icon_id);
-    set_obj_visible(s_status_viewer_icon, viewer_icon != NULL);
-    if (viewer_icon != NULL) {
-        lv_image_set_src(s_status_viewer_icon, viewer_icon);
-    }
-    set_label_if_changed(
-        s_status_viewer,
-        view->status_viewer != NULL && view->status_viewer[0] != '\0' ?
-            view->status_viewer :
-            "None");
-
-    if (s_status_agent_title != NULL) {
-        if (view->active_agent_total > 1U) {
-            char hdr[32];
-            (void)snprintf(hdr, sizeof(hdr), "MCP Agents (%u active)",
-                           (unsigned)view->active_agent_total);
-            set_label_if_changed(s_status_agent_title, hdr);
-        } else {
-            set_label_if_changed(s_status_agent_title, "MCP Agent");
-        }
-    }
-
     uint8_t row_count = view->status_agent_count;
     if (row_count > JETKVM_ACTIVITY_STATUS_AGENTS_MAX) {
         row_count = JETKVM_ACTIVITY_STATUS_AGENTS_MAX;
     }
-    if (row_count == 0U) {
-        set_obj_visible(s_status_agent_rows[0], true);
-        const lv_image_dsc_t *icon0 =
-            jetkvm_activity_icon_image(view->status_agent_icon_id);
-        set_obj_visible(s_status_agent_icons[0], icon0 != NULL);
-        if (icon0 != NULL) {
-            lv_image_set_src(s_status_agent_icons[0], icon0);
+
+    if (!view->kvm_busy && !fullbleed_now) {
+        set_obj_visible(s_status_viewer_icon, viewer_icon != NULL);
+        if (viewer_icon != NULL) {
+            set_image_src_if_changed(s_status_viewer_icon, viewer_icon);
         }
         set_label_if_changed(
-            s_status_agent_labels[0],
-            view->status_agent != NULL && view->status_agent[0] != '\0' ?
-                view->status_agent :
+            s_status_viewer,
+            view->status_viewer != NULL && view->status_viewer[0] != '\0' ?
+                view->status_viewer :
                 "None");
-        for (size_t i = 1U; i < JETKVM_ACTIVITY_STATUS_AGENTS_MAX; ++i) {
-            set_obj_visible(s_status_agent_rows[i], false);
-        }
-    } else {
-        for (size_t i = 0U; i < JETKVM_ACTIVITY_STATUS_AGENTS_MAX; ++i) {
-            if (i < row_count) {
-                set_obj_visible(s_status_agent_rows[i], true);
-                const lv_image_dsc_t *ic =
-                    jetkvm_activity_icon_image(view->status_agent_icon_ids[i]);
-                set_obj_visible(s_status_agent_icons[i], ic != NULL);
-                if (ic != NULL) {
-                    lv_image_set_src(s_status_agent_icons[i], ic);
-                }
-                const char *txt = view->status_agents[i];
-                set_label_if_changed(
-                    s_status_agent_labels[i],
-                    txt != NULL && txt[0] != '\0' ? txt : "Active");
+
+        if (s_status_agent_title != NULL) {
+            if (view->active_agent_total > 1U) {
+                char hdr[32];
+                (void)snprintf(hdr, sizeof(hdr), "MCP Agents (%u active)",
+                               (unsigned)view->active_agent_total);
+                set_label_if_changed(s_status_agent_title, hdr);
             } else {
-                set_obj_visible(s_status_agent_rows[i], false);
+                set_label_if_changed(s_status_agent_title, "MCP Agent");
             }
         }
+
+        if (row_count == 0U) {
+            set_obj_visible(s_status_agent_rows[0], true);
+            const lv_image_dsc_t *icon0 =
+                jetkvm_activity_icon_image(view->status_agent_icon_id);
+            set_obj_visible(s_status_agent_icons[0], icon0 != NULL);
+            if (icon0 != NULL) {
+                set_image_src_if_changed(s_status_agent_icons[0], icon0);
+            }
+            set_label_if_changed(
+                s_status_agent_labels[0],
+                view->status_agent != NULL && view->status_agent[0] != '\0' ?
+                    view->status_agent :
+                    "None");
+            for (size_t i = 1U; i < JETKVM_ACTIVITY_STATUS_AGENTS_MAX; ++i) {
+                set_obj_visible(s_status_agent_rows[i], false);
+            }
+        } else {
+            for (size_t i = 0U; i < JETKVM_ACTIVITY_STATUS_AGENTS_MAX; ++i) {
+                if (i < row_count) {
+                    set_obj_visible(s_status_agent_rows[i], true);
+                    const lv_image_dsc_t *ic = jetkvm_activity_icon_image(
+                        view->status_agent_icon_ids[i]);
+                    set_obj_visible(s_status_agent_icons[i], ic != NULL);
+                    if (ic != NULL) {
+                        set_image_src_if_changed(s_status_agent_icons[i], ic);
+                    }
+                    const char *txt = view->status_agents[i];
+                    set_label_if_changed(
+                        s_status_agent_labels[i],
+                        txt != NULL && txt[0] != '\0' ? txt : "Active");
+                } else {
+                    set_obj_visible(s_status_agent_rows[i], false);
+                }
+            }
+        }
+
+        set_label_if_changed(s_status_tx_label, tx_val);
+        if (view->status_traffic != NULL &&
+            strstr(view->status_traffic, "(SD)") != NULL) {
+            char rx_sd[24];
+            (void)snprintf(rx_sd, sizeof(rx_sd), "%s (SD)", rx_val);
+            set_label_if_changed(s_status_rx_label, rx_sd);
+        } else {
+            set_label_if_changed(s_status_rx_label, rx_val);
+        }
     }
 
-    const char *tx_val =
-        (view->home_tx != NULL && view->home_tx[0] != '\0') ? view->home_tx : "0";
-    const char *rx_val =
-        (view->home_rx != NULL && view->home_rx[0] != '\0') ? view->home_rx : "0";
-    set_label_if_changed(s_status_tx_label, tx_val);
-    if (view->status_traffic != NULL &&
-        strstr(view->status_traffic, "(SD)") != NULL) {
-        char rx_sd[24];
-        (void)snprintf(rx_sd, sizeof(rx_sd), "%s (SD)", rx_val);
-        set_label_if_changed(s_status_rx_label, rx_sd);
-    } else {
-        set_label_if_changed(s_status_rx_label, rx_val);
-    }
-
-    push_tx_sample(parse_rate_kbps(tx_val));
-
-    bool mac_dirty = false;
-    int64_t mac_updated = 0;
-    desk_lock();
-    mac_dirty = s_mac_dirty;
-    mac_updated = s_mac_updated_sec;
-    if (mac_dirty) {
-        s_mac_snapshot = s_mac_card;
-        s_mac_dirty = false;
-    }
-    desk_unlock();
-
-    if (s_view_ai_panel != NULL) {
+    if (allow_panel_update && !fullbleed_now && s_view_ai_panel != NULL) {
         char cnt_buf[20];
         if (view->active_agent_total > 0U) {
             (void)snprintf(cnt_buf, sizeof(cnt_buf), "%u MCP 2/4",
@@ -1416,7 +1483,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         set_label_if_changed(s_ai_count_label, cnt_buf);
         set_obj_visible(s_ai_viewer_icon, viewer_icon != NULL);
         if (viewer_icon != NULL) {
-            lv_image_set_src(s_ai_viewer_icon, viewer_icon);
+            set_image_src_if_changed(s_ai_viewer_icon, viewer_icon);
         }
         char vbuf[40];
         (void)snprintf(vbuf, sizeof(vbuf), "Viewer: %s",
@@ -1430,7 +1497,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             const lv_image_dsc_t *ic0 = jetkvm_activity_icon_image(view->status_agent_icon_id);
             set_obj_visible(s_ai_icons[0], ic0 != NULL);
             if (ic0 != NULL) {
-                lv_image_set_src(s_ai_icons[0], ic0);
+                set_image_src_if_changed(s_ai_icons[0], ic0);
             }
             set_label_if_changed(
                 s_ai_labels[0],
@@ -1447,7 +1514,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                     const lv_image_dsc_t *ic = jetkvm_activity_icon_image(view->status_agent_icon_ids[i]);
                     set_obj_visible(s_ai_icons[i], ic != NULL);
                     if (ic != NULL) {
-                        lv_image_set_src(s_ai_icons[i], ic);
+                        set_image_src_if_changed(s_ai_icons[i], ic);
                     }
                     const char *txt = view->status_agents[i];
                     set_label_if_changed(s_ai_labels[i],
@@ -1462,7 +1529,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         set_label_if_changed(s_ai_foot_label, fbuf);
     }
 
-    if (s_view_net_panel != NULL) {
+    if (allow_panel_update && !fullbleed_now && s_view_net_panel != NULL) {
         char tx_buf[24];
         char rx_buf[24];
         (void)snprintf(tx_buf, sizeof(tx_buf), "TX %s", tx_val);
@@ -1498,27 +1565,11 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         set_label_if_changed(s_net_meta_label, mbuf);
     }
 
-    if (s_view_desk_panel != NULL) {
-        bool has_card = false;
-        bool was_dirty = false;
-        int64_t updated_sec = 0;
-        desk_lock();
-        has_card = s_desk_has_card;
-        was_dirty = s_desk_dirty;
-        updated_sec = s_desk_updated_sec;
-        if (has_card && was_dirty) {
-            s_desk_snapshot = s_desk_card;
-            s_desk_dirty = false;
-        }
-        desk_unlock();
-        if (has_card) {
-            if (was_dirty && s_desk_snapshot.activate) {
-                s_view_mode = JETKVM_HOME_VIEW_DESK_HUB;
-                update_view_visibility();
-            }
+    if (allow_panel_update && !fullbleed_now && s_view_desk_panel != NULL) {
+        if (has_desk_card) {
             uint32_t fg = tone_fg_hex(s_desk_snapshot.tone ? s_desk_snapshot.tone : 2U);
             uint16_t ttl = s_desk_snapshot.ttl_sec > 0U ? s_desk_snapshot.ttl_sec : 30U;
-            int64_t age = desk_now_sec() - updated_sec;
+            int64_t age = desk_now_sec() - desk_updated_sec;
             if (age < 0) {
                 age = 0;
             }
@@ -1604,9 +1655,8 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         }
     }
 
-    if (s_port_bar_img != NULL &&
-        s_view_mode == JETKVM_HOME_VIEW_DESK_HUB &&
-        !jetkvm_screen_mac_face_fullbleed_active()) {
+    if (allow_panel_update && s_port_bar_img != NULL &&
+        s_view_mode == JETKVM_HOME_VIEW_DESK_HUB && !fullbleed_now) {
         int8_t hdmi_s = s_hw_network ? (s_hw_hdmi ? 1 : 0) : -1;
         int8_t usb_s = s_hw_network ? (s_hw_usb ? 1 : 0) : -1;
         int16_t sess_s = s_hw_network
@@ -1630,17 +1680,10 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         uint8_t local_ag =
             view->active_agent_total > 99U ? 99U : view->active_agent_total;
         s_mac_last_active_agents = local_ag;
-        if (mac_dirty && s_mac_snapshot.layout != JETKVM_MAC_FACE_NONE &&
-            s_mac_snapshot.activate) {
-            s_view_mode = JETKVM_HOME_VIEW_DESK_HUB;
-            update_view_visibility();
-        } else if (mac_dirty && s_mac_snapshot.layout == JETKVM_MAC_FACE_NONE) {
-            update_view_visibility();
-        }
         int64_t now_s = desk_now_sec();
-        bool show_desk = (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB) &&
-                         !jetkvm_screen_mac_face_fullbleed_active();
-        sync_overlay_positions(show_desk);
+        bool show_desk =
+            (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB) && !fullbleed_now;
+        sync_overlay_positions(show_desk || fullbleed_now);
         bool sec_advanced = (now_s != s_mac_last_render_sec);
         if (sec_advanced) {
             s_mac_last_render_sec = now_s;
@@ -1653,18 +1696,26 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                 s_local_mcp_hist[JETKVM_MAC_HIST_LEN - 1U] = local_ag;
             }
         }
-        if (jetkvm_screen_mac_face_fullbleed_active()) {
-            if (!screen_home_lit_and_visible()) {
+        if (fullbleed_now) {
+            bool stream_throttled =
+                !s_pending_layout_switch && view->viewer_streaming &&
+                s_mac_has_rendered && s_mac_last_raster_sec > 0 &&
+                now_s >= s_mac_last_raster_sec &&
+                (now_s - s_mac_last_raster_sec) < 5;
+            if (!screen_home_lit_and_visible() ||
+                (view->kvm_busy && !s_pending_layout_switch) ||
+                stream_throttled) {
                 if (mac_dirty || ports_changed) {
                     s_mac_render_deferred = true;
                 }
-            } else if (mac_dirty || s_mac_render_deferred || ports_changed ||
-                       sec_advanced) {
+            } else if (s_pending_layout_switch || mac_dirty ||
+                       s_mac_render_deferred || ports_changed || sec_advanced) {
                 jetkvm_screen_mac_telemetry_t render_t;
                 memset(&render_t, 0, sizeof(render_t));
                 prepare_mac_render_state(&render_t, now_s, mac_updated,
                                          local_ag, s_mac_local_tick);
-                if (!s_mac_has_rendered || s_mac_render_deferred ||
+                if (!s_mac_has_rendered || s_pending_layout_switch ||
+                    s_mac_render_deferred ||
                     memcmp(&render_t, &s_mac_last_rendered,
                            sizeof(render_t)) != 0) {
                     jetkvm_screen_mac_face_render(s_mac_face_pixels, &render_t);
@@ -1672,9 +1723,19 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                     s_mac_last_rendered = render_t;
                     s_mac_has_rendered = true;
                     s_mac_render_deferred = false;
+                    s_mac_last_raster_sec = now_s;
+                }
+                if (s_pending_layout_switch ||
+                    lv_obj_has_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN)) {
+                    s_pending_layout_switch = false;
+                    update_view_visibility();
                 }
             }
         }
+    }
+    if (allow_panel_update) {
+        s_populated_view_mode = s_view_mode;
+        s_populated_fullbleed = fullbleed_now;
     }
 }
 
@@ -1803,7 +1864,7 @@ static void sync_mac_face_on_view_enter(void)
     }
     mac_updated = s_mac_updated_sec;
     desk_unlock();
-    if (!jetkvm_screen_mac_face_fullbleed_active()) {
+    if (!local_fullbleed_active()) {
         return;
     }
     if (s_mac_face_img == NULL || !screen_home_lit_and_visible()) {
@@ -1825,11 +1886,25 @@ static void sync_mac_face_on_view_enter(void)
     }
 }
 
+void jetkvm_screen_set_view_change_hook(void (*hook)(void))
+{
+    __atomic_store_n(&s_view_change_hook, hook, __ATOMIC_RELEASE);
+}
+
+static void notify_view_changed(void)
+{
+    void (*hook)(void) = __atomic_load_n(&s_view_change_hook, __ATOMIC_ACQUIRE);
+    if (hook != NULL) {
+        hook();
+    }
+}
+
 void jetkvm_screen_activity_set_view_mode(uint8_t mode)
 {
     s_view_mode = mode % JETKVM_HOME_VIEW_COUNT;
     sync_mac_face_on_view_enter();
     update_view_visibility();
+    notify_view_changed();
 }
 
 uint8_t jetkvm_screen_activity_get_view_mode(void)
@@ -1880,5 +1955,6 @@ uint8_t jetkvm_screen_activity_cycle_view_mode(void)
     s_view_mode = (uint8_t)((s_view_mode + 1U) % JETKVM_HOME_VIEW_COUNT);
     sync_mac_face_on_view_enter();
     update_view_visibility();
+    notify_view_changed();
     return s_view_mode;
 }

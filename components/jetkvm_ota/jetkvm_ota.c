@@ -265,12 +265,23 @@ static void notify_state_listener(void)
     }
 }
 
+static uint32_t s_ota_busy_atomic;
+
+static void sync_ota_busy_locked(void)
+{
+    bool busy = s_ota.state.updating || s_ota.request.pending ||
+                s_ota.installing ||
+                __atomic_load_n(&s_ota.side_active, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&s_ota_busy_atomic, busy ? 1U : 0U, __ATOMIC_RELEASE);
+}
+
 static void set_error(const char *error)
 {
     xSemaphoreTake(s_ota.lock, portMAX_DELAY);
     (void)snprintf(s_ota.state.error, sizeof(s_ota.state.error), "%s", error);
     s_ota.state.updating = false;
     s_ota.installing = false;
+    sync_ota_busy_locked();
     xSemaphoreGive(s_ota.lock);
     ESP_LOGW(TAG, "update failed: %s", error);
     notify_state_listener();
@@ -806,6 +817,7 @@ static bool begin_install(void)
 {
     xSemaphoreTake(s_ota.lock, portMAX_DELAY);
     s_ota.installing = true;
+    sync_ota_busy_locked();
     void (*stop)(void *ctx) = s_ota.side_active ? s_ota.side_stop : NULL;
     void *ctx = s_ota.side_ctx;
     xSemaphoreGive(s_ota.lock);
@@ -828,6 +840,7 @@ static void run_update(const ota_request_t *request)
     config = s_ota.config;
     memset(&s_ota.state, 0, sizeof(s_ota.state));
     s_ota.state.updating = true;
+    sync_ota_busy_locked();
     xSemaphoreGive(s_ota.lock);
     notify_state_listener();
 
@@ -893,6 +906,7 @@ static void run_update(const ota_request_t *request)
     if (!want_system) {
         xSemaphoreTake(s_ota.lock, portMAX_DELAY);
         s_ota.state.updating = false;
+        sync_ota_busy_locked();
         xSemaphoreGive(s_ota.lock);
         notify_state_listener();
         return;
@@ -1024,6 +1038,7 @@ static void ota_task(void *arg)
         if (has_request || auto_due) {
             s_ota.state.updating = true;
         }
+        sync_ota_busy_locked();
         xSemaphoreGive(s_ota.lock);
         if (has_request) {
             run_update(&request);
@@ -1287,6 +1302,7 @@ esp_err_t jetkvm_ota_try_update(const char *app_constraint,
     s_ota.request.manual = true;
     s_ota.request.reset_config = reset_config;
     s_ota.request.pending = true;
+    sync_ota_busy_locked();
     TaskHandle_t task = s_ota.task;
     xSemaphoreGive(s_ota.lock);
     xTaskNotifyGive(task);
@@ -1304,6 +1320,7 @@ bool jetkvm_ota_side_download_begin(void (*stop)(void *ctx), void *ctx)
         s_ota.side_stop = stop;
         s_ota.side_ctx = ctx;
         __atomic_store_n(&s_ota.side_active, true, __ATOMIC_RELEASE);
+        sync_ota_busy_locked();
     }
     xSemaphoreGive(s_ota.lock);
     return admitted;
@@ -1314,8 +1331,14 @@ void jetkvm_ota_side_download_end(void)
     if (s_ota.lock != NULL) {
         xSemaphoreTake(s_ota.lock, portMAX_DELAY);
         __atomic_store_n(&s_ota.side_active, false, __ATOMIC_RELEASE);
+        sync_ota_busy_locked();
         xSemaphoreGive(s_ota.lock);
     }
+}
+
+bool jetkvm_ota_is_busy(void)
+{
+    return __atomic_load_n(&s_ota_busy_atomic, __ATOMIC_ACQUIRE) != 0U;
 }
 
 bool jetkvm_ota_session_active(void)
