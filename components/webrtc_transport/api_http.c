@@ -1055,6 +1055,33 @@ static void run_display_card(api_job_t *job, api_call_t *call)
         if (cJSON_IsNumber(ca_it) && ca_it->valueint > 0) {
             mt.calls = (uint16_t)(ca_it->valueint > 9999 ? 9999 : ca_it->valueint);
         }
+        if (!mt.use_local_mcp) {
+            const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
+            const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
+            const cJSON *sess_it = cJSON_GetObjectItemCaseSensitive(src, "sessions");
+            const cJSON *stale_it = cJSON_GetObjectItemCaseSensitive(src, "stale");
+            if (hdmi_it != NULL || usb_it != NULL || sess_it != NULL || stale_it != NULL) {
+                mt.port_status_set = true;
+                mt.hdmi_state = cJSON_IsBool(hdmi_it) ? (cJSON_IsTrue(hdmi_it) ? 1 : 0) : -1;
+                mt.usb_state = cJSON_IsBool(usb_it) ? (cJSON_IsTrue(usb_it) ? 1 : 0) : -1;
+                if (cJSON_IsNumber(sess_it) && sess_it->valueint >= 0) {
+                    int sv = sess_it->valueint;
+                    mt.sessions = (int16_t)(sv > 99 ? 99 : sv);
+                } else {
+                    mt.sessions = -1;
+                }
+                if (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
+                    strcmp(stale_it->valuestring, "offline") == 0) {
+                    mt.link_issue = JETKVM_LINK_ISSUE_OFFLINE;
+                } else if ((cJSON_IsBool(stale_it) && cJSON_IsTrue(stale_it)) ||
+                           (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
+                            strcmp(stale_it->valuestring, "stale") == 0)) {
+                    mt.link_issue = JETKVM_LINK_ISSUE_STALE;
+                } else {
+                    mt.link_issue = JETKVM_LINK_ISSUE_NONE;
+                }
+            }
+        }
         const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
         if (cJSON_IsObject(hist)) {
             const cJSON *hc = cJSON_GetObjectItemCaseSensitive(hist, "cpu");

@@ -49,6 +49,10 @@ typedef struct {
     bool sec_is_uptime;
     bool ipv6_active;
     bool hotspot_active;
+    bool hdmi_connected;
+    bool usb_connected;
+    uint32_t active_sessions;
+    bool network_connected;
 } jetkvm_screen_activity_view_t;
 
 typedef enum {

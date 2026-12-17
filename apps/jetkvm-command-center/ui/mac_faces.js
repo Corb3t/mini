@@ -49,7 +49,63 @@ const GLYPHS = {
   down: 'M12 2v19M4 13l8 8 8-8',
   up: 'M12 22V3m-8 8 8-8 8 8',
   mcp: 'M7 6h10q4 0 4 4v6q0 4-4 4H7q-4 0-4-4v-6q0-4 4-4ZM12 6V2h2M9 12v2m6-2v2M1 12v3m22-3v3',
-  offline: 'M3 3l18 18M5 6a10 10 0 0 0-3 2m6-3a14 14 0 0 1 14 3M5 12a11 11 0 0 1 6-2m5 1 3 1M9 16a6 6 0 0 1 6 0M12 20h.1'
+  offline: 'M3 3l18 18M5 6a10 10 0 0 0-3 2m6-3a14 14 0 0 1 14 3M5 12a11 11 0 0 1 6-2m5 1 3 1M9 16a6 6 0 0 1 6 0M12 20h.1',
+  check: 'M4 12.5l5.5 5.5L20 6.5',
+  cross: 'M5.5 5.5l13 13M18.5 5.5l-13 13',
+  user: 'M12 4.5a3.7 3.7 0 1 1 0 7.4a3.7 3.7 0 0 1 0-7.4ZM4.5 20c.8-3.8 3.6-5.7 7.5-5.7s6.7 1.9 7.5 5.7',
+  clock: 'M12 3a9 9 0 1 1 0 18a9 9 0 0 1 0-18ZM12 7.5v5l3.5 2',
+  pulse: 'M2 12h4.5l2.5-6.5l4.2 13l2.6-6.5H22'
+}
+
+export function renderMiniPortBarSvg(portStatus) {
+  const s = portStatus || {}
+  const barInk = '#f6f8ff'
+  const okCol = '#64f5ba'
+  const badCol = '#ff9374'
+  const actCol = '#7cd8ff'
+  const muteCol = '#a6b2c6'
+
+  const video = s.video === true ? 1 : s.video === false ? 0 : -1
+  const usb = s.usb === true ? 1 : s.usb === false ? 0 : -1
+  const sessions = s.sessions == null ? -1 : Math.max(0, Math.min(99, Math.round(Number(s.sessions))))
+  const issue = s.issue === 'offline' ? 'offline' : s.issue === 'stale' ? 'stale' : null
+
+  const hdmiW = 40
+  const usbW = 31
+  const badgeW = 14
+  const sessTxt = sessions < 0 ? '?' : String(sessions)
+  const sessW = 15 + 4 + (sessTxt.length > 1 ? 16 : 9)
+  const gap = 12
+  const issueW = issue ? 16 : 0
+  const totalW = (hdmiW + 4 + badgeW) + gap + (usbW + 4 + badgeW) + gap + sessW + (issue ? 10 + issueW : 0)
+  let x = Math.max(6, Math.round((240 - totalW) / 2))
+
+  const badge = (bx, state) => {
+    if (state === 1) return glyphIcon('check', bx, 11, 14, okCol, 2.8)
+    if (state === 0) return glyphIcon('cross', bx, 11, 14, badCol, 2.8)
+    return mid(bx + 6, 23, '?', 15, muteCol, 760)
+  }
+
+  let out = rect(0, 0, 240, 36, '#1b2330') + rect(0, 35, 240, 1, '#3d4a57')
+  out += text(x, 23, 'HDMI', 14.5, barInk, 700, 'start', 0.2)
+  out += badge(x + hdmiW + 4, video)
+  x += hdmiW + 4 + badgeW + gap
+
+  out += text(x, 23, 'USB', 14.5, barInk, 700, 'start', 0.2)
+  out += badge(x + usbW + 4, usb)
+  x += usbW + 4 + badgeW + gap
+
+  const sessCol = sessions < 0 ? muteCol : sessions > 0 ? actCol : barInk
+  out += glyphIcon('user', x, 10, 15, sessCol, 2.3)
+  out += text(x + 19, 23, sessTxt, 14.5, sessCol, 700)
+  x += sessW
+
+  if (issue === 'stale') {
+    out += glyphIcon('clock', x + 10, 10, 15, muteCol, 2.2)
+  } else if (issue === 'offline') {
+    out += glyphIcon('offline', x + 10, 10, 15, muteCol, 2.2)
+  }
+  return out
 }
 
 function glyphIcon(name, x, y, s, c = WHITE, stroke = 2.2) {
@@ -95,17 +151,13 @@ function trace(a, x, y, w, h, max, c, sw = 2, area = false, steps = false, end =
     path(points, c, sw) + (end ? dot(x + w, py(a.at(-1)), sw + 1.2, c) : '')
 }
 
-function missingFace(bg, accent, fg = WHITE) {
-  const rows = ['cpu', 'ram', 'net', 'mcp'].map((key, i) => {
-    const x = 13 + (i % 2) * 111
-    const y = 133 + Math.floor(i / 2) * 49
-    return glyphIcon(key, x, y, 20, accent) + text(x + 26, y + 16, key.toUpperCase(), 15, fg, 740) + right(x + 95, y + 16, '–', 19, fg)
-  }).join('')
+function missingFace(bg, portBar, fg = WHITE) {
   return rect(0, 0, 240, 240, bg) +
-    glyphIcon('offline', 102, 14, 36, accent) +
-    mid(120, 77, 'No Mac data', 23, fg, 780, -0.8) +
-    mid(120, 101, 'Reconnect the Mac mini', 15, fg, 550) +
-    rows
+    portBar +
+    glyphIcon('pulse', 102, 66, 36, '#a6b2c6', 2.2) +
+    mid(120, 128, 'Mac data unavailable', 19.5, fg, 760, -0.5) +
+    mid(120, 156, 'No current reading', 15, '#a6b2c6', 540) +
+    mid(120, 194, 'Check the network', 15, '#e8bc6a', 600)
 }
 
 function pad60(arr, fill) {
@@ -192,117 +244,118 @@ export function normalizeMacTelemetry(raw, fallbackTick = 0) {
 
 function dial(x, key, n, c) {
   const a = -225
-  const cy = 61
-  const r = 44
+  const cy = 84
+  const r = 36
   const pt = (ang, rad) => [x + rad * Math.cos((ang * Math.PI) / 180), cy + rad * Math.sin((ang * Math.PI) / 180)]
   const arc = (amt, col) =>
-    `<circle cx="${x}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="10" stroke-dasharray="${2 * Math.PI * r * amt * 0.75} ${2 * Math.PI * r}" stroke-linecap="round" transform="rotate(${a} ${x} ${cy})"/>`
+    `<circle cx="${x}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="8.5" stroke-dasharray="${2 * Math.PI * r * amt * 0.75} ${2 * Math.PI * r}" stroke-linecap="round" transform="rotate(${a} ${x} ${cy})"/>`
   return arc(1, '#2d364e') + arc(n / 100, c) +
-    repeat(11, i => line(...pt(a + i * 27, 33), ...pt(a + i * 27, 36), i * 10 <= n ? c : '#64718a', 1.5)) +
-    glyphIcon(key, x - 10, 34, 20, c) +
-    mid(x, 79, n + '%', n === 100 ? 21 : 26, WHITE, 760, -1.3) +
-    mid(x, 108, key.toUpperCase(), 16, c, 750)
+    repeat(11, i => line(...pt(a + i * 27, 26), ...pt(a + i * 27, 29), i * 10 <= n ? c : '#64718a', 1.4)) +
+    glyphIcon(key, x - 9, 62, 18, c) +
+    mid(x, 100, n + '%', n === 100 ? 19 : 22, WHITE, 760, -1.1) +
+    mid(x, 125, key.toUpperCase(), 14.5, c, 750)
 }
 
 function bot(t, n) {
   const blink = t % 9 === 6 || !n
-  return '<g transform="translate(13 11)">' +
+  return '<g transform="translate(13 44) scale(0.84)">' +
     rect(27, 5, 4, 10, '#cea4ff') + rect(24, 1, 10, 8, '#ff90ca', 2) + rect(0, 24, 58, 15, '#cea4ff', 3) +
     rect(5, 12, 48, 35, '#cea4ff', 8) + rect(10, 18, 38, 23, '#1a1029', 5) +
     [17, 34].map(x => rect(x, blink ? 29 : 24, 7, blink ? 3 : 11, '#6de8f5', 2)).join('') +
     rect(15, 47, 7, 4, '#cea4ff') + rect(36, 47, 7, 4, '#cea4ff') + '</g>'
 }
 
-export function renderMacFaceInnerSvg(layout, rawData, tick = 0) {
+export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = null) {
   const d = normalizeMacTelemetry(rawData, tick)
+  const portBar = renderMiniPortBarSvg(portStatus)
   if (layout === 'twin_dials') {
     const bg = '#101525'
-    if (!d) return missingFace(bg, '#50efd1')
-    const net = trace(d.history.down, 14, 121, 212, 29, d.bound, '#6bbaff', 2.1, true) +
-      trace(d.history.up, 14, 121, 212, 29, d.bound, '#ffcc65', 2.1) +
-      glyphIcon('down', 11, 158, 19, '#6bbaff', 2.8) + text(35, 174, fmt1(d.down), 19, '#6bbaff', 740, 'start', -0.6) +
-      glyphIcon('up', 99, 158, 19, '#ffcc65', 2.8) + text(122, 174, fmt1(d.up), 19, '#ffcc65', 740, 'start', -0.6) +
-      right(228, 173, 'MB/s', 14, MUTE)
-    const mcp = glyphIcon('mcp', 12, 200, 24, '#50efd1') + text(43, 219, 'MCP', 18, WHITE, 740) + right(228, 219, agentLabel(d.agents), 21, WHITE, 700, -0.7)
-    return rect(0, 0, 240, 240, bg) + dial(63, 'cpu', d.cpu, '#50efd1') + dial(177, 'ram', d.ram, '#ff839b') + net + line(12, 187.5, 228, 187.5, '#34405a') + mcp
+    if (!d) return missingFace(bg, portBar)
+    const net = trace(d.history.down, 14, 134, 212, 24, d.bound, '#6bbaff', 2.0, true) +
+      trace(d.history.up, 14, 134, 212, 24, d.bound, '#ffcc65', 2.0) +
+      glyphIcon('down', 11, 166, 18, '#6bbaff', 2.8) + text(34, 181, fmt1(d.down), 18, '#6bbaff', 740, 'start', -0.6) +
+      glyphIcon('up', 99, 166, 18, '#ffcc65', 2.8) + text(121, 181, fmt1(d.up), 18, '#ffcc65', 740, 'start', -0.6) +
+      right(228, 180, 'MB/s', 13.5, MUTE)
+    const mcp = glyphIcon('mcp', 12, 204, 22, '#50efd1') + text(41, 221, 'MCP', 17, WHITE, 740) + right(228, 221, agentLabel(d.agents), 20, WHITE, 700, -0.7)
+    return rect(0, 0, 240, 240, bg) + portBar + dial(63, 'cpu', d.cpu, '#50efd1') + dial(177, 'ram', d.ram, '#ff839b') + net + line(12, 193.5, 228, 193.5, '#34405a') + mcp
   }
   if (layout === 'channels') {
     const bg = '#172d83'
-    if (!d) return missingFace(bg, '#a6f6ff')
+    if (!d) return missingFace(bg, portBar)
     const rows = [
       ['cpu', 'CPU', d.cpu + '%', d.history.cpu, 100, '#82f5ff'],
       ['ram', 'RAM', d.ram + '%', d.history.ram, 100, '#ffe492'],
       ['net', 'NET TOTAL', fmt1(d.net) + ' MB/s', d.history.net, d.netBound, '#93ffbc'],
       ['mcp', 'MCP', agentLabel(d.agents), d.history.agents, d.agentBound, '#ffbaf0']
     ]
-    return rect(0, 0, 240, 240, bg) + rows.map(([key, label, value, a, max, c], i) => {
-      const y = 60 * i
+    return rect(0, 0, 240, 240, bg) + portBar + rows.map(([key, label, value, a, max, c], i) => {
+      const y = 36 + 51 * i
       return (i ? line(12, y + 0.5, 228, y + 0.5, '#4054a1') : '') +
-        glyphIcon(key, 12, y + 9, 18, c) + text(36, y + 24, label, i === 2 ? 12 : 15, c, 760) +
-        text(12, y + 50, value, i < 2 ? 25 : i === 2 ? (d.net >= 100 ? 15 : 17) : 19, WHITE, 760, 'start', -0.6) +
-        line(111, y + 46.5, 226, y + 46.5, '#5165ae') +
-        trace(a, 112, y + 11, 113, 35, max, c, 2.1, true, i === 3, true)
+        glyphIcon(key, 12, y + 7, 16, c) + text(33, y + 20, label, i === 2 ? 11.5 : 14, c, 760) +
+        text(12, y + 43, value, i < 2 ? 21 : i === 2 ? (d.net >= 100 ? 14 : 15.5) : 17.5, WHITE, 760, 'start', -0.6) +
+        line(111, y + 40.5, 226, y + 40.5, '#5165ae') +
+        trace(a, 112, y + 9, 113, 30, max, c, 2.0, true, i === 3, true)
     }).join('')
   }
   if (layout === 'traffic') {
     const bg = '#081b1d'
-    if (!d) return missingFace(bg, '#68fbe0')
+    if (!d) return missingFace(bg, portBar)
     const h = d.history
-    const net = glyphIcon('down', 10, 13, 20, '#68fbe0', 3) + text(35, 31, fmt1(d.down), d.down >= 100 ? 20 : 24, '#68fbe0', 760, 'start', -0.8) +
-      mid(120, 29, 'MB/s', 13, '#aac4c5', 660) + glyphIcon('up', 145, 13, 20, '#ffdc65', 3) + right(229, 31, fmt1(d.up), d.up >= 100 ? 20 : 24, '#ffdc65', 760, -0.8) +
-      bars(bins(h.down, 2, true), 12, 41, 216, 45, '#68fbe0', d.bound, 2, false, 1.5) +
-      line(12, 89, 228, 89, '#658888', 1) + bars(bins(h.up, 2, true), 12, 92, 216, 45, '#ffdc65', d.bound, 2, true, 1.5)
+    const net = glyphIcon('down', 10, 44, 18, '#68fbe0', 3) + text(33, 60, fmt1(d.down), d.down >= 100 ? 19 : 22, '#68fbe0', 760, 'start', -0.8) +
+      mid(120, 58, 'MB/s', 13, '#aac4c5', 660) + glyphIcon('up', 145, 44, 18, '#ffdc65', 3) + right(229, 60, fmt1(d.up), d.up >= 100 ? 19 : 22, '#ffdc65', 760, -0.8) +
+      bars(bins(h.down, 2, true), 12, 68, 216, 36, '#68fbe0', d.bound, 2, false, 1.5) +
+      line(12, 107, 228, 107, '#658888', 1) + bars(bins(h.up, 2, true), 12, 110, 216, 35, '#ffdc65', d.bound, 2, true, 1.5)
     const load = (x, key, n, col) =>
-      glyphIcon(key, x, 148, 18, col) + text(x + 21, 163, key.toUpperCase(), 14, WHITE, 670) +
-      right(x + 101, 164, n + '%', n === 100 ? 16 : 18, WHITE, 730, -0.9) + rect(x, 173, 100, 8, '#294448', 2) + rect(x, 173, n, 8, col, 2)
-    const mcp = glyphIcon('mcp', 12, 201, 23, '#68fbe0') + text(41, 219, 'MCP', 17, WHITE, 720) + right(227, 219, agentLabel(d.agents), 20, WHITE, 710, -0.4)
-    return rect(0, 0, 240, 240, bg) + net + load(12, 'cpu', d.cpu, '#a7c8ff') + load(128, 'ram', d.ram, '#eba4ff') + line(12, 193.5, 228, 193.5, '#2c494e') + mcp
+      glyphIcon(key, x, 155, 17, col) + text(x + 20, 169, key.toUpperCase(), 13.5, WHITE, 670) +
+      right(x + 101, 170, n + '%', n === 100 ? 15.5 : 17.5, WHITE, 730, -0.9) + rect(x, 178, 100, 7, '#294448', 2) + rect(x, 178, n, 7, col, 2)
+    const mcp = glyphIcon('mcp', 12, 205, 21, '#68fbe0') + text(40, 222, 'MCP', 16.5, WHITE, 720) + right(227, 222, agentLabel(d.agents), 19.5, WHITE, 710, -0.4)
+    return rect(0, 0, 240, 240, bg) + portBar + net + load(12, 'cpu', d.cpu, '#a7c8ff') + load(128, 'ram', d.ram, '#eba4ff') + line(12, 195.5, 228, 195.5, '#2c494e') + mcp
   }
   if (layout === 'agent_watch') {
     const bg = '#1a1029'
-    if (!d) return missingFace(bg, '#cea4ff')
+    if (!d) return missingFace(bg, portBar)
     const h = d.history
-    const mcp = bot(d.tick, d.agents) + text(85, 28, 'MCP', 16, '#cea4ff', 800) + right(228, 28, '60 s', 14, '#c5b2d6', 600) +
-      text(83, 61, agentLabel(d.agents), d.agents >= 10 ? 27 : 30, WHITE, 760, 'start', -1.2) +
-      text(13, 97, d.calls + ' calls', 20, '#ff90ca', 720, 'start', -0.5) + bars(bins(h.calls, 3), 115, 73, 112, 24, '#ff90ca', undefined, 2)
+    const mcp = bot(d.tick, d.agents) + text(75, 58, 'MCP', 15, '#cea4ff', 800) + right(228, 58, '60 s', 13.5, '#c5b2d6', 600) +
+      text(74, 86, agentLabel(d.agents), d.agents >= 10 ? 24 : 27, WHITE, 760, 'start', -1.0) +
+      text(13, 115, d.calls + ' calls', 18.5, '#ff90ca', 720, 'start', -0.5) + bars(bins(h.calls, 3), 115, 95, 112, 21, '#ff90ca', undefined, 2)
     const row = (y, key, value, c) =>
-      glyphIcon(key, 12, y, 21, c) + text(41, y + 17, key.toUpperCase(), 16, WHITE, 700) + meter(87, y + 3, 75, 15, value, c, '#423157', 14, 2) + right(228, y + 19, value + '%', value === 100 ? 19 : 21, WHITE, 720, -0.9)
-    const net = glyphIcon('down', 12, 201, 20, '#6de8f5', 3) + text(37, 218, fmt1(d.down), 19, '#6de8f5', 710, 'start', -0.7) +
-      glyphIcon('up', 101, 201, 20, '#6de8f5', 3) + text(124, 218, fmt1(d.up), 19, '#6de8f5', 710, 'start', -0.7) + right(228, 217, 'MB/s', 14, '#d6c3e3')
-    return rect(0, 0, 240, 240, bg) + mcp + rect(13, 111, 214, 1, '#493454') + row(124, 'cpu', d.cpu, '#ffe08d') + row(162, 'ram', d.ram, '#cea4ff') + net
+      glyphIcon(key, 12, y, 19, c) + text(38, y + 15, key.toUpperCase(), 15, WHITE, 700) + meter(86, y + 2, 76, 13, value, c, '#423157', 14, 2) + right(228, y + 16, value + '%', value === 100 ? 18 : 20, WHITE, 720, -0.9)
+    const net = glyphIcon('down', 12, 206, 18, '#6de8f5', 3) + text(35, 221, fmt1(d.down), 18, '#6de8f5', 710, 'start', -0.7) +
+      glyphIcon('up', 101, 206, 18, '#6de8f5', 3) + text(123, 221, fmt1(d.up), 18, '#6de8f5', 710, 'start', -0.7) + right(228, 220, 'MB/s', 13.5, '#d6c3e3')
+    return rect(0, 0, 240, 240, bg) + portBar + mcp + rect(13, 126, 214, 1, '#493454') + row(138, 'cpu', d.cpu, '#ffe08d') + row(172, 'ram', d.ram, '#cea4ff') + net
   }
   if (layout === 'mosaic') {
     const colors = ['#e2ff75', '#c8bcff', '#88e6ff', '#ffb38a']
-    if (!d) return missingFace(colors[0], INK, INK)
+    if (!d) return missingFace('#090e15', portBar)
     const h = d.history
     const tile = (i, key, n, unit, plot) => {
       const x = (i % 2) * 121
-      const y = i > 1 ? 121 : 0
-      return `<g transform="translate(${x} ${y})">` + rect(0, 0, 119, 119, colors[i]) +
-        glyphIcon(key, 11, 10, 19, INK, 2.5) + text(34, 26, i === 2 ? 'NET TOTAL' : key.toUpperCase(), i === 2 ? 13 : 16, INK, 780) +
-        text(10, unit ? 59 : 66, n, unit ? (n.length >= 5 ? 30 : 34) : (n.length === 4 ? 35 : 40), INK, 800, 'start', -1.8) +
-        (unit ? text(12, 76, unit, 14, INK, 650) : '') + plot + '</g>'
+      const y = 36 + (i > 1 ? 103 : 0)
+      return `<g transform="translate(${x} ${y})">` + rect(0, 0, 119, 101, colors[i]) +
+        glyphIcon(key, 10, 8, 17, INK, 2.5) + text(31, 22, i === 2 ? 'NET TOTAL' : key.toUpperCase(), i === 2 ? 12 : 14.5, INK, 780) +
+        text(10, unit ? 49 : 55, n, unit ? (n.length >= 5 ? 25 : 28) : (n.length === 4 ? 30 : 34), INK, 800, 'start', -1.6) +
+        (unit ? text(11, 64, unit, 13, INK, 650) : '') + plot + '</g>'
     }
-    const ram = repeat(50, i => rect(12 + (i % 10) * 9.7, 75 + Math.floor(i / 10) * 6.8, 7.4, 4.8, INK, 0.8, i < Math.round(d.ram / 2) ? 1 : 0.2))
-    return rect(0, 0, 240, 240, INK) +
-      tile(0, 'cpu', d.cpu + '%', '', bars(bins(h.cpu, 3, true), 12, 73, 95, 34, INK, 100, 1.5)) +
+    const ram = repeat(50, i => rect(12 + (i % 10) * 9.7, 63 + Math.floor(i / 10) * 6.0, 7.4, 4.2, INK, 0.8, i < Math.round(d.ram / 2) ? 1 : 0.2))
+    return rect(0, 0, 240, 240, INK) + portBar +
+      tile(0, 'cpu', d.cpu + '%', '', bars(bins(h.cpu, 3, true), 12, 63, 95, 29, INK, 100, 1.5)) +
       tile(1, 'ram', d.ram + '%', '', ram) +
-      tile(2, 'net', fmt1(d.net), 'MB/s', trace(h.net, 12, 82, 95, 25, d.netBound, INK, 2.2, true)) +
-      tile(3, 'mcp', String(d.agents), plural(d.agents), trace(h.agents, 12, 82, 95, 25, d.agentBound, INK, 2.4, true, true))
+      tile(2, 'net', fmt1(d.net), 'MB/s', trace(h.net, 12, 70, 95, 22, d.netBound, INK, 2.1, true)) +
+      tile(3, 'mcp', String(d.agents), plural(d.agents), trace(h.agents, 12, 70, 95, 22, d.agentBound, INK, 2.2, true, true))
   }
   const bg = '#090e15'
-  if (!d) return missingFace(bg, '#c4ff53')
+  if (!d) return missingFace(bg, portBar)
   const h = d.history
-  const cpu = glyphIcon('cpu', 12, 14, 21, '#c4ff53') + text(40, 31, 'CPU', 18, '#c4ff53', 760) + text(40, 50, '60 s', 13, MUTE, 600) +
-    right(228, 51, d.cpu + '%', 48, WHITE, 760, -2.6) +
-    repeat(3, i => line(13, 63 + i * 22, 227, 63 + i * 22, '#29323c')) +
-    repeat(7, i => line(13 + i * 35.6, 63, 13 + i * 35.6, 107, '#1a2528')) +
-    trace(h.cpu, 13, 60, 212, 48, 100, '#c4ff53', 2.5, true, false, true)
-  const ram = glyphIcon('ram', 12, 119, 21, '#ffab78') + text(40, 136, 'RAM', 16, WHITE, 680) +
-    meter(85, 123, 78, 13, d.ram, '#ffab78', '#392c29', 14, 2) + right(228, 138, d.ram + '%', d.ram === 100 ? 19 : 21, WHITE, 720, -0.7)
-  const net = glyphIcon('down', 11, 160, 20, '#63dbff', 3) + text(35, 177, fmt1(d.down), d.down >= 100 ? 19 : 22, '#63dbff', 730, 'start', -0.6) +
-    glyphIcon('up', 100, 160, 20, '#63dbff', 3) + text(124, 177, fmt1(d.up), d.up >= 100 ? 19 : 22, '#63dbff', 730, 'start', -0.6) + right(228, 176, 'MB/s', 14, MUTE)
-  const mcp = glyphIcon('mcp', 11, 201, 23, '#c9a2ff') + text(40, 219, 'MCP', 16, WHITE, 680) +
-    trace(h.agents, 84, 201, 44, 17, d.agentBound, '#c9a2ff', 1.6, true, true) + right(228, 219, agentLabel(d.agents), 18, '#c9a2ff', 710, -0.5)
-  return rect(0, 0, 240, 240, bg) + cpu + ram + line(13, 148.5, 227, 148.5, '#29323c') + net + line(13, 189.5, 227, 189.5, '#29323c') + mcp
+  const cpu = glyphIcon('cpu', 12, 46, 19, '#c4ff53') + text(37, 61, 'CPU', 17, '#c4ff53', 760) + text(78, 60, '60 s', 12.5, MUTE, 600) +
+    right(228, 68, d.cpu + '%', 38, WHITE, 760, -2.0) +
+    repeat(3, i => line(13, 78 + i * 19, 227, 78 + i * 19, '#29323c')) +
+    repeat(7, i => line(13 + i * 35.6, 78, 13 + i * 35.6, 116, '#1a2528')) +
+    trace(h.cpu, 13, 76, 212, 40, 100, '#c4ff53', 2.3, true, false, true)
+  const ram = glyphIcon('ram', 12, 127, 19, '#ffab78') + text(37, 142, 'RAM', 15, WHITE, 680) +
+    meter(85, 130, 78, 12, d.ram, '#ffab78', '#392c29', 14, 2) + right(228, 143, d.ram + '%', d.ram === 100 ? 18 : 20, WHITE, 720, -0.7)
+  const net = glyphIcon('down', 11, 166, 18, '#63dbff', 3) + text(34, 181, fmt1(d.down), d.down >= 100 ? 18 : 20, '#63dbff', 730, 'start', -0.6) +
+    glyphIcon('up', 100, 166, 18, '#63dbff', 3) + text(123, 181, fmt1(d.up), d.up >= 100 ? 18 : 20, '#63dbff', 730, 'start', -0.6) + right(228, 180, 'MB/s', 13.5, MUTE)
+  const mcp = glyphIcon('mcp', 11, 206, 21, '#c9a2ff') + text(38, 222, 'MCP', 15.5, WHITE, 680) +
+    trace(h.agents, 84, 206, 44, 15, d.agentBound, '#c9a2ff', 1.6, true, true) + right(228, 222, agentLabel(d.agents), 17.5, '#c9a2ff', 710, -0.5)
+  return rect(0, 0, 240, 240, bg) + portBar + cpu + ram + line(13, 154.5, 227, 154.5, '#29323c') + net + line(13, 194.5, 227, 194.5, '#29323c') + mcp
 }

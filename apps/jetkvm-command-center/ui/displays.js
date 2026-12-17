@@ -2,7 +2,7 @@ import { html } from 'htm/preact'
 import { useId } from 'preact/hooks'
 import { connected, online, isAuthFault } from './data/model.js'
 import { deskToneHex } from './data/widgets.js'
-import { isMacFaceLayout, renderMacFaceInnerSvg, demoMacTelemetry } from './mac_faces.js'
+import { isMacFaceLayout, renderMacFaceInnerSvg, renderMiniPortBarSvg, demoMacTelemetry } from './mac_faces.js'
 
 export function sessionCount(d, t) {
   if (d.isLive) {
@@ -125,7 +125,7 @@ function fmtCardAge(sec) {
 }
 
 // Matches components/jetkvm_screen/jetkvm_screen_activity.c View 4/4 Desk Hub layout on 240x240 ST7789.
-function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
+function DeskHubCardFace({ card, contentW }) {
   const tone = Math.max(1, Math.min(5, Number(card.tone || 2)))
   const toneHex = deskToneHex(tone)
   const titleText = String(card.title || 'Desk Hub').slice(0, 24)
@@ -149,29 +149,23 @@ function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
   const valSize = valText.length > 12 ? (contentW < 250 ? '21.5' : '23.5') : valText.length > 8 ? '27' : '31'
 
   return html`<g fill="#ffffff">
-    <rect width="30" height="30" rx="8.5" fill="#2c78ec" />
-    <path d="M8.5 11.4a8.4 8.4 0 1 0 13 0M12.2 7.6h5.6" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2.8" />
-    <circle cx="15" cy="15" r="3" fill="#ffffff" />
-    <text x="38" y="23" font-size="23.5" font-weight="700" letter-spacing="-.4">JetKVM</text>
-    <text class="viewer-total" x=${contentW} y="22" font-size="19" font-weight="460" fill=${telemetryPending ? '#808080' : '#e5e7eb'} text-anchor="end">${headerRight}</text>
+    <text x="0" y="16" font-size="18" font-weight="680" fill=${toneHex}>${titleText}</text>
+    <text x=${contentW} y="15" font-size="15.5" font-weight="560" fill="#94a3b8" text-anchor="end">4/4</text>
 
-    <text x="0" y="51" font-size="18" font-weight="680" fill=${toneHex}>${titleText}</text>
-    <text x=${contentW} y="50" font-size="15.5" font-weight="560" fill="#94a3b8" text-anchor="end">4/4</text>
+    <text x="0" y="48" font-size=${valSize} font-weight="730" letter-spacing="-.6" fill="#ffffff">${valText}</text>
+    <text x=${contentW} y="46" font-size="15.5" font-weight="600" fill=${stateFill} text-anchor="end">${stateLabel}</text>
 
-    <text x="0" y="83" font-size=${valSize} font-weight="730" letter-spacing="-.6" fill="#ffffff">${valText}</text>
-    <text x=${contentW} y="81" font-size="15.5" font-weight="600" fill=${stateFill} text-anchor="end">${stateLabel}</text>
-
-    <rect x="0" y="95" width=${contentW} height="42" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1.3" />
+    <rect x="0" y="60" width=${contentW} height="42" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1.3" />
     ${Array.from({ length: 16 }, (_, slotIdx) => {
       const bx = (7 + slotIdx * slotW + (slotW - barW) / 2).toFixed(1)
       const dataIdx = slotIdx - startSlot
       const filled = bars.length > 0 && dataIdx >= 0 && dataIdx < bars.length
       if (!filled) {
-        return html`<rect key=${slotIdx} x=${bx} y="128" width=${barW} height="3" rx="1.5" fill="#1e293b" />`
+        return html`<rect key=${slotIdx} x=${bx} y="93" width=${barW} height="3" rx="1.5" fill="#1e293b" />`
       }
       const pct = Math.max(0, Math.min(100, Number(bars[dataIdx]) || 0))
       const bh = Math.max(3, Math.round(3 + (pct * 28) / 100))
-      const by = 131 - bh
+      const by = 96 - bh
       const isLatest = dataIdx === bars.length - 1
       const fill = expired && !alertTone
         ? (isLatest ? '#64748b' : '#475569')
@@ -182,7 +176,7 @@ function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
     ${rows.map((pair, idx) => {
       const k = String(pair?.[0] ?? '').slice(0, 12)
       const v = String(pair?.[1] ?? '').slice(0, 16)
-      const ry = 163 + idx * 25
+      const ry = 128 + idx * 25
       return html`<g key=${idx}>
         <text x="0" y=${ry} font-size="16.8" font-weight="480" fill="#94a3b8">${k}</text>
         <text x=${contentW} y=${ry} font-size="16.8" font-weight="610" fill="#e2e8f0" text-anchor="end">${v}</text>
@@ -224,6 +218,18 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
   const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'
   const hdmiKnown = !authPending && online(d) && (d.streamingViewers != null || d.fault != null)
   const hdmiConnected = hdmiKnown && !d.osServicesVideoActive && !d.fault && (d.resolutionLabel != null || d.liveImage != null)
+  const deskExpired = page === 0 && activeCard && !isMacFace &&
+    (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
+  const portStatus = !online(d)
+    ? { video: null, usb: null, sessions: null, issue: 'offline' }
+    : !d.isLive
+    ? { video: true, usb: true, sessions: demoCount ?? sessionCount(d, t), issue: macExpired || deskExpired ? 'stale' : null }
+    : {
+        video: hdmiKnown ? hdmiConnected : null,
+        usb: usbKnown ? usbConnected : null,
+        sessions: d.streamingViewers != null ? d.streamingViewers : null,
+        issue: macExpired || deskExpired ? 'stale' : null
+      }
 
   const usbText = authPending ? 'Auth req.' : !usbKnown ? '—' : usbConnected ? 'Connected' : 'Disconnected'
   const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : !hdmiKnown ? '—' : hdmiConnected ? 'Connected' : 'Disconnected'
@@ -275,11 +281,14 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
     <rect x="25" y="25" width="326" height="326" rx="18" fill=${'url(#' + prefix + 'shine)'} stroke="#3c3d42" />
 
     <g aria-hidden="true" clip-path=${'url(#' + prefix + 'glassClip)'} opacity=${blOff ? '.42' : '1'} font-family="-apple-system,BlinkMacSystemFont,'Inter',system-ui,sans-serif">
-      ${isMacFace && html`<g transform="translate(38 38) scale(1.2666667)" dangerouslySetInnerHTML=${{ __html: renderMacFaceInnerSvg(activeCard.layout, macTel, t) }} />`}
+      ${isMacFace && html`<g transform="translate(38 38) scale(1.2666667)" dangerouslySetInnerHTML=${{ __html: renderMacFaceInnerSvg(activeCard.layout, macTel, t, portStatus) }} />`}
 
-      ${page === 0 && activeCard && !isMacFace && html`<g transform=${'translate(' + padX + ' ' + padY + ')'}>
-        <${DeskHubCardFace} card=${activeCard} contentW=${contentW} headerRight=${headerRight} telemetryPending=${telemetryPending} />
-      </g>`}
+      ${page === 0 && activeCard && !isMacFace && html`
+        <g transform=${'translate(38 ' + (edge === 'top' ? 69 : 38) + ') scale(1.2666667)'} dangerouslySetInnerHTML=${{ __html: renderMiniPortBarSvg(portStatus) }} />
+        <g transform=${'translate(' + padX + ' ' + (edge === 'top' ? 124 : 96) + ')'}>
+          <${DeskHubCardFace} card=${activeCard} contentW=${contentW} />
+        </g>
+      `}
 
       ${page === 0 && !activeCard && html`<g transform=${'translate(' + padX + ' ' + padY + ')'} fill="#ffffff">
         <rect width="30" height="30" rx="8.5" fill="#2c78ec" />
@@ -383,6 +392,18 @@ function LiveStandardDisplay({ d, prefix }) {
   const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'
   const hdmiKnown = !authPending && online(d) && (d.streamingViewers != null || d.fault != null)
   const hdmiConnected = hdmiKnown && !d.osServicesVideoActive && !d.fault && (d.resolutionLabel != null || d.liveImage != null)
+  const deskExpired = page === 0 && activeCard && !isMacFace &&
+    (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
+  const portStatus = !online(d)
+    ? { video: null, usb: null, sessions: null, issue: 'offline' }
+    : !d.isLive
+    ? { video: true, usb: true, sessions: demoCount ?? sessionCount(d, t), issue: macExpired || deskExpired ? 'stale' : null }
+    : {
+        video: hdmiKnown ? hdmiConnected : null,
+        usb: usbKnown ? usbConnected : null,
+        sessions: d.streamingViewers != null ? d.streamingViewers : null,
+        issue: macExpired || deskExpired ? 'stale' : null
+      }
 
   const usbText = authPending ? 'Auth req.' : !usbKnown ? '—' : usbConnected ? 'Connected' : 'Disconnected'
   const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : !hdmiKnown ? '—' : d.waking ? 'EDID sync…' : hdmiConnected ? 'Connected' : 'No signal'

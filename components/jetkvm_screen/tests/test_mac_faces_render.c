@@ -66,19 +66,36 @@ int main(int argc, char **argv)
         t.hist_calls[i] = (uint8_t)((i % 4) == 0 ? 2 : 0);
     }
 
+    static const struct {
+        int8_t hdmi;
+        int8_t usb;
+        int16_t sessions;
+        uint8_t issue;
+    } bar_cases[JETKVM_MAC_FACE_COUNT] = {
+        { 1, 1, 0, JETKVM_LINK_ISSUE_NONE },
+        { 1, 1, 1, JETKVM_LINK_ISSUE_NONE },
+        { 0, 1, 0, JETKVM_LINK_ISSUE_NONE },
+        { 1, 0, 0, JETKVM_LINK_ISSUE_NONE },
+        { 0, 0, 0, JETKVM_LINK_ISSUE_NONE },
+        { 1, 1, 2, JETKVM_LINK_ISSUE_STALE },
+    };
+
     for (uint8_t layout = 1; layout <= JETKVM_MAC_FACE_COUNT; ++layout) {
         t.layout = layout;
         t.missing = false;
+        t.port_status_set = true;
+        t.hdmi_state = bar_cases[layout - 1].hdmi;
+        t.usb_state = bar_cases[layout - 1].usb;
+        t.sessions = bar_cases[layout - 1].sessions;
+        t.link_issue = bar_cases[layout - 1].issue;
         jetkvm_screen_mac_face_render(s_fb, &t);
-        uint16_t corner = s_fb[0];
-        int top_left = count_non_bg(s_fb, corner, 0, 0, 120, 120);
-        int top_right = count_non_bg(s_fb, corner, 120, 0, 240, 120);
-        int bot_left = count_non_bg(s_fb, corner, 0, 120, 120, 240);
-        int bot_right = count_non_bg(s_fb, corner, 120, 120, 240, 240);
-        assert(top_left > 150);
-        assert(top_right > 150);
-        assert(bot_left > 150);
-        assert(bot_right > 150);
+        uint16_t bar_bg = s_fb[0];
+        uint16_t body_bg = s_fb[40 * 240 + 239];
+        assert(count_non_bg(s_fb, bar_bg, 0, 0, 240, 35) > 200);
+        assert(count_non_bg(s_fb, body_bg, 0, 36, 120, 138) > 150);
+        assert(count_non_bg(s_fb, body_bg, 120, 36, 240, 138) > 150);
+        assert(count_non_bg(s_fb, body_bg, 0, 138, 120, 240) > 150);
+        assert(count_non_bg(s_fb, body_bg, 120, 138, 240, 240) > 150);
         if (out_dir != NULL) {
             char p[256];
             snprintf(p, sizeof(p), "%s/%s.ppm", out_dir, jetkvm_mac_face_name(layout));
@@ -88,13 +105,19 @@ int main(int argc, char **argv)
 
     t.layout = JETKVM_MAC_FACE_PULSE;
     t.missing = true;
+    t.port_status_set = true;
+    t.hdmi_state = -1;
+    t.usb_state = -1;
+    t.sessions = -1;
+    t.link_issue = JETKVM_LINK_ISSUE_OFFLINE;
     jetkvm_screen_mac_face_render(s_fb, &t);
-    assert(count_non_bg(s_fb, s_fb[0], 0, 0, 240, 240) > 600);
+    assert(count_non_bg(s_fb, s_fb[0], 0, 0, 240, 35) > 200);
+    assert(count_non_bg(s_fb, s_fb[40 * 240], 0, 36, 240, 240) > 600);
     if (out_dir != NULL) {
         char p[256];
         snprintf(p, sizeof(p), "%s/missing.ppm", out_dir);
         write_ppm(p, s_fb);
     }
-    printf("Mac telemetry 240x240 face renderer host tests passed (6 layouts + missing)\n");
+    printf("Mac telemetry 240x240 face renderer host tests passed (6 layouts + missing + port bar)\n");
     return 0;
 }
