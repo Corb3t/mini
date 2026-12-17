@@ -1192,15 +1192,6 @@ final class LiveFleetCoordinator: ObservableObject {
 
     private func activeToken(for host: String, deviceId: String) async -> Result<String, TokenResolveError> {
         let hostKey = host.lowercased()
-        if let kc = KeychainTokenStore.readToken(for: host) {
-            keychainKnownHosts[hostKey] = true
-            return .success(kc)
-        }
-        let hadKeychainEntry = KeychainTokenStore.hasToken(for: host)
-        keychainKnownHosts[hostKey] = hadKeychainEntry
-        if hadKeychainEntry {
-            return .failure(.failed("macOS Keychain item for \(host) could not be read — replace token in Settings"))
-        }
         if let opRef = overrides[deviceId]?.opTokenRef, !opRef.isEmpty {
             if let cached = resolvedOpTokens[hostKey], cached.expiresAt > Date() {
                 return .success(cached.token)
@@ -1213,6 +1204,15 @@ final class LiveFleetCoordinator: ObservableObject {
             case .failure(let err):
                 return .failure(.failed(err.localizedDescription))
             }
+        }
+        if let kc = KeychainTokenStore.readToken(for: host) {
+            keychainKnownHosts[hostKey] = true
+            return .success(kc)
+        }
+        let hadKeychainEntry = KeychainTokenStore.hasToken(for: host)
+        keychainKnownHosts[hostKey] = hadKeychainEntry
+        if hadKeychainEntry {
+            return .failure(.failed("macOS Keychain item for \(host) could not be read — replace token in Settings"))
         }
         return .failure(.notConfigured)
     }
@@ -1243,7 +1243,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 defaultSSH: item.pairedSSHHost,
                 defaultScreen: item.defaultScreen,
                 override: overrides[item.id],
-                hasKeychainToken: keychainHasTokenCached(for: item.host),
+                hasKeychainToken: ((overrides[item.id]?.opTokenRef ?? "").isEmpty) ? keychainHasTokenCached(for: item.host) : false,
                 snapshot: snap,
                 lcdPage: lcdPages[item.id] ?? 0,
                 now: now
@@ -1269,7 +1269,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 defaultSSH: m.ssh,
                 defaultScreen: m.screen,
                 override: overrides[m.id],
-                hasKeychainToken: keychainHasTokenCached(for: m.host),
+                hasKeychainToken: ((overrides[m.id]?.opTokenRef ?? "").isEmpty) ? keychainHasTokenCached(for: m.host) : false,
                 snapshot: snap,
                 lcdPage: lcdPages[m.id] ?? 0,
                 now: now
@@ -1284,6 +1284,16 @@ final class LiveFleetCoordinator: ObservableObject {
         }
     }
 
+    private struct SharedConfigEnvelope: Codable {
+        var overrides: [String: LiveDeviceOverride] = [:]
+        var manualEntries: [ManualLiveDeviceEntry] = []
+    }
+
+    private static var sharedConfigFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/jetkvm-command-center/config.json")
+    }
+
     private func loadPersistedConfig() {
         let ud = UserDefaults.standard
         if let data = ud.data(forKey: overridesDefaultsKey),
@@ -1294,6 +1304,16 @@ final class LiveFleetCoordinator: ObservableObject {
            let decoded = try? JSONDecoder().decode([ManualLiveDeviceEntry].self, from: data) {
             manualEntries = decoded
         }
+        let fileURL = Self.sharedConfigFileURL
+        if let fileData = try? Data(contentsOf: fileURL),
+           let shared = try? JSONDecoder().decode(SharedConfigEnvelope.self, from: fileData) {
+            for (k, v) in shared.overrides {
+                overrides[k] = v
+            }
+            for entry in shared.manualEntries where !manualEntries.contains(where: { $0.id == entry.id || $0.host.caseInsensitiveCompare(entry.host) == .orderedSame }) {
+                manualEntries.append(entry)
+            }
+        }
     }
 
     private func persistConfig() {
@@ -1303,6 +1323,15 @@ final class LiveFleetCoordinator: ObservableObject {
         }
         if let data = try? JSONEncoder().encode(manualEntries) {
             ud.set(data, forKey: manualDefaultsKey)
+        }
+        let fileURL = Self.sharedConfigFileURL
+        let dirURL = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(SharedConfigEnvelope(overrides: overrides, manualEntries: manualEntries)) {
+            try? data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         }
     }
 }

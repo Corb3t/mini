@@ -294,21 +294,24 @@ class TokenVault:
     def _read_keychain(self, host: str) -> str | None:
         if not self.use_macos_keychain:
             return None
-        proc = subprocess.run(
-            [
-                "/usr/bin/security",
-                "find-generic-password",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                host.lower(),
-                "-w",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    "/usr/bin/security",
+                    "find-generic-password",
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-a",
+                    host.lower(),
+                    "-w",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
         if proc.returncode == 0:
             token = proc.stdout.strip()
             if token:
@@ -375,34 +378,34 @@ class TokenVault:
     def token_meta(self, host: str, device_id: str, op_ref: str | None) -> tuple[bool, str | None]:
         if self._env_token(host, device_id):
             return True, "Environment"
-        if self._read_keychain(host):
-            return True, "Keychain"
+        if op_ref:
+            return True, "1Password"
         with self._lock:
             vault = self._read_local_vault()
             if vault.get(host.lower()):
                 return True, "Server Vault"
-        if op_ref:
-            return True, "1Password"
+        if self._read_keychain(host):
+            return True, "Keychain"
         return False, None
 
     def active_token(self, host: str, device_id: str, op_ref: str | None) -> str | None:
         env_hit = self._env_token(host, device_id)
         if env_hit:
             return env_hit
-        kc_hit = self._read_keychain(host)
-        if kc_hit:
-            return kc_hit
         with self._lock:
+            if op_ref and op_ref in self._op_cache:
+                return self._op_cache[op_ref]
             vault = self._read_local_vault()
             hit = vault.get(host.lower())
             if hit:
                 return hit
-            if op_ref and op_ref in self._op_cache:
-                return self._op_cache[op_ref]
         if op_ref:
             ok, val = self.resolve_op_ref(op_ref)
             if ok:
                 return val
+        kc_hit = self._read_keychain(host)
+        if kc_hit:
+            return kc_hit
         return None
 
     def save_secret(self, host: str, token: str) -> tuple[bool, str]:
