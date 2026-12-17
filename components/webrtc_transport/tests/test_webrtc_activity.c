@@ -625,6 +625,36 @@ static void test_auth_denied_403_rate_limit_and_spoof_resistance(void)
     assert(snap.event_count == 1U);
     assert(snap.actor_count == 0U);
     assert(strcmp(snap.events[0].agent, "Unauthenticated") == 0);
+
+    for (int i = 0; i < 15; ++i) {
+        webrtc_activity_record_role_denied(
+            (uint64_t)(3000 + i * 50), 1765800105, "tok-view", "ViewOnlyToken",
+            "curl", "view", "lan", "192.168.1.50", "display_card", "screen",
+            "Role lacks display control");
+    }
+    webrtc_activity_get_snapshot_at(4000U, &snap);
+    assert(snap.totals.denied_calls == 35U);
+    assert(snap.event_count == 2U);
+
+    webrtc_activity_record_t raw_tok = {
+        .now_ms = 5000U,
+        .unix_sec = 1765800110,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-secret-name",
+        .token_name = "SecretOpsTokenName",
+        .role = "control",
+        .source = "lan",
+        .tool = "ping",
+        .action = "ping",
+    };
+    assert(webrtc_activity_record(&raw_tok, NULL) > 0U);
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(5500U, &sum);
+    assert(sum.has_last_agent && sum.last_agent_is_token);
+    assert(sum.active_actor_count >= 1U && sum.active_actors[0].agent_is_token);
 }
 
 int main(void)

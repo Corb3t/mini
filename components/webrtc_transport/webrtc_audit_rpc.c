@@ -166,9 +166,13 @@ static bool populate_common_summary(cJSON *result,
             return false;
         }
         uint32_t avg_dur = a->calls > 0U ? (uint32_t)(a->total_dur_ms / a->calls) : 0U;
+        const char *shown_agent =
+            (!is_admin && a->token[0] != '\0' && strcmp(a->agent, a->token) == 0) ?
+                "API client" :
+                a->agent;
         bool ok =
             cJSON_AddStringToObject(obj, "actorType", a->actor_type) &&
-            cJSON_AddStringToObject(obj, "agent", a->agent) &&
+            cJSON_AddStringToObject(obj, "agent", shown_agent) &&
             cJSON_AddStringToObject(obj, "model", a->model) &&
             cJSON_AddStringToObject(obj, "token", is_admin ? a->token : "") &&
             cJSON_AddStringToObject(obj, "role", a->role) &&
@@ -270,7 +274,10 @@ static bool populate_lite_activity_json(
         return false;
     }
     if (sum->has_last_agent) {
-        if (!cJSON_AddStringToObject(result, "lastAgent", sum->last_agent) ||
+        const char *shown_last =
+            (!is_admin && sum->last_agent_is_token) ? "API client" :
+                                                      sum->last_agent;
+        if (!cJSON_AddStringToObject(result, "lastAgent", shown_last) ||
             !cJSON_AddStringToObject(result, "lastModel", sum->last_model)) {
             return false;
         }
@@ -281,6 +288,8 @@ static bool populate_lite_activity_json(
     }
     for (size_t i = 0U; i < count; ++i) {
         const webrtc_transport_active_actor_t *a = &sum->active_actors[i];
+        const char *shown_ag =
+            (!is_admin && a->agent_is_token) ? "API client" : a->agent;
         cJSON *item = cJSON_CreateObject();
         if (!item) {
             return false;
@@ -292,7 +301,7 @@ static bool populate_lite_activity_json(
                   cJSON_AddBoolToObject(item, "inFlight", a->in_flight) &&
                   cJSON_AddBoolToObject(item, "input", a->is_input) &&
                   cJSON_AddStringToObject(item, "role", a->role) &&
-                  cJSON_AddStringToObject(item, "agent", a->agent) &&
+                  cJSON_AddStringToObject(item, "agent", shown_ag) &&
                   cJSON_AddStringToObject(item, "model", a->model) &&
                   cJSON_AddStringToObject(item, "token", "") &&
                   cJSON_AddStringToObject(item, "client", "mcp") &&

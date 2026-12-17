@@ -267,6 +267,14 @@ static bool update_components_out_of_memory(const char *app_constraint,
     return update_status_out_of_memory(status, ctx);
 }
 
+static bool audit_query_unavailable(const void *params, void *result, void *ctx)
+{
+    (void)params;
+    (void)result;
+    (void)ctx;
+    return false;
+}
+
 static void run_job(rpc_job_t *job, rpc_queue_t queue)
 {
     jetkvm_control_context_t context = {
@@ -335,8 +343,8 @@ static void run_job(rpc_job_t *job, rpc_queue_t queue)
             output = job->reply.large;
             capacity = JETKVM_MEMORY_RPC_SCRATCH_BYTES;
         } else {
-            context.get_activity_state_json = NULL;
-            context.get_audit_ledger_json = NULL;
+            context.get_activity_state_json = audit_query_unavailable;
+            context.get_audit_ledger_json = audit_query_unavailable;
         }
     }
     /* A password change between admission and here revokes the request. The
@@ -515,8 +523,9 @@ static rpc_job_t *admit(const uint8_t *input, size_t length,
      * HTTPS requests do: 12 KiB too. */
     const bool large_stack = queue == QUEUE_MEDIA || queue == QUEUE_MQTT ||
                              queue == QUEUE_UPDATE || queue == QUEUE_AUDIT;
+    const int priority = queue == QUEUE_AUDIT ? 2 : 4;
     const bool created = xTaskCreateWithCaps(worker, task_name, large_stack ? 12288 : 8192,
-        (void *)(uintptr_t)queue, 4, NULL, stack_caps) == pdPASS;
+        (void *)(uintptr_t)queue, priority, NULL, stack_caps) == pdPASS;
     portENTER_CRITICAL(&s_lock);
     s_worker_starting[queue] = false;
     if (!created) {
@@ -793,5 +802,5 @@ void rpc_worker_peer_fallbacks(jetkvm_control_context_t *context)
     context->ota = jetkvm_control_default_ota_context();
     context->ota.get_update_status = update_status_not_admitted;
     context->ota.check_update = update_components_not_admitted;
-    context->get_audit_ledger_json = NULL;
+    context->get_audit_ledger_json = audit_query_unavailable;
 }

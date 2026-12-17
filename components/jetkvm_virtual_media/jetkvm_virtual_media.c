@@ -137,6 +137,10 @@ typedef struct {
     FIL audit_file;
     bool audit_file_open;
     bool audit_close_pending;
+    bool audit_retry_committed;
+    size_t audit_pending_write_len;
+    uint32_t audit_pending_write_crc;
+    uint64_t audit_pending_final_size;
     bool audit_segments_valid;
     uint8_t audit_segment_count;
     int64_t last_msc_io_us;
@@ -2229,6 +2233,8 @@ jetkvm_virtual_media_format_result_t jetkvm_virtual_media_format_exfat(
         }
         s_ctx.audit_segments_valid = false;
         s_ctx.audit_segment_count = 0U;
+        s_ctx.audit_retry_committed = false;
+        s_ctx.audit_pending_write_len = 0U;
         ESP_LOGW(TAG, "formatting the mounted TF card as exFAT; its files "
                       "are erased");
     } else {
@@ -4176,6 +4182,8 @@ static void remove_storage_locked(void)
     }
     s_ctx.audit_file_open = false;
     s_ctx.audit_close_pending = false;
+    s_ctx.audit_retry_committed = false;
+    s_ctx.audit_pending_write_len = 0U;
     s_ctx.audit_segments_valid = false;
     s_ctx.audit_segment_count = 0U;
     if (s_ctx.card != NULL) {
@@ -4285,6 +4293,16 @@ static void audit_segment_path(uint8_t drive, uint8_t segment, char *out,
     }
 }
 
+static uint32_t audit_fnv1a_32(const char *data, size_t len)
+{
+    uint32_t h = 2166136261U;
+    for (size_t i = 0U; data != NULL && i < len; ++i) {
+        h ^= (uint8_t)data[i];
+        h *= 16777619U;
+    }
+    return h;
+}
+
 static esp_err_t service_audit_file_locked(void)
 {
     if (!s_ctx.audit_file_open) {
@@ -4299,6 +4317,9 @@ static esp_err_t service_audit_file_locked(void)
     }
     s_ctx.audit_file_open = false;
     s_ctx.audit_close_pending = false;
+    if (s_ctx.audit_pending_write_len > 0U) {
+        s_ctx.audit_retry_committed = true;
+    }
     return ESP_OK;
 }
 
@@ -4406,6 +4427,28 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
         return pend_err;
     }
 
+    size_t start_offset = 0U;
+    if (s_ctx.audit_retry_committed) {
+        bool matched =
+            jsonl != NULL && length >= s_ctx.audit_pending_write_len &&
+            audit_fnv1a_32(jsonl, s_ctx.audit_pending_write_len) ==
+                s_ctx.audit_pending_write_crc;
+        uint64_t committed_size = s_ctx.audit_pending_final_size;
+        size_t committed_len = s_ctx.audit_pending_write_len;
+        s_ctx.audit_retry_committed = false;
+        s_ctx.audit_pending_write_len = 0U;
+        if (matched) {
+            if (committed_len == length) {
+                if (file_bytes_out != NULL) {
+                    *file_bytes_out = committed_size;
+                }
+                unlock_context();
+                return ESP_OK;
+            }
+            start_offset = committed_len;
+        }
+    }
+
     size_t chunk_cap = 0U;
     uint8_t *chunk = alloc_audit_dma_bounce(&chunk_cap);
     if (chunk == NULL) {
@@ -4471,7 +4514,7 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
     }
 
     FRESULT fr = FR_OK;
-    size_t offset = 0U;
+    size_t offset = start_offset;
     while (fr == FR_OK && jsonl != NULL && offset < length) {
         size_t step = length - offset;
         if (step > chunk_cap) {
@@ -4480,14 +4523,22 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
         memcpy(chunk, jsonl + offset, step);
         UINT written = 0U;
         fr = f_write(&s_ctx.audit_file, chunk, (UINT)step, &written);
+        if (written > 0U) {
+            offset += written;
+        }
         if (fr == FR_OK && written != (UINT)step) {
             fr = FR_DISK_ERR;
         }
-        offset += step;
     }
     uint64_t final_size = (uint64_t)f_size(&s_ctx.audit_file);
     esp_err_t close_err = close_audit_file_locked();
     heap_caps_free(chunk);
+    if (close_err != ESP_OK && offset > start_offset && jsonl != NULL) {
+        s_ctx.audit_pending_write_len = offset;
+        s_ctx.audit_pending_write_crc = audit_fnv1a_32(jsonl, offset);
+        s_ctx.audit_pending_final_size = final_size;
+        s_ctx.audit_retry_committed = false;
+    }
     if (fr == FR_OK && close_err == ESP_OK && file_bytes_out != NULL) {
         *file_bytes_out = final_size;
     }
@@ -4543,7 +4594,13 @@ esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
     if (card_available != NULL) {
         *card_available = true;
     }
-    if (audit_upload_busy_locked()) {
+    int64_t now_us = esp_timer_get_time();
+    bool msc_recent = s_ctx.image_open &&
+                      s_ctx.source == JETKVM_VIRTUAL_MEDIA_SOURCE_STORAGE &&
+                      s_ctx.last_msc_io_us != 0 &&
+                      now_us >= s_ctx.last_msc_io_us &&
+                      (now_us - s_ctx.last_msc_io_us) < 250000LL;
+    if (audit_upload_busy_locked() || msc_recent) {
         unlock_context();
         return ESP_ERR_INVALID_STATE;
     }

@@ -41,8 +41,9 @@
 #define API_TASK_IDLE_MS 15000U
 #define API_BODY_TIMEOUT_US 10000000LL
 #define API_DISPLAY_CARD_BODY_MAX 8192U
-#define API_DISPLAY_CARD_TIMEOUT_US 1500000LL
+#define API_DISPLAY_CARD_TIMEOUT_US 250000LL
 #define API_AUDIT_BG_STACK 6144U
+#define API_AUDIT_EXPORT_STACK 8192U
 #define API_AUDIT_BG_INTERVAL_MS 5000U
 #define API_POINTER_EVENT_INTERVAL_US 50000LL
 #define API_SCREENSHOT_TIMEOUT_MS 500U
@@ -57,7 +58,6 @@ typedef enum {
     API_ROUTE_RPC,
     API_ROUTE_SCREENSHOT,
     API_ROUTE_MCP,
-    API_ROUTE_AUDIT_EXPORT,
 } api_route_t;
 
 typedef struct {
@@ -86,8 +86,12 @@ static bool s_sd_hydrated;
 static StaticSemaphore_t s_audit_io_mutex_buf;
 static SemaphoreHandle_t s_audit_io_mutex;
 static TaskHandle_t s_audit_task;
-static int64_t s_last_display_audit_ms;
-static char s_last_display_audit_key[64];
+static bool s_audit_export_running;
+typedef struct {
+    int64_t ms;
+    char key[64];
+} display_audit_dedup_t;
+static display_audit_dedup_t s_display_audit_dedup[4];
 static bool s_prev_state_valid;
 static bool s_prev_enabled;
 static bool s_prev_person_control;
@@ -269,6 +273,10 @@ static void api_flush_audit(bool force)
         return;
     }
     api_try_hydrate_from_sd_locked();
+    if (!s_sd_hydrated) {
+        xSemaphoreGive(s_audit_io_mutex);
+        return;
+    }
     int64_t now_ms = esp_timer_get_time() / 1000LL;
     size_t est = webrtc_activity_pending_audit_bytes();
     if (est == 0U ||
@@ -919,105 +927,169 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
     jetkvm_video_screenshot_free(&screenshot);
 }
 
-static void run_audit_export(const api_job_t *job, api_call_t *call)
+typedef struct {
+    httpd_req_t *req;
+    jetkvm_api_identity_t identity;
+    bool through_tailscale;
+    int64_t start_us;
+    char h_agent[49];
+    char h_model[49];
+    char h_ua[65];
+    char peer[48];
+} audit_export_job_t;
+
+static void audit_export_task(void *arg)
 {
-    if (call->identity.role != JETKVM_API_ROLE_ADMIN) {
-        jetkvm_api_error_t err = make_error(
-            403, -32600, "Admin role is required to export the audit ledger.");
-        api_send_error(job->req, NULL, &err, call);
-        return;
+    audit_export_job_t *job = arg;
+    int sockfd = httpd_req_to_sockfd(job->req);
+    if (sockfd >= 0) {
+        struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     }
     api_flush_audit(true);
     char *chunk = jetkvm_memory_policy_control_alloc(4096U);
+    uint32_t resp_bytes = 0U;
+    uint16_t status = 200U;
+    const char *outcome = "ok";
+    const char *action = "Exported audit ledger";
+
     if (chunk == NULL) {
         jetkvm_api_error_t err = make_error(503, -32603, "No memory free.");
-        api_send_error(job->req, NULL, &err, call);
-        return;
-    }
-    size_t probe_got = 0U;
-    uint64_t probe_size = 0U;
-    uint8_t probe_cnt = 0U;
-    bool probe_card = false;
-    esp_err_t probe_err = jetkvm_virtual_media_read_audit_segment(
-        0U, 0U, chunk, 4096U, &probe_got, &probe_size, &probe_cnt, &probe_card);
-    if (probe_err != ESP_OK && probe_err != ESP_ERR_NOT_FOUND) {
-        jetkvm_memory_policy_control_free(chunk);
-        jetkvm_api_error_t err = make_error(
-            503, -32603, "MicroSD audit storage is busy. Try again.");
-        api_send_error(job->req, NULL, &err, call);
-        return;
-    }
-    httpd_resp_set_status(job->req, status_line(200));
-    httpd_resp_set_type(job->req, "application/x-ndjson");
-    httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(job->req, "X-Content-Type-Options", "nosniff");
-    httpd_resp_set_hdr(job->req, "Content-Disposition",
-                       "attachment; filename=\"jetkvm-audit.jsonl\"");
-
-    bool sent_any = false;
-    bool ok = true;
-    for (int seg = 3; ok && seg >= 0; --seg) {
-        uint64_t off = 0U;
-        for (;;) {
-            size_t got = 0U;
-            uint64_t seg_size = 0U;
-            uint8_t seg_cnt = 0U;
-            bool card_avail = false;
-            esp_err_t err = jetkvm_virtual_media_read_audit_segment(
-                (uint8_t)seg, off, chunk, 4096U, &got, &seg_size, &seg_cnt,
-                &card_avail);
-            if (err == ESP_ERR_NOT_FOUND || !card_avail) {
-                break;
-            }
-            if (err != ESP_OK) {
-                ok = false;
-                break;
-            }
-            if (got == 0U) {
-                break;
-            }
-            if (httpd_resp_send_chunk(job->req, chunk, (ssize_t)got) != ESP_OK) {
-                ok = false;
-                break;
-            }
-            api_add_resp_bytes(call, got);
-            sent_any = true;
-            off += got;
-            if (off >= seg_size) {
-                break;
-            }
-        }
-    }
-    if (ok && !sent_any) {
-        char *ram_buf =
-            jetkvm_memory_policy_control_alloc(WEBRTC_ACTIVITY_AUDIT_BUF_CAP);
-        char *src = ram_buf != NULL ? ram_buf : chunk;
-        size_t cap = ram_buf != NULL ? WEBRTC_ACTIVITY_AUDIT_BUF_CAP : 4095U;
-        uint32_t lines = 0U;
-        size_t pending = webrtc_activity_peek_audit(src, cap, &lines);
-        if (pending > 0U) {
-            if (httpd_resp_send_chunk(job->req, src, (ssize_t)pending) ==
-                ESP_OK) {
-                api_add_resp_bytes(call, pending);
-            } else {
-                ok = false;
-            }
-        }
-        jetkvm_memory_policy_control_free(ram_buf);
-    }
-    if (ok) {
-        api_note_audit_detail(call, "audit_export", "jsonl", "ok", 200U,
-                              "Exported audit ledger");
-        (void)httpd_resp_send_chunk(job->req, NULL, 0);
-    } else if (!sent_any) {
-        jetkvm_api_error_t err = make_error(
-            503, -32603, "MicroSD audit storage read failed. Try again.");
-        api_send_error(job->req, NULL, &err, call);
+        api_send_error(job->req, NULL, &err, NULL);
+        status = 503U;
+        outcome = "busy";
+        action = "Audit export out of memory";
     } else {
-        api_note_audit_detail(call, "audit_export", "jsonl", "error", 503U,
-                              "Audit export interrupted");
+        size_t probe_got = 0U;
+        uint64_t probe_size = 0U;
+        uint8_t probe_cnt = 0U;
+        bool probe_card = false;
+        esp_err_t probe_err = jetkvm_virtual_media_read_audit_segment(
+            0U, 0U, chunk, 4096U, &probe_got, &probe_size, &probe_cnt,
+            &probe_card);
+        if (probe_err != ESP_OK && probe_err != ESP_ERR_NOT_FOUND) {
+            jetkvm_api_error_t err = make_error(
+                503, -32603, "MicroSD audit storage is busy. Try again.");
+            api_send_error(job->req, NULL, &err, NULL);
+            status = 503U;
+            outcome = "busy";
+            action = "Audit export storage busy";
+        } else {
+            httpd_resp_set_status(job->req, status_line(200));
+            httpd_resp_set_type(job->req, "application/x-ndjson");
+            httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+            httpd_resp_set_hdr(job->req, "X-Content-Type-Options", "nosniff");
+            httpd_resp_set_hdr(job->req, "Content-Disposition",
+                               "attachment; filename=\"jetkvm-audit.jsonl\"");
+            bool sent_any = false;
+            bool ok = true;
+            for (int seg = 3; ok && seg >= 0; --seg) {
+                uint64_t off = 0U;
+                for (;;) {
+                    size_t got = 0U;
+                    uint64_t seg_size = 0U;
+                    uint8_t seg_cnt = 0U;
+                    bool card_avail = false;
+                    esp_err_t err = jetkvm_virtual_media_read_audit_segment(
+                        (uint8_t)seg, off, chunk, 4096U, &got, &seg_size,
+                        &seg_cnt, &card_avail);
+                    if (err == ESP_ERR_NOT_FOUND || !card_avail) {
+                        break;
+                    }
+                    if (err != ESP_OK) {
+                        ok = false;
+                        break;
+                    }
+                    if (got == 0U) {
+                        break;
+                    }
+                    if (httpd_resp_send_chunk(job->req, chunk, (ssize_t)got) !=
+                        ESP_OK) {
+                        ok = false;
+                        break;
+                    }
+                    webrtc_activity_add_api_tx(got);
+                    resp_bytes += (uint32_t)got;
+                    sent_any = true;
+                    off += got;
+                    vTaskDelay(1);
+                    if (off >= seg_size) {
+                        break;
+                    }
+                }
+            }
+            if (ok && !sent_any) {
+                char *ram_buf = jetkvm_memory_policy_control_alloc(
+                    WEBRTC_ACTIVITY_AUDIT_BUF_CAP);
+                char *src = ram_buf != NULL ? ram_buf : chunk;
+                size_t cap =
+                    ram_buf != NULL ? WEBRTC_ACTIVITY_AUDIT_BUF_CAP : 4095U;
+                uint32_t lines = 0U;
+                size_t pending = webrtc_activity_peek_audit(src, cap, &lines);
+                if (pending > 0U) {
+                    if (httpd_resp_send_chunk(job->req, src,
+                                              (ssize_t)pending) == ESP_OK) {
+                        webrtc_activity_add_api_tx(pending);
+                        resp_bytes += (uint32_t)pending;
+                    } else {
+                        ok = false;
+                    }
+                }
+                jetkvm_memory_policy_control_free(ram_buf);
+            }
+            if (ok) {
+                (void)httpd_resp_send_chunk(job->req, NULL, 0);
+            } else {
+                status = 503U;
+                outcome = "error";
+                action = "Audit export interrupted";
+                if (!sent_any) {
+                    jetkvm_api_error_t err = make_error(
+                        503, -32603,
+                        "MicroSD audit storage read failed. Try again.");
+                    api_send_error(job->req, NULL, &err, NULL);
+                }
+            }
+        }
+        jetkvm_memory_policy_control_free(chunk);
     }
-    jetkvm_memory_policy_control_free(chunk);
+
+    int64_t end_us = esp_timer_get_time();
+    uint32_t dur_ms = end_us > job->start_us ?
+                          (uint32_t)((end_us - job->start_us) / 1000LL) :
+                          0U;
+    webrtc_activity_record_t rec = {
+        .now_ms = (uint64_t)(end_us / 1000LL),
+        .unix_sec = (int64_t)time(NULL),
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = outcome,
+        .status = status,
+        .dur_ms = dur_ms,
+        .resp_bytes = resp_bytes,
+        .token_id = job->identity.id,
+        .token_name = job->identity.name,
+        .client = job->identity.client,
+        .role = jetkvm_api_role_name(job->identity.role),
+        .source = job->through_tailscale ? "tailscale" : "lan",
+        .peer = job->peer,
+        .header_agent = job->h_agent,
+        .header_model = job->h_model,
+        .header_ua = job->h_ua,
+        .tool = "audit_export",
+        .target = "jsonl",
+        .action = action,
+        .is_input = false,
+        .in_flight = false,
+    };
+    (void)webrtc_activity_record(&rec, NULL);
+    (void)httpd_req_async_handler_complete(job->req);
+    api_wake_audit_flusher(false);
+    jetkvm_memory_policy_control_free(job);
+    portENTER_CRITICAL(&s_lock);
+    s_audit_export_running = false;
+    portEXIT_CRITICAL(&s_lock);
+    vTaskDeleteWithCaps(NULL);
 }
 
 static void copy_json_str(const cJSON *obj, const char *key, char *dst, size_t cap)
@@ -1368,14 +1440,27 @@ static void maybe_record_display_card_audit(
                    dedup_target != NULL ? dedup_target : "");
     bool skip = false;
     portENTER_CRITICAL(&s_lock);
-    if (s_last_display_audit_ms != 0 &&
-        now_ms >= s_last_display_audit_ms &&
-        (now_ms - s_last_display_audit_ms) < 10000LL &&
-        strcmp(s_last_display_audit_key, key) == 0) {
-        skip = true;
-    } else {
-        s_last_display_audit_ms = now_ms > 0 ? now_ms : 1;
-        memcpy(s_last_display_audit_key, key, sizeof(s_last_display_audit_key));
+    size_t oldest_i = 0U;
+    for (size_t i = 0U; i < 4U; ++i) {
+        if (s_display_audit_dedup[i].ms != 0 &&
+            strcmp(s_display_audit_dedup[i].key, key) == 0) {
+            if (now_ms >= s_display_audit_dedup[i].ms &&
+                (now_ms - s_display_audit_dedup[i].ms) < 10000LL) {
+                skip = true;
+            } else {
+                s_display_audit_dedup[i].ms = now_ms > 0 ? now_ms : 1;
+            }
+            oldest_i = 4U;
+            break;
+        }
+        if (s_display_audit_dedup[i].ms < s_display_audit_dedup[oldest_i].ms) {
+            oldest_i = i;
+        }
+    }
+    if (!skip && oldest_i < 4U) {
+        s_display_audit_dedup[oldest_i].ms = now_ms > 0 ? now_ms : 1;
+        memcpy(s_display_audit_dedup[oldest_i].key, key,
+               sizeof(s_display_audit_dedup[oldest_i].key));
     }
     portEXIT_CRITICAL(&s_lock);
     if (skip) {
@@ -1447,28 +1532,13 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         char peer[48] = { 0 };
         peer_ip_fast(sockfd, peer, sizeof(peer));
         const jetkvm_api_error_t denied = make_error(
-            403, -32001,
+            403, JETKVM_API_ERROR_FORBIDDEN,
             "Control or Admin token required to update the local display.");
-        webrtc_activity_record_t rec = {
-            .now_ms = (uint64_t)(start_us / 1000LL),
-            .unix_sec = (int64_t)time(NULL),
-            .kind = "api",
-            .actor_type = "agent",
-            .outcome = "denied",
-            .status = 403U,
-            .token_id = identity.id,
-            .token_name = identity.name,
-            .client = identity.client,
-            .role = jetkvm_api_role_name(identity.role),
-            .source = ts ? "tailscale" : "lan",
-            .peer = peer,
-            .tool = "display_card",
-            .target = "screen",
-            .action = "Role lacks display control",
-            .is_input = false,
-            .in_flight = false,
-        };
-        (void)webrtc_activity_record(&rec, NULL);
+        webrtc_activity_record_role_denied(
+            (uint64_t)(start_us / 1000LL), (int64_t)time(NULL), identity.id,
+            identity.name, identity.client, jetkvm_api_role_name(identity.role),
+            ts ? "tailscale" : "lan", peer, "display_card", "screen",
+            "Role lacks display control");
         api_wake_audit_flusher(false);
         api_send_error(req, NULL, &denied, NULL);
         return ESP_OK;
@@ -1502,6 +1572,14 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     copy_opt_hdr_fast(req, "X-Model", work->h_model, sizeof(work->h_model));
     copy_opt_hdr_fast(req, "User-Agent", work->h_ua, sizeof(work->h_ua));
 
+    if (sockfd >= 0) {
+        struct timeval tv_short = {
+            .tv_sec = 0,
+            .tv_usec = (suseconds_t)API_DISPLAY_CARD_TIMEOUT_US,
+        };
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_short,
+                         sizeof(tv_short));
+    }
     int64_t deadline = esp_timer_get_time() + API_DISPLAY_CARD_TIMEOUT_US;
     size_t received = 0U;
     while (received < req->content_len) {
@@ -1512,9 +1590,19 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         if ((ret <= 0 && ret != HTTPD_SOCK_ERR_TIMEOUT) ||
             (received < req->content_len && esp_timer_get_time() >= deadline)) {
+            if (sockfd >= 0) {
+                struct timeval tv_def = { .tv_sec = 5, .tv_usec = 0 };
+                (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_def,
+                                 sizeof(tv_def));
+            }
             jetkvm_memory_policy_control_free(work);
             return ESP_FAIL;
         }
+    }
+    if (sockfd >= 0) {
+        struct timeval tv_def = { .tv_sec = 5, .tv_usec = 0 };
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_def,
+                         sizeof(tv_def));
     }
     work->body[received] = '\0';
     webrtc_activity_add_api_rx(received);
@@ -1824,6 +1912,107 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t api_audit_export_handler(httpd_req_t *req)
+{
+    if (jetkvm_access_check_host(req) != ESP_OK) {
+        return jetkvm_access_rejection_result(req);
+    }
+    int64_t start_us = esp_timer_get_time();
+    char authorization[160] = "Bearer -";
+    size_t length = httpd_req_get_hdr_value_len(req, "Authorization");
+    if (length == 0U) {
+        authorization[0] = '\0';
+    } else if (length < sizeof(authorization)) {
+        (void)httpd_req_get_hdr_value_str(req, "Authorization", authorization,
+                                          sizeof(authorization));
+    }
+    int sockfd = httpd_req_to_sockfd(req);
+    bool ts = jetkvm_access_socket_through_tailscale(sockfd);
+    jetkvm_api_identity_t identity;
+    jetkvm_api_error_t error;
+    if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
+        char peer[48] = { 0 };
+        peer_ip_fast(sockfd, peer, sizeof(peer));
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(start_us / 1000LL), (int64_t)time(NULL), "api",
+            (uint16_t)error.status, ts ? "tailscale" : "lan", peer, NULL, NULL,
+            NULL,
+            error.status == 401 ? "Invalid or missing API token" :
+                                  "API access denied");
+        api_wake_audit_flusher(false);
+        api_send_error(req, NULL, &error, NULL);
+        return ESP_OK;
+    }
+    if (identity.role != JETKVM_API_ROLE_ADMIN) {
+        char peer[48] = { 0 };
+        peer_ip_fast(sockfd, peer, sizeof(peer));
+        const jetkvm_api_error_t denied = make_error(
+            403, JETKVM_API_ERROR_FORBIDDEN,
+            "Admin role is required to export the audit ledger.");
+        webrtc_activity_record_role_denied(
+            (uint64_t)(start_us / 1000LL), (int64_t)time(NULL), identity.id,
+            identity.name, identity.client, jetkvm_api_role_name(identity.role),
+            ts ? "tailscale" : "lan", peer, "audit_export", "jsonl",
+            "Admin role required for audit export");
+        api_wake_audit_flusher(false);
+        api_send_error(req, NULL, &denied, NULL);
+        return ESP_OK;
+    }
+    audit_export_job_t *job = jetkvm_memory_policy_control_alloc(sizeof(*job));
+    if (job == NULL) {
+        const jetkvm_api_error_t oom = make_error(
+            503, -32603,
+            "The JetKVM has no memory free for this call. Try again.");
+        api_send_error(req, NULL, &oom, NULL);
+        return ESP_OK;
+    }
+    memset(job, 0, sizeof(*job));
+    job->identity = identity;
+    job->through_tailscale = ts;
+    job->start_us = start_us;
+    peer_ip_fast(sockfd, job->peer, sizeof(job->peer));
+    copy_opt_hdr_fast(req, "X-Agent-Name", job->h_agent, sizeof(job->h_agent));
+    copy_opt_hdr_fast(req, "X-MCP-Agent", job->h_agent, sizeof(job->h_agent));
+    copy_opt_hdr_fast(req, "X-JetKVM-Agent", job->h_agent,
+                      sizeof(job->h_agent));
+    copy_opt_hdr_fast(req, "X-Agent-Model", job->h_model,
+                      sizeof(job->h_model));
+    copy_opt_hdr_fast(req, "X-JetKVM-Model", job->h_model,
+                      sizeof(job->h_model));
+    copy_opt_hdr_fast(req, "X-Model", job->h_model, sizeof(job->h_model));
+    copy_opt_hdr_fast(req, "User-Agent", job->h_ua, sizeof(job->h_ua));
+
+    portENTER_CRITICAL(&s_lock);
+    bool busy = s_audit_export_running;
+    if (!busy) {
+        s_audit_export_running = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (busy) {
+        jetkvm_memory_policy_control_free(job);
+        api_send_busy(req);
+        return ESP_OK;
+    }
+    if (httpd_req_async_handler_begin(req, &job->req) != ESP_OK) {
+        portENTER_CRITICAL(&s_lock);
+        s_audit_export_running = false;
+        portEXIT_CRITICAL(&s_lock);
+        jetkvm_memory_policy_control_free(job);
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreatePinnedToCoreWithCaps(
+            audit_export_task, "jk_audit_exp", API_AUDIT_EXPORT_STACK, job, 2,
+            NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        portENTER_CRITICAL(&s_lock);
+        s_audit_export_running = false;
+        portEXIT_CRITICAL(&s_lock);
+        api_send_busy(job->req);
+        (void)httpd_req_async_handler_complete(job->req);
+        jetkvm_memory_policy_control_free(job);
+    }
+    return ESP_OK;
+}
+
 static void free_job(api_job_t *job)
 {
     jetkvm_memory_policy_control_free(job->body);
@@ -1873,9 +2062,6 @@ static void run_job(api_job_t *job, api_call_t *call)
             break;
         case API_ROUTE_MCP:
             api_mcp_handle(call, job->req, job->body, job->body_size);
-            break;
-        case API_ROUTE_AUDIT_EXPORT:
-            run_audit_export(job, call);
             break;
         }
         int64_t end_us = esp_timer_get_time();
@@ -2140,14 +2326,6 @@ static esp_err_t api_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    if (route == API_ROUTE_AUDIT_EXPORT &&
-        identity.role != JETKVM_API_ROLE_ADMIN) {
-        error = make_error(
-            403, -32600, "Admin role is required to export the audit ledger.");
-        api_send_error(req, NULL, &error, NULL);
-        return ESP_OK;
-    }
-
     api_job_t *job = jetkvm_memory_policy_control_alloc(sizeof(*job));
     if (!job) {
         error = make_error(503, -32603,
@@ -2190,9 +2368,6 @@ static esp_err_t api_handler(httpd_req_t *req)
             job->has_region = found == ESP_OK && job->region[0] != '\0';
             percent_decode(job->region);
         }
-    } else if (route == API_ROUTE_AUDIT_EXPORT) {
-        job->body = NULL;
-        job->body_size = 0U;
     } else if (req->content_len == 0 || req->content_len > API_BODY_MAX) {
         error = make_error(
             400, -32700,
@@ -2267,8 +2442,8 @@ esp_err_t api_server_register(httpd_handle_t server)
           .user_ctx = (void *)(uintptr_t)API_ROUTE_SCREENSHOT },
         { .uri = "/api/mcp", .method = HTTP_POST, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_MCP },
-        { .uri = "/api/audit.jsonl", .method = HTTP_GET, .handler = api_handler,
-          .user_ctx = (void *)(uintptr_t)API_ROUTE_AUDIT_EXPORT },
+        { .uri = "/api/audit.jsonl", .method = HTTP_GET,
+          .handler = api_audit_export_handler, .user_ctx = NULL },
         { .uri = "/api/display/card", .method = HTTP_POST,
           .handler = api_display_card_handler, .user_ctx = NULL },
     };

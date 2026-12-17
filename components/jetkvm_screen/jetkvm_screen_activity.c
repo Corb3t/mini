@@ -1394,8 +1394,18 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
 
     push_tx_sample(parse_rate_kbps(tx_val));
 
-    bool skip_bg_panels = jetkvm_screen_mac_face_fullbleed_active();
-    if (s_view_ai_panel != NULL && !skip_bg_panels) {
+    bool mac_dirty = false;
+    int64_t mac_updated = 0;
+    desk_lock();
+    mac_dirty = s_mac_dirty;
+    mac_updated = s_mac_updated_sec;
+    if (mac_dirty) {
+        s_mac_snapshot = s_mac_card;
+        s_mac_dirty = false;
+    }
+    desk_unlock();
+
+    if (s_view_ai_panel != NULL) {
         char cnt_buf[20];
         if (view->active_agent_total > 0U) {
             (void)snprintf(cnt_buf, sizeof(cnt_buf), "%u MCP 2/4",
@@ -1452,7 +1462,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
         set_label_if_changed(s_ai_foot_label, fbuf);
     }
 
-    if (s_view_net_panel != NULL && !skip_bg_panels) {
+    if (s_view_net_panel != NULL) {
         char tx_buf[24];
         char rx_buf[24];
         (void)snprintf(tx_buf, sizeof(tx_buf), "TX %s", tx_val);
@@ -1472,7 +1482,9 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             if (h > 52) {
                 h = 52;
             }
-            lv_obj_set_height(s_net_bars[i], h);
+            if (lv_obj_get_height(s_net_bars[i]) != h) {
+                lv_obj_set_height(s_net_bars[i], h);
+            }
             lv_obj_set_style_bg_color(
                 s_net_bars[i],
                 lv_color_hex(i + 1U == s_tx_hist_count ? 0x4ade80U : 0x38bdf8U),
@@ -1499,7 +1511,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             s_desk_dirty = false;
         }
         desk_unlock();
-        if (has_card && (!skip_bg_panels || (was_dirty && s_desk_snapshot.activate))) {
+        if (has_card) {
             if (was_dirty && s_desk_snapshot.activate) {
                 s_view_mode = JETKVM_HOME_VIEW_DESK_HUB;
                 update_view_visibility();
@@ -1567,7 +1579,9 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                         bar_col = (!alert_tone && i + 1U == nbars) ? 0x4ade80U : fg;
                     }
                 }
-                lv_obj_set_height(s_desk_bars[i], bh);
+                if (lv_obj_get_height(s_desk_bars[i]) != bh) {
+                    lv_obj_set_height(s_desk_bars[i], bh);
+                }
                 lv_obj_set_style_bg_color(
                     s_desk_bars[i],
                     lv_color_hex(bar_col),
@@ -1613,16 +1627,6 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
     }
 
     if (s_mac_face_img != NULL) {
-        bool mac_dirty = false;
-        int64_t mac_updated = 0;
-        desk_lock();
-        mac_dirty = s_mac_dirty;
-        mac_updated = s_mac_updated_sec;
-        if (mac_dirty) {
-            s_mac_snapshot = s_mac_card;
-            s_mac_dirty = false;
-        }
-        desk_unlock();
         uint8_t local_ag =
             view->active_agent_total > 99U ? 99U : view->active_agent_total;
         s_mac_last_active_agents = local_ag;

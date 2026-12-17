@@ -105,6 +105,18 @@ void webrtc_activity_record_auth_denied(uint64_t now_ms,
                                         const char *header_ua,
                                         const char *action);
 
+void webrtc_activity_record_role_denied(uint64_t now_ms,
+                                        int64_t unix_sec,
+                                        const char *token_id,
+                                        const char *token_name,
+                                        const char *client,
+                                        const char *role,
+                                        const char *source,
+                                        const char *peer,
+                                        const char *tool,
+                                        const char *target,
+                                        const char *action);
+
 void webrtc_activity_record_control(uint64_t now_ms,
                                     int64_t unix_sec,
                                     const char *action,

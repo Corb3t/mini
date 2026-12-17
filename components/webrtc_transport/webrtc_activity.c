@@ -118,6 +118,7 @@ static webrtc_transport_activity_totals_t s_totals;
 static uint32_t s_dropped_since_last_line;
 static uint64_t s_last_auth_denied_ms;
 static uint64_t s_last_busy_503_ms;
+static uint64_t s_last_role_denied_ms;
 
 static bool s_viewer_connected;
 static char s_viewer_source[WEBRTC_ACTIVITY_SOURCE_CAP];
@@ -648,6 +649,7 @@ void webrtc_activity_reset(void)
     s_dropped_since_last_line = 0U;
     s_last_auth_denied_ms = 0U;
     s_last_busy_503_ms = 0U;
+    s_last_role_denied_ms = 0U;
     s_viewer_connected = false;
     s_viewer_source[0] = '\0';
     s_viewer_peer[0] = '\0';
@@ -1002,6 +1004,50 @@ void webrtc_activity_record_auth_denied(uint64_t now_ms,
         .header_model = trusted_headers ? header_model : "",
         .header_ua = trusted_headers ? header_ua : "",
         .action = action != NULL ? action : "API auth denied",
+        .is_input = false,
+        .in_flight = false,
+    };
+    (void)insert_event_locked(&rec, NULL, true);
+    ACT_UNLOCK();
+}
+
+void webrtc_activity_record_role_denied(uint64_t now_ms,
+                                        int64_t unix_sec,
+                                        const char *token_id,
+                                        const char *token_name,
+                                        const char *client,
+                                        const char *role,
+                                        const char *source,
+                                        const char *peer,
+                                        const char *tool,
+                                        const char *target,
+                                        const char *action)
+{
+    ACT_LOCK();
+    if (s_last_role_denied_ms != 0U && now_ms >= s_last_role_denied_ms &&
+        (now_ms - s_last_role_denied_ms) < 2000U) {
+        ++s_totals.denied_calls;
+        ++s_cur_minute.denied_calls;
+        ACT_UNLOCK();
+        return;
+    }
+    s_last_role_denied_ms = now_ms > 0U ? now_ms : 1U;
+    webrtc_activity_record_t rec = {
+        .now_ms = now_ms,
+        .unix_sec = unix_sec,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "denied",
+        .status = 403U,
+        .token_id = token_id,
+        .token_name = token_name,
+        .client = client,
+        .role = role,
+        .source = source,
+        .peer = peer,
+        .tool = tool,
+        .target = target,
+        .action = action != NULL ? action : "Role denied",
         .is_input = false,
         .in_flight = false,
     };
@@ -1450,6 +1496,8 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
         }
         if (!out->has_last_agent && ev->agent[0] != '\0') {
             out->has_last_agent = true;
+            out->last_agent_is_token =
+                (ev->token[0] != '\0' && strcmp(ev->agent, ev->token) == 0);
             memcpy(out->last_agent, ev->agent, sizeof(out->last_agent));
             memcpy(out->last_model, ev->model, sizeof(out->last_model));
         }
@@ -1532,6 +1580,8 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
                      sizeof(out->active_actors[i].role), "%s", cands[i].role);
             const char *name = cands[i].agent[0] != '\0' ? cands[i].agent :
                                                            cands[i].token;
+            out->active_actors[i].agent_is_token =
+                (cands[i].token[0] != '\0' && strcmp(name, cands[i].token) == 0);
             snprintf(out->active_actors[i].agent,
                      sizeof(out->active_actors[i].agent), "%s", name);
             snprintf(out->active_actors[i].model,
@@ -1911,19 +1961,19 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
     if (early_count > 0U) {
         early_ring = ACT_TEMP_ALLOC(early_count * sizeof(*early_ring));
         if (early_ring == NULL) {
-            early_count = 0U;
-        } else {
-            size_t start =
-                (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - early_count) %
-                WEBRTC_ACTIVITY_RING_CAP;
-            for (size_t i = 0U; i < early_count; ++i) {
-                early_ring[i] = s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
-            }
-            s_ring_head = 0U;
-            s_ring_count = 0U;
-            s_in_flight_count = 0U;
-            s_audit_len = 0U;
+            ACT_UNLOCK();
+            return 0U;
         }
+        size_t start =
+            (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - early_count) %
+            WEBRTC_ACTIVITY_RING_CAP;
+        for (size_t i = 0U; i < early_count; ++i) {
+            early_ring[i] = s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
+        }
+        s_ring_head = 0U;
+        s_ring_count = 0U;
+        s_in_flight_count = 0U;
+        s_audit_len = 0U;
     }
 
     const char *p = jsonl;
