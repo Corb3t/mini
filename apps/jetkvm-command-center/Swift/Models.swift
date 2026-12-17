@@ -163,7 +163,7 @@ enum PureMenuBarRules {
         guard !isInput else { return false }
         if isInternalDaemonAgentName(agent) { return true }
         let lowAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowAction == "display_card" || lowAction.hasPrefix("updated desk hub") {
+        if lowAction == "display_card" || lowAction.hasPrefix("updated desk hub") || lowAction.hasPrefix("updated mac telemetry") {
             return true
         }
         if ownReadMethods.contains(action) && (isInternalDaemonAgentName(agent) || isInternalDaemonAgentName(token)) {

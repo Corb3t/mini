@@ -22,12 +22,11 @@ function wifiSignalColor(rssi, valid = true) {
   return '#ef4444'
 }
 
-// Matches jetkvm_screen_orientation.c jetkvm_screen_pillar_edge(degrees).
 function pillarEdge(rotation) {
-  const deg = Number(rotation ?? 270)
-  if (deg === 90) return 'top'
-  if (deg === 180) return 'left'
-  if (deg === 270) return 'bottom'
+  const uiDeg = (((Number(rotation ?? 270) % 360) + 360) + 90) % 360
+  if (uiDeg === 90) return 'top'
+  if (uiDeg === 180) return 'left'
+  if (uiDeg === 270) return 'bottom'
   return 'right'
 }
 
@@ -79,7 +78,7 @@ function ButtonPillar({ edge, isHome, showQr }) {
       ${isHome
         ? html`
             <circle cx="52" cy="145" r="4" fill="#ffffff" />
-            <text x="52" y="194" font-size="12.5" font-weight="540" fill="#ffffff" text-anchor="middle">Menu</text>
+            <text x="52" y="194" font-size="14" font-weight="540" fill="#ffffff" text-anchor="middle" transform="rotate(90 52 190)">Menu</text>
             <circle cx="52" cy="235" r="4" fill="#ffffff" />
           `
         : html`
@@ -92,13 +91,13 @@ function ButtonPillar({ edge, isHome, showQr }) {
     <rect x="311" y="87" width="40" height="268" rx="12" fill="#111111" />
     ${isHome
       ? html`
-          <circle cx="328" cy="153" r="4" fill="#ffffff" />
-          <text x="328" y="196" font-size="12.5" font-weight="540" fill="#ffffff" text-anchor="middle">Menu</text>
-          <circle cx="328" cy="231" r="4" fill="#ffffff" />
+          <circle cx="327" cy="153" r="4" fill="#ffffff" />
+          <text x="327" y="196" font-size="14" font-weight="540" fill="#ffffff" text-anchor="middle" transform="rotate(90 327 192)">Menu</text>
+          <circle cx="327" cy="231" r="4" fill="#ffffff" />
         `
       : html`
-          <text x="328" y="159" font-size="18" font-weight="650" fill="#94a3b8" text-anchor="middle">‹</text>
-          <text x="328" y="236" font-size="16" font-weight="650" fill="#94a3b8" text-anchor="middle">↓</text>
+          <text x="327" y="159" font-size="18" font-weight="650" fill="#94a3b8" text-anchor="middle">‹</text>
+          <text x="327" y="236" font-size="16" font-weight="650" fill="#94a3b8" text-anchor="middle">↓</text>
         `}
   </g>`
 }
@@ -231,8 +230,8 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
         issue: macExpired || deskExpired ? 'stale' : null
       }
 
-  const usbText = authPending ? 'Auth req.' : !usbKnown ? '—' : usbConnected ? 'Connected' : 'Disconnected'
-  const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : !hdmiKnown ? '—' : hdmiConnected ? 'Connected' : 'Disconnected'
+  const usbText = authPending ? 'Auth req.' : !usbKnown ? '—' : usbConnected ? (d.isLive ? (d.usbDebuggingActive ? 'HID+USB' : 'HID') : 'Connected') : (d.isLive ? 'Off' : 'Disconnected')
+  const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : !hdmiKnown ? '—' : hdmiConnected ? (d.isLive ? (d.resolutionLabel || 'Active') : 'Connected') : (d.isLive ? 'No Sync' : 'Disconnected')
   const green = '#22c55e'
   const gray = '#808080'
   const blOff = !authPending && d.backlightBrightness === 0
@@ -284,7 +283,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
       ${isMacFace && html`<g transform="translate(38 38) scale(1.2666667)" dangerouslySetInnerHTML=${{ __html: renderMacFaceInnerSvg(activeCard.layout, macTel, t, portStatus) }} />`}
 
       ${page === 0 && activeCard && !isMacFace && html`
-        <g transform=${'translate(38 ' + (edge === 'top' ? 69 : 38) + ') scale(1.2666667)'} dangerouslySetInnerHTML=${{ __html: renderMiniPortBarSvg(portStatus) }} />
+        <g transform=${'translate(38 ' + (edge === 'top' ? 69 : 38) + ') scale(1.2666667)'} dangerouslySetInnerHTML=${{ __html: renderMiniPortBarSvg(portStatus, edge === 'left' ? 13 : 0) }} />
         <g transform=${'translate(' + padX + ' ' + (edge === 'top' ? 124 : 96) + ')'}>
           <${DeskHubCardFace} card=${activeCard} contentW=${contentW} />
         </g>
@@ -311,7 +310,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
           : !authPending && isWifiBoard
           ? html`<g transform=${'translate(0 ' + (94 + rowGap) + ')'}>
               <${WifiGlyph} x="0" y="0" color=${wifiSignalColor(d.wifiRSSI, d.wifiConnected)} />
-              <text x="27" y="17" font-size="19.5" font-weight="480">${d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') : (d.tokenRole === 'Admin' ? 'Disconnected' : 'Wi-Fi (Admin req.)')}</text>
+              <text x="27" y="17" font-size="19.5" font-weight="480">${d.wifiConnected ? ((d.wifiSSID || 'Wi-Fi') + (d.wifiRSSI != null ? ' · ' + d.wifiRSSI + ' dBm' : '')) : (d.tokenRole === 'Admin' ? 'Disconnected' : 'Wi-Fi (Admin req.)')}</text>
             </g>`
           : html`<text y=${110 + rowGap} font-size="19.5" font-weight="460" fill="#ffffff">${d.ipv6Address || (authPending ? (d.macAddress || '—') : macLower)}</text>`}
 

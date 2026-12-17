@@ -57,7 +57,7 @@ const GLYPHS = {
   pulse: 'M2 12h4.5l2.5-6.5l4.2 13l2.6-6.5H22'
 }
 
-export function renderMiniPortBarSvg(portStatus) {
+export function renderMiniPortBarSvg(portStatus, offsetX = 0) {
   const s = portStatus || {}
   const barInk = '#f6f8ff'
   const okCol = '#64f5ba'
@@ -75,10 +75,10 @@ export function renderMiniPortBarSvg(portStatus) {
   const badgeW = 14
   const sessTxt = sessions < 0 ? '?' : String(sessions)
   const sessW = 15 + 4 + (sessTxt.length > 1 ? 16 : 9)
-  const gap = 12
+  const gap = issue ? 9 : 12
   const issueW = issue ? 16 : 0
-  const totalW = (hdmiW + 4 + badgeW) + gap + (usbW + 4 + badgeW) + gap + sessW + (issue ? 10 + issueW : 0)
-  let x = Math.max(6, Math.round((240 - totalW) / 2))
+  const totalW = (hdmiW + 4 + badgeW) + gap + (usbW + 4 + badgeW) + gap + sessW + (issue ? 8 + issueW : 0)
+  let x = Math.max(12, Math.round((240 - totalW) / 2) + offsetX)
 
   const badge = (bx, state) => {
     if (state === 1) return glyphIcon('check', bx, 11, 14, okCol, 2.8)
@@ -209,6 +209,12 @@ export function demoMacTelemetry(t = 0) {
   }
 }
 
+function scaleNetBound(peak) {
+  if (peak <= 0.8) return 1
+  if (peak <= 1.8) return 2
+  return Math.max(5, Math.ceil(peak / 5) * 5)
+}
+
 export function normalizeMacTelemetry(raw, fallbackTick = 0) {
   if (!raw || raw.missing) return null
   const cpu = Math.max(0, Math.min(100, Math.round(Number(raw.cpu ?? 0))))
@@ -235,8 +241,8 @@ export function normalizeMacTelemetry(raw, fallbackTick = 0) {
     agents,
     calls,
     tick: Number(raw.tick ?? fallbackTick),
-    bound: Math.max(5, Number(raw.bound ?? Math.ceil(Math.max(0.1, ...hDown, ...hUp) / 5) * 5)),
-    netBound: Math.max(5, Number(raw.netBound ?? raw.net_bound ?? Math.ceil(Math.max(0.1, ...hNet) / 5) * 5)),
+    bound: Number(raw.bound ?? scaleNetBound(Math.max(0.1, ...hDown, ...hUp))),
+    netBound: Number(raw.netBound ?? raw.net_bound ?? scaleNetBound(Math.max(0.1, ...hNet))),
     agentBound: Math.max(4, Number(raw.agentBound ?? raw.agent_bound ?? Math.max(4, ...hAgents))),
     history: { cpu: hCpu, ram: hRam, down: hDown, up: hUp, net: hNet, agents: hAgents, calls: hCalls }
   }
@@ -289,12 +295,12 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
       ['mcp', 'MCP', agentLabel(d.agents), d.history.agents, d.agentBound, '#ffbaf0']
     ]
     return rect(0, 0, 240, 240, bg) + portBar + rows.map(([key, label, value, a, max, c], i) => {
-      const y = 36 + 51 * i
+      const y = 36 + 50 * i
       return (i ? line(12, y + 0.5, 228, y + 0.5, '#4054a1') : '') +
-        glyphIcon(key, 12, y + 7, 16, c) + text(33, y + 20, label, i === 2 ? 11.5 : 14, c, 760) +
-        text(12, y + 43, value, i < 2 ? 21 : i === 2 ? (d.net >= 100 ? 14 : 15.5) : 17.5, WHITE, 760, 'start', -0.6) +
-        line(111, y + 40.5, 226, y + 40.5, '#5165ae') +
-        trace(a, 112, y + 9, 113, 30, max, c, 2.0, true, i === 3, true)
+        glyphIcon(key, 12, y + 6, 16, c) + text(33, y + 20, label, i === 2 ? 11.5 : 14, c, 760) +
+        text(12, y + 40, value, i < 2 ? 21 : i === 2 ? (d.net >= 100 ? 14 : 15.5) : 17.5, WHITE, 760, 'start', -0.6) +
+        line(111, y + 38.5, 225, y + 38.5, '#5165ae') +
+        trace(a, 112, y + 7, 113, 30, max, c, 2.0, true, i === 3, true)
     }).join('')
   }
   if (layout === 'traffic') {
@@ -315,9 +321,10 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
     const bg = '#1a1029'
     if (!d) return missingFace(bg, portBar)
     const h = d.history
-    const mcp = bot(d.tick, d.agents) + text(75, 58, 'MCP', 15, '#cea4ff', 800) + right(228, 58, '60 s', 13.5, '#c5b2d6', 600) +
-      text(74, 86, agentLabel(d.agents), d.agents >= 10 ? 24 : 27, WHITE, 760, 'start', -1.0) +
-      text(13, 115, d.calls + ' calls', 18.5, '#ff90ca', 720, 'start', -0.5) + bars(bins(h.calls, 3), 115, 95, 112, 21, '#ff90ca', undefined, 2)
+    const mcp = bot(d.tick, d.agents) + text(75, 57, 'MCP', 15, '#cea4ff', 800) + right(228, 57, '60 s', 13.5, '#c5b2d6', 600) +
+      text(74, 83, agentLabel(d.agents), d.agents >= 10 ? 24 : 27, WHITE, 760, 'start', -1.0) +
+      text(13, 113, d.calls + ' calls', 18.5, '#ff90ca', 720, 'start', -0.5) +
+      line(115, 112.5, 227, 112.5, '#493454') + bars(bins(h.calls, 3), 115, 93, 112, 20, '#ff90ca', undefined, 2)
     const row = (y, key, value, c) =>
       glyphIcon(key, 12, y, 19, c) + text(38, y + 15, key.toUpperCase(), 15, WHITE, 700) + meter(86, y + 2, 76, 13, value, c, '#423157', 14, 2) + right(228, y + 16, value + '%', value === 100 ? 18 : 20, WHITE, 720, -0.9)
     const net = glyphIcon('down', 12, 206, 18, '#6de8f5', 3) + text(35, 221, fmt1(d.down), 18, '#6de8f5', 710, 'start', -0.7) +
@@ -325,23 +332,24 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
     return rect(0, 0, 240, 240, bg) + portBar + mcp + rect(13, 126, 214, 1, '#493454') + row(138, 'cpu', d.cpu, '#ffe08d') + row(172, 'ram', d.ram, '#cea4ff') + net
   }
   if (layout === 'mosaic') {
-    const colors = ['#e2ff75', '#c8bcff', '#88e6ff', '#ffb38a']
+    const colors = ['#d8ff5e', '#b9abff', '#6ce0ff', '#ff9e64']
     if (!d) return missingFace('#090e15', portBar)
     const h = d.history
     const tile = (i, key, n, unit, plot) => {
       const x = (i % 2) * 121
       const y = 36 + (i > 1 ? 103 : 0)
       return `<g transform="translate(${x} ${y})">` + rect(0, 0, 119, 101, colors[i]) +
-        glyphIcon(key, 10, 8, 17, INK, 2.5) + text(31, 22, i === 2 ? 'NET TOTAL' : key.toUpperCase(), i === 2 ? 12 : 14.5, INK, 780) +
-        text(10, unit ? 49 : 55, n, unit ? (n.length >= 5 ? 25 : 28) : (n.length === 4 ? 30 : 34), INK, 800, 'start', -1.6) +
-        (unit ? text(11, 64, unit, 13, INK, 650) : '') + plot + '</g>'
+        glyphIcon(key, 11, 7, 17, INK, 2.5) + text(32, 21, i === 2 ? 'NET TOTAL' : key.toUpperCase(), i === 2 ? 12 : 14.5, INK, 780) +
+        text(10, unit ? 48 : 54, n, unit ? (n.length >= 5 ? 25 : 28) : (n.length === 4 ? 30 : 34), INK, 800, 'start', -1.6) +
+        (unit ? text(11, 63, unit, 13, INK, 650) : '') + plot + '</g>'
     }
-    const ram = repeat(50, i => rect(12 + (i % 10) * 9.7, 63 + Math.floor(i / 10) * 6.0, 7.4, 4.2, INK, 0.8, i < Math.round(d.ram / 2) ? 1 : 0.2))
+    const ram = repeat(50, i => rect(10 + (i % 10) * 9.5, 63 + Math.floor(i / 10) * 5.8, 7.2, 4.1, INK, 0.8, i < Math.round(d.ram / 2) ? 1 : 0.2))
+    const baseRule = `<path d="M10 87.5L105 87.5" stroke="${INK}" stroke-opacity=".24" stroke-width="1"/>`
     return rect(0, 0, 240, 240, INK) + portBar +
-      tile(0, 'cpu', d.cpu + '%', '', bars(bins(h.cpu, 3, true), 12, 63, 95, 29, INK, 100, 1.5)) +
+      tile(0, 'cpu', d.cpu + '%', '', bars(bins(h.cpu, 3, true), 12, 62, 95, 29, INK, 100, 1.5)) +
       tile(1, 'ram', d.ram + '%', '', ram) +
-      tile(2, 'net', fmt1(d.net), 'MB/s', trace(h.net, 12, 70, 95, 22, d.netBound, INK, 2.1, true)) +
-      tile(3, 'mcp', String(d.agents), plural(d.agents), trace(h.agents, 12, 70, 95, 22, d.agentBound, INK, 2.2, true, true))
+      tile(2, 'net', fmt1(d.net), 'MB/s', baseRule + trace(h.net, 10, 68, 95, 20, d.netBound, INK, 2.1, true)) +
+      tile(3, 'mcp', String(d.agents), plural(d.agents), baseRule + trace(h.agents, 10, 68, 95, 20, d.agentBound, INK, 2.2, true, true))
   }
   const bg = '#090e15'
   if (!d) return missingFace(bg, portBar)
@@ -356,6 +364,7 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
   const net = glyphIcon('down', 11, 166, 18, '#63dbff', 3) + text(34, 181, fmt1(d.down), d.down >= 100 ? 18 : 20, '#63dbff', 730, 'start', -0.6) +
     glyphIcon('up', 100, 166, 18, '#63dbff', 3) + text(123, 181, fmt1(d.up), d.up >= 100 ? 18 : 20, '#63dbff', 730, 'start', -0.6) + right(228, 180, 'MB/s', 13.5, MUTE)
   const mcp = glyphIcon('mcp', 11, 206, 21, '#c9a2ff') + text(38, 222, 'MCP', 15.5, WHITE, 680) +
+    line(84, 220.5, 128, 220.5, '#3d3154') +
     trace(h.agents, 84, 206, 44, 15, d.agentBound, '#c9a2ff', 1.6, true, true) + right(228, 222, agentLabel(d.agents), 17.5, '#c9a2ff', 710, -0.5)
   return rect(0, 0, 240, 240, bg) + portBar + cpu + ram + line(13, 154.5, 227, 154.5, '#29323c') + net + line(13, 194.5, 227, 194.5, '#29323c') + mcp
 }

@@ -715,6 +715,9 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
             state->home_spotlight_index = 0U;
             if (act.active_model[0] != '\0') {
                 snprintf(tmp, sizeof(tmp), "%s - %s", name0, act.active_model);
+            } else if (strlen(name0) + 2U + strlen(act.active_action) > 26U) {
+                snprintf(tmp, sizeof(tmp), "%s (%s)", name0,
+                         act.active_agent_is_input ? "Ctrl" : "MCP");
             } else {
                 snprintf(tmp, sizeof(tmp), "%s: %s", name0, act.active_action);
             }
@@ -817,7 +820,7 @@ static void screen_apply_activity(jetkvm_screen_state_t *state)
     }
 
     if (state->wifi_connection && state->wifi_signal_valid) {
-        snprintf(tmp, sizeof(tmp), "%d", (int)state->wifi_rssi);
+        snprintf(tmp, sizeof(tmp), "%d dBm", (int)state->wifi_rssi);
         screen_copy_text(state->link_badge, sizeof(state->link_badge), tmp);
         state->link_tone = state->wifi_rssi >= -65 ? 1U :
                            state->wifi_rssi >= -75 ? 4U : 5U;
