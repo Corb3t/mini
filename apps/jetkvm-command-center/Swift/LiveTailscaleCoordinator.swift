@@ -825,6 +825,94 @@ final class LiveFleetCoordinator: ObservableObject {
         return (outcome.ok, outcome.ok ? "\(verb) (\(x), \(y)) on \(dev.name)" : "\(dev.name): \(outcome.message)")
     }
 
+    func performRemoteDrag(deviceId: String, x1: Int, y1: Int, x2: Int, y2: Int) async -> String {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return err.message
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.dragRemoteScreen(x1: x1, y1: y1, x2: x2, y2: y2, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        return outcome.ok ? "Dragged on \(dev.name)" : "\(dev.name): \(outcome.message)"
+    }
+
+    func performRemoteScroll(deviceId: String, x: Int, y: Int, dx: Int, dy: Int) async -> String {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return err.message
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.scrollRemoteScreen(x: x, y: y, dx: dx, dy: dy, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        return outcome.ok ? "" : "\(dev.name): \(outcome.message)"
+    }
+
+    func performLoadCategory(deviceId: String, category: String) async -> String? {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return nil }
+        let token: String?
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure: token = nil
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        var payload = await session.loadSettingsCategory(category: category, token: token)
+        payload["id"] = deviceId
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return json
+    }
+
+    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String) async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, nil, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (nil, nil, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let res = await session.invokeAllowedRPC(method: method, params: params, token: token)
+        if res.ok && res.isWrite && method != "reboot" && method != "factoryReset" {
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
+        }
+        let replyObj: [String: Any] = [
+            "id": deviceId,
+            "method": method,
+            "ok": res.ok,
+            "result": res.result ?? NSNull(),
+            "error": res.ok ? NSNull() : res.message
+        ]
+        let rpcJSON = (try? JSONSerialization.data(withJSONObject: replyObj)).flatMap { String(data: $0, encoding: .utf8) }
+        var settingsJSON: String?
+        if res.ok && !refreshCategory.isEmpty && method != "reboot" && method != "factoryReset" {
+            settingsJSON = await performLoadCategory(deviceId: deviceId, category: refreshCategory)
+        }
+        let note = !res.ok ? "\(dev.name): \(res.message)" : (res.isWrite && !label.isEmpty ? "\(dev.name): \(label)" : "")
+        return (rpcJSON, settingsJSON, note)
+    }
+
+    func performLocalAuth(deviceId: String, op: String, mode: String, password: String, oldPassword: String, newPassword: String) async -> (authJSON: String?, notice: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, "Device not found") }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let out = await session.manageLocalAuth(op: op, mode: mode, password: password, oldPassword: oldPassword, newPassword: newPassword)
+        let ok = (out["ok"] as? Bool) ?? false
+        let msg = (out["message"] as? String) ?? ""
+        var authJSON: String?
+        if let state = out["localAuth"] {
+            let env: [String: Any] = ["id": deviceId, "state": state]
+            authJSON = (try? JSONSerialization.data(withJSONObject: env)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let note = (op == "status" && ok) ? "" : "\(dev.name): \(msg)"
+        return (authJSON, note)
+    }
+
     func performSetOsServicesDisplay(deviceId: String, displayId: String?, enabled: Bool) async -> (ok: Bool, message: String) {
         guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
         let token: String

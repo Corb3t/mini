@@ -473,6 +473,68 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 sendOpDone(id: id, op: "pullClip", ok: res.ok, message: msg)
             }
 
+        case "liveRemoteDrag":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            let x1 = (body["x1"] as? NSNumber)?.intValue ?? 0
+            let y1 = (body["y1"] as? NSNumber)?.intValue ?? 0
+            let x2 = (body["x2"] as? NSNumber)?.intValue ?? 0
+            let y2 = (body["y2"] as? NSNumber)?.intValue ?? 0
+            Task {
+                let note = await LiveFleetCoordinator.shared.performRemoteDrag(deviceId: id, x1: x1, y1: y1, x2: x2, y2: y2)
+                if !note.isEmpty { sendLiveNotice(note) }
+            }
+
+        case "liveRemoteScroll":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            let x = (body["x"] as? NSNumber)?.intValue ?? 0
+            let y = (body["y"] as? NSNumber)?.intValue ?? 0
+            let dx = (body["dx"] as? NSNumber)?.intValue ?? 0
+            let dy = (body["dy"] as? NSNumber)?.intValue ?? 0
+            Task {
+                let note = await LiveFleetCoordinator.shared.performRemoteScroll(deviceId: id, x: x, y: y, dx: dx, dy: dy)
+                if !note.isEmpty { sendLiveNotice(note) }
+            }
+
+        case "liveLoadCategory":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            let category = body["category"] as? String ?? "general"
+            Task {
+                if let json = await LiveFleetCoordinator.shared.performLoadCategory(deviceId: id, category: category) {
+                    _ = try? await webView.evaluateJavaScript("window.__receiveDeviceSettings?.(\(json));")
+                }
+            }
+
+        case "liveCallRpc":
+            guard enableLiveBinding, let id = body["id"] as? String, let method = body["method"] as? String else { return }
+            let params = body["params"] as? [String: Any]
+            let label = body["label"] as? String ?? method
+            let refreshCategory = body["refreshCategory"] as? String ?? ""
+            Task {
+                let out = await LiveFleetCoordinator.shared.performCallRPC(deviceId: id, method: method, params: params, label: label, refreshCategory: refreshCategory)
+                if let rpcJSON = out.rpcJSON {
+                    _ = try? await webView.evaluateJavaScript("window.__receiveRpcResult?.(\(rpcJSON));")
+                }
+                if let settingsJSON = out.settingsJSON {
+                    _ = try? await webView.evaluateJavaScript("window.__receiveDeviceSettings?.(\(settingsJSON));")
+                }
+                if !out.notice.isEmpty { sendLiveNotice(out.notice) }
+            }
+
+        case "liveLocalAuth":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            let op = body["op"] as? String ?? "status"
+            let mode = body["mode"] as? String ?? "password"
+            let password = body["password"] as? String ?? ""
+            let oldPassword = body["oldPassword"] as? String ?? ""
+            let newPassword = body["newPassword"] as? String ?? ""
+            Task {
+                let out = await LiveFleetCoordinator.shared.performLocalAuth(deviceId: id, op: op, mode: mode, password: password, oldPassword: oldPassword, newPassword: newPassword)
+                if let authJSON = out.authJSON {
+                    _ = try? await webView.evaluateJavaScript("window.__receiveLocalAuth?.(\(authJSON));")
+                }
+                if !out.notice.isEmpty { sendLiveNotice(out.notice) }
+            }
+
         default:
             break
         }

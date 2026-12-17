@@ -260,12 +260,12 @@ export function warning(d) {
     return d.authError || 'API token rejected (401). Paste a valid jk_… token in Settings.'
   }
   if (d.fault === 'API off') {
-    return d.authError || 'API access is off or role insufficient (403). Check Agents and API in Web UI.'
+    return d.authError || 'API access is off or role insufficient (403). Paste an Admin or Control token in Settings.'
   }
   if (d.fault === '1080p60 refused') {
     return d.tokenRole === 'Admin'
       ? 'Host outputs 1920×1080 @ 60 Hz (refused by default). Click Allow 1080p60 to capture at 30 fps.'
-      : 'Host outputs 1920×1080 @ 60 Hz. Connect an Admin token or open Web UI to enable 1080p60 capture.'
+      : 'Host outputs 1920×1080 @ 60 Hz. Connect an Admin token or open Settings to enable 1080p60 capture.'
   }
   if (d.isLive && d.fault === 'No HDMI') {
     if (shouldDisableLegacyOsVideo(d)) {

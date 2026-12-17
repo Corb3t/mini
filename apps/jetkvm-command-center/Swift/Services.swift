@@ -111,6 +111,33 @@ struct JetKVMLiveTransportAdapter: Sendable {
         req.httpBody = encoded
         return req
     }
+
+    func buildLocalHTTPRequest(
+        baseURL: URL,
+        method: String,
+        path: String,
+        jsonBody: [String: Any]? = nil,
+        cookie: String? = nil
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        var req = URLRequest(url: baseURL.appendingPathComponent(clean))
+        req.httpMethod = method
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
+        if let cookie {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        if let jsonBody {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            guard JSONSerialization.isValidJSONObject(jsonBody),
+                  let encoded = try? JSONSerialization.data(withJSONObject: jsonBody) else {
+                throw JetKVMTransportError.invalidRequestEncoding
+            }
+            req.httpBody = encoded
+        }
+        return req
+    }
 }
 
 enum PureSwiftSelfTests {

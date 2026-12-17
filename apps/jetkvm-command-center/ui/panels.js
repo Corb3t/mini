@@ -28,6 +28,7 @@ import { Playback, caption } from './feeds.js'
 import { previewMotion, zoomMotion } from './motion.js'
 import { Hardware, Portrait, Platform } from './hardware.js'
 import { route, nav } from './route.js'
+import { readClientViewPrefs } from './data/settings_sim.js'
 import {
   hasNativeHost,
   hasLiveTransport,
@@ -38,9 +39,44 @@ import {
   launchLiveSSH,
   requestLiveRefresh,
   requestLiveRegionZoom,
+  sendLiveRemoteClick,
+  sendLiveRemoteDrag,
+  sendLiveRemoteScroll,
   setNativeLaunchAtLogin,
   setNativeDemoScenariosVisible
 } from './bridge.js'
+
+function mapBrowserKeyToWire(e) {
+  const mods = []
+  if (e.ctrlKey) mods.push('ctrl')
+  if (e.altKey) mods.push('alt')
+  if (e.shiftKey && (e.key.length > 1 || e.ctrlKey || e.altKey || e.metaKey)) mods.push('shift')
+  if (e.metaKey) mods.push('cmd')
+  const special = {
+    Enter: 'enter',
+    Escape: 'esc',
+    Tab: 'tab',
+    Backspace: 'backspace',
+    Delete: 'del',
+    ' ': 'space',
+    ArrowUp: 'up',
+    ArrowDown: 'down',
+    ArrowLeft: 'left',
+    ArrowRight: 'right',
+    Home: 'home',
+    End: 'end',
+    PageUp: 'pageup',
+    PageDown: 'pagedown'
+  }
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null
+  if (special[e.key]) return [...mods, special[e.key]].join('+')
+  if (/^F([1-9]|1[0-2])$/.test(e.key)) return [...mods, e.key.toLowerCase()].join('+')
+  if (e.key.length === 1) {
+    if (mods.length) return [...mods, e.key.toLowerCase()].join('+')
+    return { text: e.key }
+  }
+  return null
+}
 
 const commands = {
   mac: [
@@ -104,6 +140,12 @@ function computeRenderedImageBox(img) {
 }
 
 export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, go }) {
+  const interactive = useSignal(false)
+  const lastInput = useSignal('')
+  const stageRef = useRef(null)
+  const dragStart = useRef(null)
+  const lastWheelAt = useRef(0)
+  const prefs = readClientViewPrefs(d.id)
   const totalPages = d.isLive && d.model === 'JetKVM Mini' ? 4 : 3
   const pageNum = ((d.lcdPage || 0) % totalPages) + 1
   const quickMacros = (commands[d.screen] || []).slice(0, 4)
@@ -119,39 +161,154 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
   const skuTag = d.sku === 'jetkvm-mini-wireless' ? 'Wi-Fi' : d.sku === 'jetkvm-mini-ethernet' ? 'Ethernet' : ''
   const warnText = warning(d)
   const opErr = opErrors[d.id]
+  const mountedCount = (d.media || []).filter(m => m.mounted).length
+  const hasFilter = prefs.videoBrightness !== 100 || prefs.videoContrast !== 100 || prefs.videoSaturation !== 100
+  const stageStyle = hasFilter
+    ? '--host-filter:brightness(' + prefs.videoBrightness + '%) contrast(' + prefs.videoContrast + '%) saturate(' + prefs.videoSaturation + '%)'
+    : ''
+
+  const resolveHostCoords = e => {
+    const img = stageRef.current?.querySelector('.host-frame img')
+    if (!img) return null
+    const box = computeRenderedImageBox(img) || img.getBoundingClientRect()
+    if (e.clientX < box.left || e.clientX > box.left + box.width || e.clientY < box.top || e.clientY > box.top + box.height) return null
+    const w = img.naturalWidth || 1280
+    const h = img.naturalHeight || 720
+    return {
+      x: Math.round(((e.clientX - box.left) / box.width) * w),
+      y: Math.round(((e.clientY - box.top) / box.height) * h)
+    }
+  }
+
+  const onStagePointerDown = e => {
+    if (!interactive.value || !canSendHid) return
+    const pt = resolveHostCoords(e)
+    if (!pt) return
+    dragStart.current = { ...pt, button: e.button }
+    stageRef.current?.focus({ preventScroll: true })
+  }
+
+  const onStagePointerUp = e => {
+    if (!interactive.value || !canSendHid || !dragStart.current) return
+    const start = dragStart.current
+    dragStart.current = null
+    const end = resolveHostCoords(e)
+    if (!end) return
+    const dist = Math.hypot(end.x - start.x, end.y - start.y)
+    if (dist >= 14 && start.button === 0) {
+      lastInput.value = 'Drag (' + start.x + ',' + start.y + ') → (' + end.x + ',' + end.y + ')'
+      if (d.isLive) sendLiveRemoteDrag(d.id, start.x, start.y, end.x, end.y)
+      else go('simInput', lastInput.value)
+    }
+  }
+
+  const onStageClick = e => {
+    if (!interactive.value) return go('preview')
+    if (!canSendHid) return
+    const pt = resolveHostCoords(e)
+    if (!pt) return
+    e.preventDefault()
+    e.stopPropagation()
+    const isRight = e.type === 'contextmenu' || e.button === 2
+    const isDouble = e.detail === 2
+    lastInput.value = (isRight ? 'Right-click' : isDouble ? 'Double-click' : 'Click') + ' (' + pt.x + ', ' + pt.y + ')'
+    if (d.isLive) sendLiveRemoteClick(d.id, pt.x, pt.y, isRight, isDouble)
+    else go('simInput', lastInput.value)
+  }
+
+  const onStageWheel = e => {
+    if (!interactive.value || !canSendHid) return
+    const pt = resolveHostCoords(e)
+    if (!pt) return
+    e.preventDefault()
+    const now = performance.now()
+    if (prefs.scrollThrottling > 0 && now - lastWheelAt.current < prefs.scrollThrottling) return
+    lastWheelAt.current = now
+    const mult = prefs.invertScroll ? -1 : 1
+    const dy = Math.round(Math.sign(e.deltaY) * mult * -3)
+    const dx = Math.round(Math.sign(e.deltaX) * mult * 3)
+    if (!dx && !dy) return
+    lastInput.value = 'Scroll (' + dy + ')'
+    if (d.isLive) sendLiveRemoteScroll(d.id, pt.x, pt.y, dx, dy)
+  }
+
+  const onStageKeyDown = e => {
+    if (!interactive.value || !canSendHid) return
+    const mapped = mapBrowserKeyToWire(e)
+    if (!mapped) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (typeof mapped === 'object' && mapped.text) {
+      lastInput.value = 'Type "' + mapped.text + '"'
+      go('typeHid', mapped.text)
+    } else {
+      lastInput.value = 'Key ' + mapped
+      go('send', d.isLive ? { label: mapped, keys: mapped } : mapped)
+    }
+  }
 
   return html`<section class=${'page console scroll' + (detached ? ' detached-console' : '')}>
-    ${!detached && html`<div class="row">
+    ${!detached && html`<div class="row console-toolbar">
       <button class="device-info" data-point="target" onClick=${() => go('info')}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('info', 15)}</button>
       <span class="spacer"></span>
-      ${d.isLive && hasLiveTransport() && html`
-        <button class="control compact-btn" title="Open live interactive WebRTC KVM window" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Live KVM</button>
-        <button class="subtle" title="Open JetKVM Web UI in default browser" onClick=${() => openLiveWebUI(d, '')}>${icon('launch', 13)} Web UI</button>
-      `}
-      ${hasLiveTransport() && html`<button class="subtle" title="Open detached paired preview window" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
-      <button class="icon" title="Previous device" aria-label="Previous device" onClick=${() => go('prev')}>${icon('left')}</button>
-      <button class="icon" title="Next device" aria-label="Next device" onClick=${() => go('next')}>${icon('right')}</button>
+      <div class="console-head-tools">
+        ${canSendHid && html`
+          <button type="button" class=${'control compact-btn ' + (interactive.value ? 'active-pill' : '')}
+            aria-pressed=${interactive.value}
+            title="Capture mouse clicks, drags, wheel scroll, and keyboard input directly in Command Center"
+            onClick=${() => {
+              interactive.value = !interactive.value
+              if (interactive.value) requestAnimationFrame(() => stageRef.current?.focus({ preventScroll: true }))
+            }}>
+            ${icon('pointer', 13)} ${interactive.value ? 'Interactive On' : 'Interact'}
+          </button>
+        `}
+        ${d.isLive && hasLiveTransport() && html`
+          <button class="control compact-btn" title="Open live interactive WebRTC stream window" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Stream</button>
+        `}
+        ${hasLiveTransport() && html`<button class="subtle" title="Open detached paired preview window" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
+        <button class="icon" title="Previous device" aria-label="Previous device" onClick=${() => go('prev')}>${icon('left')}</button>
+        <button class="icon" title="Next device" aria-label="Next device" onClick=${() => go('next')}>${icon('right')}</button>
+      </div>
     </div>`}
-    <button class="large-pick" data-point="snapshot" aria-label="Enlarge snapshot" onClick=${() => go('preview')}>
+    <div ref=${stageRef}
+      role=${interactive.value ? 'application' : 'button'}
+      tabIndex="0"
+      aria-label=${interactive.value ? undefined : null}
+      style=${stageStyle}
+      class=${'large-pick' + (interactive.value ? ' interactive-stage' : '') + (prefs.hideCursor && interactive.value ? ' hide-local-cursor' : '') + (prefs.videoScaling === 'actual' ? ' actual-scale' : '')}
+      data-point="snapshot"
+      title=${interactive.value ? 'Interactive KVM active: click, drag, scroll, or type directly on host' : 'Enlarge snapshot'}
+      onPointerDown=${onStagePointerDown}
+      onPointerUp=${onStagePointerUp}
+      onClick=${onStageClick}
+      onContextMenu=${interactive.value ? onStageClick : null}
+      onWheel=${interactive.value ? onStageWheel : null}
+      onKeyDown=${interactive.value ? onStageKeyDown : (e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go('preview') } })}>
+      <span class="sr">${interactive.value ? 'Interactive KVM screen for ' + d.name + ' · ' : 'Enlarge ' + d.name + ' snapshot · '}</span>
       <${Snapshot} d=${d} tag=${false} showAgentRing=${true} onCycleLcd=${id => go('cycleLcd', id)} />
-      <span class="stamp">${icon('expand', 15)}</span>
-    </button>
-    <div class="row caption">
+      <span class="stamp">${interactive.value ? 'Interactive' : icon('expand', 15)}</span>
+    </div>
+    <div class="row caption console-meta">
       ${detached && html`<button class="device-info compact-device-info" data-point="target" onClick=${() => go('info')}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('info', 14)}</button><span>·</span>`}
       <${Platform} d=${d} />
       <span>· ${caption(d)}${skuTag ? ' · ' + skuTag : ''}</span>
-      <button class="subtle lcd-pill" onClick=${() => go('cycleLcd', d.id)} title="Cycle physical JetKVM display page">LCD p${pageNum}/${totalPages}</button>
-      <button class="subtle lcd-pill" onClick=${() => go('lcd', d.id)} title="Inspect live physical JetKVM display (V)">Display</button>
-      ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
-        <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} disabled=${busyOp('jiggler')} title="Toggle USB Mouse Jiggler to prevent host sleep"
-          onClick=${() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled })}>${busyOp('jiggler') ? 'Saving…' : d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}</button>
-      `}
-      ${hasHeldHidKeys(d) && liveCtrl && html`
-        <button class="subtle lcd-pill warn-pill" disabled=${busyOp('releaseKeys')} title="Held USB HID keys detected — release all keys"
-          onClick=${() => go('releaseKeys', d.id)}>Release keys</button>
-      `}
+      <div class="console-pills">
+        <button class="subtle lcd-pill" onClick=${() => go('cycleLcd', d.id)} title="Cycle physical JetKVM display page">LCD p${pageNum}/${totalPages}</button>
+        <button class="subtle lcd-pill" onClick=${() => go('lcd', d.id)} title="Inspect live physical JetKVM display (V)">Display</button>
+        <button class="subtle lcd-pill" onClick=${() => go('openSettingsTab', { id: d.id, tab: 'media' })} title="Manage Virtual Media & TF card">${mountedCount ? 'Media (Mounted)' : 'Media'}</button>
+        ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
+          <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} disabled=${busyOp('jiggler')} title="Toggle USB Mouse Jiggler to prevent host sleep"
+            onClick=${() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled })}>${busyOp('jiggler') ? 'Saving…' : d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}</button>
+        `}
+        ${hasHeldHidKeys(d) && liveCtrl && html`
+          <button class="subtle lcd-pill warn-pill" disabled=${busyOp('releaseKeys')} title="Held USB HID keys detected — release all keys"
+            onClick=${() => go('releaseKeys', d.id)}>Release keys</button>
+        `}
+      </div>
+      ${prefs.showPressedKeys && lastInput.value && html`<span class="caption">· ${lastInput.value}</span>`}
       <span class="spacer"></span>
-      ${resDisplay}
+      ${resDisplay && html`<span class="console-res">${resDisplay}</span>`}
     </div>
     ${opErr
       ? html`<div class="row warning">${icon('warn')}<span>${opErr}</span><span class="spacer"></span><button class="subtle compact-btn" onClick=${() => go('clearOpError', d.id)}>Dismiss</button></div>`
@@ -230,7 +387,7 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
               <span class="caption">${mcpURL}</span>
               <span class="spacer"></span>
               <button class="link" onClick=${() => go('copy', mcpURL)}>${icon('copy', 13)} MCP URL</button>
-              ${hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Web UI ↗</button>`}
+              <button class="control compact-btn" onClick=${() => go('openSettingsTab', { id: d.id, tab: 'access' })}>Access…</button>
               <button class="control compact-btn" onClick=${() => go('settings', d.id)}>Token…</button>
             </div>
           </section>`
@@ -654,6 +811,7 @@ export function Sheet({
               ' · LCD p' + (((d.lcdPage || 0) % totalLcdPages) + 1) + '/' + totalLcdPages}</span>
           <span class="spacer"></span>
           ${d.isLive && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Live WebRTC</button>`}
+          <button class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>${icon('sliders', 13)} All settings</button>
           ${hasLiveTransport() && !route.value.detached && html`<button class="control compact-btn" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
           <button class="control compact-btn" onClick=${() => go('refreshOne')}>${icon('refresh', 14)} Refresh</button>
         </div>
@@ -682,8 +840,7 @@ export function Sheet({
           </div>`)}
         </div>
         <div class="row sheet-footer">
-          <button class="control compact-btn" onClick=${() => go('settings')}>JetKVM settings…</button>
-          ${d.isLive && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Open Web UI ↗</button>`}
+          <button class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>All device settings…</button>
           ${d.isLive && liveCtrl && (d.wolDevices || []).length > 0 && html`
             <button class="control compact-btn" disabled=${busyOp('wol')} title=${'Send Layer-2 Wake-on-LAN packet to ' + d.wolDevices[0].name}
               onClick=${() => go('sendWol', { id: d.id, mac: d.wolDevices[0].macAddress, broadcast: d.wolDevices[0].broadcastIP || '' })}>
@@ -886,10 +1043,12 @@ export function Sheet({
               value=${tokenInput.value} onInput=${e => { tokenInput.value = e.currentTarget.value }} />
           </label>
           <div class="row token-actions">
-            <span class="caption">Web UI → Settings → Agents and API</span>
+            <span class="caption">${d.tokenConfigured ? 'Full on-device configuration available in Command Center' : 'Paste jk_… Admin token or bootstrap first token'}</span>
             <span class="spacer"></span>
-            ${d.tokenConfigured && html`<button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>`}
-            ${hasLiveTransport() && html`<button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>${icon('launch', 12)} Open Web UI ↗</button>`}
+            ${d.tokenConfigured
+              ? html`<button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>`
+              : hasLiveTransport() && html`<button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Bootstrap token ↗</button>`}
+            <button type="button" class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
           </div>
           <label class="row form-row compact-form-row">Display name
             <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
@@ -955,6 +1114,7 @@ export function Sheet({
 
           <div class="row sheet-footer">
             <button class="control compact-btn" type="button" onClick=${done}>Cancel</button>
+            <button class="control compact-btn" type="button" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
             <span class="spacer"></span>
             <button class="primary compact-btn" type="submit">Save changes</button>
           </div>
