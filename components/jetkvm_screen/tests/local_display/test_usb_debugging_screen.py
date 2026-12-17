@@ -109,6 +109,11 @@ static lv_obj_t mark_obj, *qr_mark = &mark_obj;
 static lv_obj_t *items[5];
 static lv_obj_t *jetkvm_screen_regulatory_screen(void) { return NULL; }
 static uint8_t jetkvm_screen_activity_cycle_view_mode(void) { return 0; }
+static bool deck_view(void) { return false; }
+static bool deck_hold_eligible(void) { return false; }
+static void deck_hold_strip_show(bool holding) { (void)holding; }
+static void deck_hold_act(void) {}
+static bool deck_tap_act(int side) { (void)side; return false; }
 /* Advanced > Tailscale Only, which is on the page while its setting is on. */
 static bool s_tailscale_only;
 static lv_obj_t tailscale_btn;

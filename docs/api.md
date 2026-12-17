@@ -223,11 +223,11 @@ components/jetkvm_api/tests/test_api_reference.py --update
 <!-- methods:start -->
 ### View
 
-`getActivityState`, `getDeviceCapabilities`, `getDeviceHealth`, `getDeviceID`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
+`getActivityState`, `getDeviceCapabilities`, `getDeviceHealth`, `getDeviceID`, `getDisplayDeck`, `getJigglerState`, `getKeyboardLayout`, `getKeyboardLedState`, `getKeyboardTargetSystem`, `getKeyDownState`, `getLocalVersion`, `getStorageDownloadState`, `getStorageSpace`, `getUsbEmulationState`, `getUSBState`, `getVideoState`, `getVirtualMediaState`, `listStorageFiles`, `ping`
 
 ### Control
 
-`absMouseReport`, `cancelStorageDownload`, `checkMountUrl`, `getKeyboardMacros`, `getWakeOnLanDevices`, `guestClipboardGet`, `guestClipboardSet`, `keyboardReport`, `keypressReport`, `mountBuiltinInstaller`, `mountWithHTTP`, `mountWithStorage`, `relMouseReport`, `runKeyboardMacro`, `sendWOLMagicPacket`, `setJigglerState`, `startStorageDownload`, `unmountImage`, `wakeHost`, `wheelReport`
+`absMouseReport`, `cancelStorageDownload`, `checkMountUrl`, `getKeyboardMacros`, `getWakeOnLanDevices`, `guestClipboardGet`, `guestClipboardSet`, `keyboardReport`, `keypressReport`, `mountBuiltinInstaller`, `mountWithHTTP`, `mountWithStorage`, `relMouseReport`, `runKeyboardMacro`, `sendWOLMagicPacket`, `setDisplayDeck`, `setJigglerState`, `startStorageDownload`, `unmountImage`, `wakeHost`, `wheelReport`
 
 ### Admin
 

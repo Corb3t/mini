@@ -72,6 +72,12 @@ void jetkvm_control_set_default_local_display_context(const jetkvm_local_display
     s_default_local_display = context ? *context : (jetkvm_local_display_context_t){0};
 }
 
+jetkvm_display_deck_context_t s_default_display_deck;
+void jetkvm_control_set_default_display_deck_context(const jetkvm_display_deck_context_t *context)
+{
+    s_default_display_deck = context ? *context : (jetkvm_display_deck_context_t){0};
+}
+
 jetkvm_keyboard_layout_context_t s_default_keyboard_layout;
 jetkvm_edid_context_t s_default_edid;
 jetkvm_host_display_idle_context_t s_default_host_display_idle;
@@ -300,6 +306,8 @@ static const rpc_method_t s_rpc_methods[] = {
     { "getDisplayScheduleTimezones", rpc_get_display_schedule_timezones },
     { "setDisplayRotation", rpc_set_display_rotation },
     { "setDisplaySchedule", rpc_set_display_schedule },
+    { "getDisplayDeck", rpc_get_display_deck },
+    { "setDisplayDeck", rpc_set_display_deck },
     { "getKeyboardLayout", rpc_get_keyboard_layout },
     { "setKeyboardLayout", rpc_set_keyboard_layout },
     { "getKeyboardLayouts", rpc_get_keyboard_layouts },

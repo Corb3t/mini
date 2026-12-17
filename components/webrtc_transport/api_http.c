@@ -5,6 +5,7 @@
 
 #include "api_server.h"
 
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@
 #include "jetkvm_hid_input.h"
 #include "jetkvm_memory_policy.h"
 #include "jetkvm_screen.h"
+#include "jetkvm_screen_deck.h"
 #include "jetkvm_virtual_media.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
@@ -1724,6 +1726,39 @@ static void maybe_record_display_card_audit(
     api_wake_audit_flusher(false);
 }
 
+static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
+{
+    size_t pos = 0U;
+    if (cap < 4U) {
+        if (cap > 0U) buf[0] = '\0';
+        return;
+    }
+    buf[pos++] = '[';
+    const struct { uint8_t bit; const char *name; } entries[3] = {
+        { JETKVM_DECK_FAMILY_BIT_UNRAID, "\"unraid\"" },
+        { JETKVM_DECK_FAMILY_BIT_MAC, "\"mac\"" },
+        { JETKVM_DECK_FAMILY_BIT_BAMBU, "\"bambu\"" },
+    };
+    bool first = true;
+    for (size_t i = 0U; i < 3U; ++i) {
+        if ((fmask & entries[i].bit) == 0U) {
+            continue;
+        }
+        size_t n = strlen(entries[i].name);
+        if (pos + n + 3U >= cap) {
+            break;
+        }
+        if (!first) {
+            buf[pos++] = ',';
+        }
+        memcpy(buf + pos, entries[i].name, n);
+        pos += n;
+        first = false;
+    }
+    buf[pos++] = ']';
+    buf[pos] = '\0';
+}
+
 /* Handled outside s_queue so display widget pushes never occupy KVM/HID/MCP
  * worker slots and keep large structs off httpd's internal-RAM stack. */
 static esp_err_t api_display_card_handler(httpd_req_t *req)
@@ -1924,6 +1959,13 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_GetObjectItemCaseSensitive(root, "activate");
     bool req_activate =
         cJSON_IsBool(activate_top) ? cJSON_IsTrue(activate_top) : true;
+    const cJSON *force_act_top =
+        cJSON_GetObjectItemCaseSensitive(root, "forceActivate");
+    bool is_desk_hub_daemon =
+        strcasecmp(work->h_agent, "jetkvm-desk-hub") == 0;
+    bool req_force_activate =
+        cJSON_IsBool(force_act_top) ? cJSON_IsTrue(force_act_top) :
+                                      !is_desk_hub_daemon;
     if (kvm_busy && !req_activate) {
         cJSON_Delete(root);
         jetkvm_memory_policy_control_free(work);
@@ -1973,6 +2015,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         const cJSON *act_it =
             cJSON_GetObjectItemCaseSensitive(root, "activate");
         mt->activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
+        mt->force_activate = mt->activate && req_force_activate;
         if (!mt->use_local_mcp) {
             const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
             const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
@@ -2072,16 +2115,33 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_mac_telemetry(mt);
+        jetkvm_screen_deck_snapshot_t deck_snap;
+        jetkvm_screen_deck_get_snapshot(&deck_snap);
+        uint8_t active_v = deck_snap.active_slot < deck_snap.count ?
+                               deck_snap.order[deck_snap.active_slot] :
+                               JETKVM_DECK_VIEW_OVERVIEW;
+        uint8_t cur_native = jetkvm_deck_view_to_native_layout(active_v);
+        const char *view_kind =
+            cur_native != JETKVM_MAC_FACE_NONE ?
+                "mac_face" :
+                jetkvm_deck_view_slug(active_v);
         const char *active_name =
-            jetkvm_mac_face_name(jetkvm_screen_get_mac_face_layout());
+            jetkvm_mac_face_name(cur_native != JETKVM_MAC_FACE_NONE ?
+                                     cur_native :
+                                     mac_layout);
         if (active_name == NULL || active_name[0] == '\0') {
             active_name = "pulse";
         }
-        char ok_mac[128];
+        char fams_json[40];
+        format_deck_families_json(deck_snap.family_mask, fams_json,
+                                  sizeof(fams_json));
+        char ok_mac[240];
         int ok_len = snprintf(
             ok_mac, sizeof(ok_mac),
-            "{\"ok\":true,\"view\":\"mac_face\",\"layout\":\"%s\"}",
-            active_name);
+            "{\"ok\":true,\"view\":\"%s\",\"layout\":\"%s\",\"activeView\":\"%s\","
+            "\"deckRevision\":%" PRIu32 ",\"enabledFamilies\":%s}",
+            view_kind, active_name, jetkvm_deck_view_slug(active_v),
+            deck_snap.revision, fams_json);
         if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
             ok_len = (int)strlen(ok_mac);
         }
@@ -2133,6 +2193,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_GetObjectItemCaseSensitive(root, "activate");
     card->activate =
         cJSON_IsBool(activate_it) ? cJSON_IsTrue(activate_it) : true;
+    card->force_activate = card->activate && req_force_activate;
 
     const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
     if (cJSON_IsArray(bars)) {
@@ -2183,21 +2244,37 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
     portEXIT_CRITICAL(&s_lock);
     jetkvm_screen_set_desk_card(card);
+    jetkvm_screen_deck_snapshot_t deck_snap;
+    jetkvm_screen_deck_get_snapshot(&deck_snap);
+    uint8_t active_v = deck_snap.active_slot < deck_snap.count ?
+                           deck_snap.order[deck_snap.active_slot] :
+                           JETKVM_DECK_VIEW_DESK_CARD;
+    char fams_json[40];
+    format_deck_families_json(deck_snap.family_mask, fams_json,
+                              sizeof(fams_json));
+    char ok_json[200];
+    int ok_len = snprintf(
+        ok_json, sizeof(ok_json),
+        "{\"ok\":true,\"view\":\"desk_hub\",\"activeView\":\"%s\","
+        "\"deckRevision\":%" PRIu32 ",\"enabledFamilies\":%s}",
+        jetkvm_deck_view_slug(active_v), deck_snap.revision, fams_json);
+    if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_json)) {
+        ok_len = (int)strlen(ok_json);
+    }
 
     bool close_sock = kvm_busy || viewer_streaming;
-    static const char ok_json[] = "{\"ok\":true,\"view\":\"desk_hub\"}";
     api_set_json_headers(req, 200);
     if (close_sock) {
         (void)httpd_resp_set_hdr(req, "Connection", "close");
     }
-    (void)httpd_resp_send(req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
-    webrtc_activity_add_api_tx(sizeof(ok_json) - 1U);
+    (void)httpd_resp_send(req, ok_json, (ssize_t)ok_len);
+    webrtc_activity_add_api_tx((size_t)ok_len);
     if (activate) {
         int64_t end_us = esp_timer_get_time();
         uint32_t dur_ms =
             end_us > start_us ? (uint32_t)((end_us - start_us) / 1000LL) : 0U;
         maybe_record_display_card_audit(
-            &identity, ts, work, (uint32_t)received, sizeof(ok_json) - 1U,
+            &identity, ts, work, (uint32_t)received, (uint32_t)ok_len,
             dur_ms, dedup_title[0] != '\0' ? dedup_title : "desk_hub",
             "Updated Desk Hub display card");
     }

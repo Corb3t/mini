@@ -1225,6 +1225,14 @@ typedef struct {
 } jetkvm_local_display_context_t;
 void jetkvm_control_set_default_local_display_context(const jetkvm_local_display_context_t *context);
 
+typedef struct {
+    bool (*get_json)(void *result_cjson, void *ctx);
+    const char *(*set_json)(const void *params_cjson, void *result_cjson,
+                            bool *invalid_params, bool *conflict, void *ctx);
+    void *ctx;
+} jetkvm_display_deck_context_t;
+void jetkvm_control_set_default_display_deck_context(const jetkvm_display_deck_context_t *context);
+
 /* USB debugging (components/jetkvm_usb_debugging). get gives the stored
  * setting and whether the USB Serial/JTAG port is connected now; it returns
  * false when the setting cannot be read. set stores the setting and returns

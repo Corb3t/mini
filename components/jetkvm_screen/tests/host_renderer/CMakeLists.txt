@@ -30,6 +30,7 @@ add_library(jetkvm_ui STATIC
     "${COMPONENT_DIR}/jetkvm_screen_regulatory.c"
     "${COMPONENT_DIR}/jetkvm_screen_access_point.c"
     "${COMPONENT_DIR}/jetkvm_screen_activity.c"
+    "${COMPONENT_DIR}/jetkvm_screen_deck.c"
     "${COMPONENT_DIR}/jetkvm_screen_mac_faces.c"
     "${COMPONENT_DIR}/jetkvm_screen_homelab_faces.c"
     "${COMPONENT_DIR}/regulatory.c"
@@ -120,3 +121,6 @@ target_link_libraries(jetkvm_activity_screen_fit_test PRIVATE jetkvm_ui)
 
 add_executable(jetkvm_activity_showcase render_activity_showcase.c)
 target_link_libraries(jetkvm_activity_showcase PRIVATE jetkvm_ui)
+
+add_executable(jetkvm_deck_screen_test test_deck_screen.c)
+target_link_libraries(jetkvm_deck_screen_test PRIVATE jetkvm_ui)
