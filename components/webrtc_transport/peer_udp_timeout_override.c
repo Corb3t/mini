@@ -20,6 +20,7 @@
 #include "esp_timer.h"
 #include "esp_peer_udp_policy.h"
 
+#include "webrtc_activity.h"
 #include "webrtc_transport_private.h"
 
 static const char *TAG = "webrtc_udp_poll";
@@ -247,8 +248,14 @@ int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *udp_socket,
         return 0;
     }
     if (!poll) {
-        return __real_udp_socket_recvfrom_nowait(udp_socket, addr, buf, len,
-                                                 false);
+        int ret = __real_udp_socket_recvfrom_nowait(udp_socket, addr, buf, len,
+                                                    false);
+#ifdef ESP_PLATFORM
+        if (ret > 0) {
+            webrtc_activity_add_udp_rx((size_t)ret);
+        }
+#endif
+        return ret;
     }
     /* As esp_peer does: count the user before reading a descriptor that a
      * close may revoke, IPv4 first. */
@@ -262,6 +269,11 @@ int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *udp_socket,
     }
     atomic_fetch_sub(&udp_socket->user_count, 1);
     udp_socket_recvfrom_poll_complete(ret);
+#ifdef ESP_PLATFORM
+    if (ret > 0) {
+        webrtc_activity_add_udp_rx((size_t)ret);
+    }
+#endif
     return ret;
 }
 

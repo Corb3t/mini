@@ -72,3 +72,7 @@ bool rpc_get_video_log_status_adapter(char *output, size_t output_capacity,
 jetkvm_video_codec_change_result_t rpc_set_video_codec_preference(
     const char *codec, void *ctx);
 bool rpc_set_video_stream_paused_adapter(bool paused, void *ctx);
+bool rpc_get_activity_state_adapter(const void *params_cjson,
+                                    void *result_cjson, void *ctx);
+bool rpc_get_audit_ledger_adapter(const void *params_cjson,
+                                  void *result_cjson, void *ctx);

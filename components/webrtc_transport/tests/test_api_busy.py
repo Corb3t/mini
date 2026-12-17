@@ -34,6 +34,7 @@ stubs = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -117,6 +118,13 @@ static esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *req, const char *key,
 { (void)req; (void)key; (void)out; (void)size; assert(false); return ESP_FAIL; }
 static int httpd_req_to_sockfd(httpd_req_t *req) { (void)req; return 0; }
 static void webrtc_activity_add_api_rx(size_t bytes) { (void)bytes; }
+static void webrtc_activity_record_auth_denied(uint64_t now_ms, int64_t unix_sec,
+    const char *kind, uint16_t status, const char *source, const char *peer,
+    const char *h_agent, const char *h_model, const char *h_ua, const char *action)
+{
+    (void)now_ms; (void)unix_sec; (void)kind; (void)status; (void)source;
+    (void)peer; (void)h_agent; (void)h_model; (void)h_ua; (void)action;
+}
 static bool jetkvm_access_socket_through_tailscale(int fd) { (void)fd; return false; }
 static esp_err_t jetkvm_access_check_host(httpd_req_t *req) { (void)req; return ESP_OK; }
 static esp_err_t jetkvm_access_rejection_result(httpd_req_t *req) { (void)req; return ESP_FAIL; }

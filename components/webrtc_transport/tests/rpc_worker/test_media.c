@@ -169,6 +169,10 @@ jetkvm_usb_configuration_change_result_t rpc_set_usb_devices_adapter(
 jetkvm_usb_configuration_change_result_t rpc_set_usb_device_state_adapter(
     jetkvm_usb_device_t device, bool enabled, void *ctx)
 { (void)device; (void)enabled; (void)ctx; ++blocking_calls; return usb_result; }
+bool rpc_get_activity_state_adapter(const void *params, void *result, void *ctx)
+{ (void)params; (void)result; (void)ctx; ++blocking_calls; return true; }
+bool rpc_get_audit_ledger_adapter(const void *params, void *result, void *ctx)
+{ (void)params; (void)result; (void)ctx; ++blocking_calls; return true; }
 
 static const rpc_worker_origin_t origin = {
     .session_id = 7, .generation = 9, .stream_id = 11, .access_epoch = 5,

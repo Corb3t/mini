@@ -134,6 +134,12 @@ typedef struct {
     bool upload_metadata_cleanup_pending;
     char upload_metadata_path[sizeof(IMAGES_FOLDER) +
                               JETKVM_VIRTUAL_MEDIA_FILENAME_CAPACITY + 40U];
+    FIL audit_file;
+    bool audit_file_open;
+    bool audit_close_pending;
+    bool audit_segments_valid;
+    uint8_t audit_segment_count;
+    int64_t last_msc_io_us;
     char upload_id[JETKVM_VIRTUAL_MEDIA_UPLOAD_ID_CAPACITY];
     jetkvm_virtual_media_upload_owner_t upload_owner;
     jetkvm_virtual_media_upload_token_t upload_owner_token;
@@ -189,6 +195,7 @@ static const char *TAG = "jetkvm_virtual_media";
 static virtual_media_context_t s_ctx;
 static esp_err_t fat_result(FRESULT result);
 static esp_err_t close_idle_upload_locked(void);
+static esp_err_t service_audit_file_locked(void);
 
 #if JETKVM_TF_RMT_TRACE
 static void dump_tf_host_state(void)
@@ -2215,10 +2222,13 @@ jetkvm_virtual_media_format_result_t jetkvm_virtual_media_format_exfat(
         /* An upload without a writer and the upload identity files hold
          * FatFs objects of the old filesystem: close them first. */
         if (service_upload_metadata_locked() != ESP_OK ||
+            service_audit_file_locked() != ESP_OK ||
             close_idle_upload_locked() != ESP_OK) {
             unlock_context();
             return JETKVM_VIRTUAL_MEDIA_FORMAT_UPLOAD_ACTIVE;
         }
+        s_ctx.audit_segments_valid = false;
+        s_ctx.audit_segment_count = 0U;
         ESP_LOGW(TAG, "formatting the mounted TF card as exFAT; its files "
                       "are erased");
     } else {
@@ -2959,6 +2969,7 @@ esp_err_t jetkvm_virtual_media_read(uint32_t medium_generation,
     s_ctx.io_stats.lock_wait_us += lock_wait_us;
     s_ctx.io_stats.seek_us += seek_elapsed_us;
     s_ctx.io_stats.read_us += read_elapsed_us;
+    s_ctx.last_msc_io_us = esp_timer_get_time();
     if (read_error != ESP_OK || read_size != readable) {
         s_ctx.io_stats.errors++;
     }
@@ -3084,6 +3095,7 @@ esp_err_t jetkvm_virtual_media_write(uint32_t medium_generation,
     if (write_elapsed_us > s_ctx.write_io_stats.max_write_us) {
         s_ctx.write_io_stats.max_write_us = write_elapsed_us;
     }
+    s_ctx.last_msc_io_us = esp_timer_get_time();
     if (result != FR_OK || written != size) {
         ESP_LOGW(TAG,
                  "image write failed error=%s offset=%" PRIu64
@@ -4154,6 +4166,18 @@ static void remove_storage_locked(void)
     heap_caps_free(clear_upload_owner_locked());
     clear_upload_session_locked();
     clear_upload_metadata_tracking_locked();
+    if (s_ctx.audit_file_open) {
+        s_ctx.audit_file.flag = 0;
+        (void)f_close(&s_ctx.audit_file);
+        if (s_ctx.audit_file.buf != NULL) {
+            ff_memfree(s_ctx.audit_file.buf);
+            s_ctx.audit_file.buf = NULL;
+        }
+    }
+    s_ctx.audit_file_open = false;
+    s_ctx.audit_close_pending = false;
+    s_ctx.audit_segments_valid = false;
+    s_ctx.audit_segment_count = 0U;
     if (s_ctx.card != NULL) {
         /* Unmounting forgets the volume without a write and releases only
          * the TF slot: on the Wi-Fi board the controller stays with the
@@ -4169,6 +4193,7 @@ static void remove_storage_locked(void)
     memset(&s_ctx.image, 0, sizeof(s_ctx.image));
     memset(&s_ctx.upload, 0, sizeof(s_ctx.upload));
     memset(&s_ctx.upload_metadata, 0, sizeof(s_ctx.upload_metadata));
+    memset(&s_ctx.audit_file, 0, sizeof(s_ctx.audit_file));
     s_ctx.filesystem_mounted = false;
     s_ctx.card_present = false;
     s_ctx.card_generation++;
@@ -4260,8 +4285,75 @@ static void audit_segment_path(uint8_t drive, uint8_t segment, char *out,
     }
 }
 
+static esp_err_t service_audit_file_locked(void)
+{
+    if (!s_ctx.audit_file_open) {
+        return !s_ctx.audit_close_pending ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    if (!s_ctx.audit_close_pending) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    FRESULT close_result = f_close(&s_ctx.audit_file);
+    if (close_result != FR_OK) {
+        return fat_result(close_result);
+    }
+    s_ctx.audit_file_open = false;
+    s_ctx.audit_close_pending = false;
+    return ESP_OK;
+}
+
+static esp_err_t open_audit_file_locked(const char *path, BYTE mode)
+{
+    esp_err_t err = service_audit_file_locked();
+    if (err != ESP_OK) {
+        return err;
+    }
+    FRESULT fr = f_open(&s_ctx.audit_file, path, mode);
+    if (fr != FR_OK) {
+        return fat_result(fr);
+    }
+    s_ctx.audit_file_open = true;
+    s_ctx.audit_close_pending = false;
+    return ESP_OK;
+}
+
+static esp_err_t close_audit_file_locked(void)
+{
+    if (!s_ctx.audit_file_open) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_ctx.audit_close_pending = true;
+    FRESULT fr = f_close(&s_ctx.audit_file);
+    if (fr != FR_OK) {
+        return fat_result(fr);
+    }
+    s_ctx.audit_file_open = false;
+    s_ctx.audit_close_pending = false;
+    return ESP_OK;
+}
+
+/* Tasks with PSRAM stacks must still bounce FatFs sector I/O through
+ * internal DMA-capable SRAM. */
+static uint8_t *alloc_audit_dma_bounce(size_t *cap_out)
+{
+    static const size_t sizes[] = { 4096U, 1024U, 512U };
+    for (size_t i = 0U; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        uint8_t *buf = heap_caps_malloc(
+            sizes[i], MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        if (buf != NULL) {
+            *cap_out = sizes[i];
+            return buf;
+        }
+    }
+    *cap_out = 0U;
+    return NULL;
+}
+
 static uint8_t audit_count_segments_locked(void)
 {
+    if (s_ctx.audit_segments_valid) {
+        return s_ctx.audit_segment_count;
+    }
     uint8_t count = 0U;
     for (uint8_t seg = 0U; seg < 4U; ++seg) {
         char p[56];
@@ -4271,6 +4363,8 @@ static uint8_t audit_count_segments_locked(void)
             ++count;
         }
     }
+    s_ctx.audit_segment_count = count;
+    s_ctx.audit_segments_valid = true;
     return count;
 }
 
@@ -4296,17 +4390,34 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
     if (card_available != NULL) {
         *card_available = true;
     }
-    if (audit_upload_busy_locked()) {
+    int64_t now_us = esp_timer_get_time();
+    bool msc_recent = s_ctx.image_open &&
+                      s_ctx.source == JETKVM_VIRTUAL_MEDIA_SOURCE_STORAGE &&
+                      s_ctx.last_msc_io_us != 0 &&
+                      now_us >= s_ctx.last_msc_io_us &&
+                      (now_us - s_ctx.last_msc_io_us) < 500000LL;
+    if (audit_upload_busy_locked() || msc_recent) {
         unlock_context();
         return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t pend_err = service_audit_file_locked();
+    if (pend_err != ESP_OK) {
+        unlock_context();
+        return pend_err;
+    }
+
+    size_t chunk_cap = 0U;
+    uint8_t *chunk = alloc_audit_dma_bounce(&chunk_cap);
+    if (chunk == NULL) {
+        unlock_context();
+        return ESP_ERR_NO_MEM;
     }
 
     char path[56];
     audit_segment_path(s_ctx.drive, 0U, path, sizeof(path));
 
-    FIL file = { 0 };
-    FRESULT fr = f_open(&file, path, FA_OPEN_APPEND | FA_WRITE);
-    if (fr == FR_NO_PATH) {
+    esp_err_t open_err = open_audit_file_locked(path, FA_OPEN_APPEND | FA_WRITE);
+    if (open_err == ESP_ERR_NOT_FOUND) {
         char dir_root[24];
         char dir_audit[32];
         snprintf(dir_root, sizeof(dir_root), "%u:/jetkvm",
@@ -4318,17 +4429,27 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
             err = mkdir_if_missing(dir_audit);
         }
         if (err != ESP_OK) {
+            heap_caps_free(chunk);
             unlock_context();
             return err;
         }
-        fr = f_open(&file, path, FA_OPEN_APPEND | FA_WRITE);
+        open_err = open_audit_file_locked(path, FA_OPEN_APPEND | FA_WRITE);
     }
-    if (fr != FR_OK) {
+    if (open_err != ESP_OK) {
+        heap_caps_free(chunk);
         unlock_context();
-        return fat_result(fr);
+        return open_err;
     }
-    if (f_size(&file) > (FSIZE_t)(512U * 1024U)) {
-        (void)f_close(&file);
+    if (s_ctx.audit_segments_valid && s_ctx.audit_segment_count == 0U) {
+        s_ctx.audit_segment_count = 1U;
+    }
+    if (f_size(&s_ctx.audit_file) > (FSIZE_t)(512U * 1024U)) {
+        esp_err_t rot_close = close_audit_file_locked();
+        if (rot_close != ESP_OK) {
+            heap_caps_free(chunk);
+            unlock_context();
+            return rot_close;
+        }
         char oldest[56];
         audit_segment_path(s_ctx.drive, 3U, oldest, sizeof(oldest));
         (void)f_unlink(oldest);
@@ -4340,43 +4461,38 @@ esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
                                sizeof(dst_p));
             (void)f_rename(src_p, dst_p);
         }
-        memset(&file, 0, sizeof(file));
-        fr = f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE);
-        if (fr != FR_OK) {
+        s_ctx.audit_segments_valid = false;
+        open_err = open_audit_file_locked(path, FA_CREATE_ALWAYS | FA_WRITE);
+        if (open_err != ESP_OK) {
+            heap_caps_free(chunk);
             unlock_context();
-            return fat_result(fr);
+            return open_err;
         }
     }
 
-    /* Bounce through an internal-SRAM stack chunk so PSRAM audit buffers
-     * never pass unaligned lines straight to SDMMC DMA. */
-    uint8_t chunk[512];
+    FRESULT fr = FR_OK;
     size_t offset = 0U;
     while (fr == FR_OK && jsonl != NULL && offset < length) {
         size_t step = length - offset;
-        if (step > sizeof(chunk)) {
-            step = sizeof(chunk);
+        if (step > chunk_cap) {
+            step = chunk_cap;
         }
         memcpy(chunk, jsonl + offset, step);
         UINT written = 0U;
-        fr = f_write(&file, chunk, (UINT)step, &written);
+        fr = f_write(&s_ctx.audit_file, chunk, (UINT)step, &written);
         if (fr == FR_OK && written != (UINT)step) {
             fr = FR_DISK_ERR;
         }
         offset += step;
     }
-    if (fr == FR_OK && length > 0U) {
-        fr = f_sync(&file);
-    }
-    if (fr == FR_OK && file_bytes_out != NULL) {
-        *file_bytes_out = (uint64_t)f_size(&file);
-    }
-    FRESULT close_fr = f_close(&file);
-    if (fr == FR_OK) {
-        fr = close_fr;
+    uint64_t final_size = (uint64_t)f_size(&s_ctx.audit_file);
+    esp_err_t close_err = close_audit_file_locked();
+    heap_caps_free(chunk);
+    if (fr == FR_OK && close_err == ESP_OK && file_bytes_out != NULL) {
+        *file_bytes_out = final_size;
     }
     unlock_context();
-    return fat_result(fr);
+    return fr != FR_OK ? fat_result(fr) : close_err;
 }
 
 esp_err_t jetkvm_virtual_media_read_audit_tail(char *buf, size_t cap,
@@ -4384,97 +4500,10 @@ esp_err_t jetkvm_virtual_media_read_audit_tail(char *buf, size_t cap,
                                                uint64_t *file_bytes_out,
                                                bool *card_available)
 {
-    if (out_len != NULL) {
-        *out_len = 0U;
-    }
-    if (file_bytes_out != NULL) {
-        *file_bytes_out = 0U;
-    }
-    if (card_available != NULL) {
-        *card_available = false;
-    }
-    if (buf == NULL || cap < 2U) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    buf[0] = '\0';
-    if (s_ctx.mutex == NULL ||
-        xSemaphoreTake(s_ctx.mutex, pdMS_TO_TICKS(25U)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    if (!s_ctx.initialized || !s_ctx.card_present ||
-        !s_ctx.filesystem_mounted || s_ctx.drive >= FF_VOLUMES) {
-        unlock_context();
-        return ESP_ERR_NOT_FOUND;
-    }
-    if (card_available != NULL) {
-        *card_available = true;
-    }
-    if (audit_upload_busy_locked()) {
-        unlock_context();
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    char path[48];
-    snprintf(path, sizeof(path), "%u:/jetkvm/audit/activity.jsonl",
-             (unsigned)s_ctx.drive);
-    FIL file = { 0 };
-    FRESULT fr = f_open(&file, path, FA_READ);
-    if (fr == FR_NO_FILE || fr == FR_NO_PATH) {
-        unlock_context();
-        return ESP_OK;
-    }
-    if (fr != FR_OK) {
-        unlock_context();
-        return fat_result(fr);
-    }
-
-    FSIZE_t size = f_size(&file);
-    if (file_bytes_out != NULL) {
-        *file_bytes_out = (uint64_t)size;
-    }
-    size_t max_read = cap - 1U;
-    FSIZE_t start = size > (FSIZE_t)max_read ? size - (FSIZE_t)max_read : 0U;
-    if (start > 0U) {
-        fr = f_lseek(&file, start);
-    }
-    uint8_t chunk[512];
-    size_t total = 0U;
-    while (fr == FR_OK && total < max_read) {
-        size_t want = max_read - total;
-        if (want > sizeof(chunk)) {
-            want = sizeof(chunk);
-        }
-        UINT got = 0U;
-        fr = f_read(&file, chunk, (UINT)want, &got);
-        if (fr != FR_OK || got == 0U) {
-            break;
-        }
-        memcpy(buf + total, chunk, got);
-        total += got;
-    }
-    (void)f_close(&file);
-    unlock_context();
-    if (fr != FR_OK) {
-        buf[0] = '\0';
-        return fat_result(fr);
-    }
-    buf[total] = '\0';
-    if (start > 0U && total > 0U) {
-        char *nl = memchr(buf, '\n', total);
-        if (nl != NULL) {
-            size_t skip = (size_t)(nl - buf) + 1U;
-            total -= skip;
-            memmove(buf, buf + skip, total);
-            buf[total] = '\0';
-        } else {
-            total = 0U;
-            buf[0] = '\0';
-        }
-    }
-    if (out_len != NULL) {
-        *out_len = total;
-    }
-    return ESP_OK;
+    uint8_t segs = 0U;
+    return jetkvm_virtual_media_read_audit_segment(
+        0U, JETKVM_AUDIT_OFFSET_TAIL, buf, cap, out_len, file_bytes_out, &segs,
+        card_available);
 }
 
 esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
@@ -4518,14 +4547,18 @@ esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
         unlock_context();
         return ESP_ERR_INVALID_STATE;
     }
+    esp_err_t pend_err = service_audit_file_locked();
+    if (pend_err != ESP_OK) {
+        unlock_context();
+        return pend_err;
+    }
     if (seg_count_out != NULL) {
         *seg_count_out = audit_count_segments_locked();
     }
 
     char path[56];
     audit_segment_path(s_ctx.drive, segment, path, sizeof(path));
-    FIL file = { 0 };
-    FRESULT fr = f_open(&file, path, FA_READ);
+    FRESULT fr = f_open(&s_ctx.audit_file, path, FA_READ);
     if (fr == FR_NO_FILE || fr == FR_NO_PATH) {
         unlock_context();
         return ESP_OK;
@@ -4534,8 +4567,10 @@ esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
         unlock_context();
         return fat_result(fr);
     }
+    s_ctx.audit_file_open = true;
+    s_ctx.audit_close_pending = false;
 
-    FSIZE_t size = f_size(&file);
+    FSIZE_t size = f_size(&s_ctx.audit_file);
     if (seg_size_out != NULL) {
         *seg_size_out = (uint64_t)size;
     }
@@ -4545,33 +4580,40 @@ esp_err_t jetkvm_virtual_media_read_audit_segment(uint8_t segment,
         ((uint64_t)size > (uint64_t)max_read ? (uint64_t)size - (uint64_t)max_read : 0U) :
         offset;
     if (eff_offset >= (uint64_t)size) {
-        (void)f_close(&file);
+        esp_err_t cerr = close_audit_file_locked();
         unlock_context();
-        return ESP_OK;
+        return cerr;
+    }
+    size_t chunk_cap = 0U;
+    uint8_t *chunk = alloc_audit_dma_bounce(&chunk_cap);
+    if (chunk == NULL) {
+        (void)close_audit_file_locked();
+        unlock_context();
+        return ESP_ERR_NO_MEM;
     }
     if (eff_offset > 0U) {
-        fr = f_lseek(&file, (FSIZE_t)eff_offset);
+        fr = f_lseek(&s_ctx.audit_file, (FSIZE_t)eff_offset);
     }
-    uint8_t chunk[512];
     size_t total = 0U;
     while (fr == FR_OK && total < max_read) {
         size_t want = max_read - total;
-        if (want > sizeof(chunk)) {
-            want = sizeof(chunk);
+        if (want > chunk_cap) {
+            want = chunk_cap;
         }
         UINT got = 0U;
-        fr = f_read(&file, chunk, (UINT)want, &got);
+        fr = f_read(&s_ctx.audit_file, chunk, (UINT)want, &got);
         if (fr != FR_OK || got == 0U) {
             break;
         }
         memcpy(buf + total, chunk, got);
         total += got;
     }
-    (void)f_close(&file);
+    heap_caps_free(chunk);
+    esp_err_t close_err = close_audit_file_locked();
     unlock_context();
-    if (fr != FR_OK) {
+    if (fr != FR_OK || close_err != ESP_OK) {
         buf[0] = '\0';
-        return fat_result(fr);
+        return fr != FR_OK ? fat_result(fr) : close_err;
     }
     buf[total] = '\0';
     if (tail_mode && eff_offset > 0U && total > 0U) {

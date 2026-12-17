@@ -748,16 +748,15 @@ typedef struct {
  * token alike. The caller adds what belongs to the origin of the request:
  * the login activity, the Tailscale origin, the restart request, the HID
  * events and the API access methods. */
-static bool rpc_get_activity_state_json(const void *params_cjson,
-                                        void *result_cjson, void *unused)
+bool rpc_get_activity_state_adapter(const void *params_cjson,
+                                    void *result_cjson, void *ctx)
 {
-    (void)unused;
-    return webrtc_audit_build_activity_state_json((const cJSON *)params_cjson,
-                                                  (cJSON *)result_cjson);
+    return webrtc_audit_build_activity_state_json(
+        (const cJSON *)params_cjson, (cJSON *)result_cjson, ctx);
 }
 
-static bool rpc_get_audit_ledger_json(const void *params_cjson,
-                                      void *result_cjson, void *unused)
+bool rpc_get_audit_ledger_adapter(const void *params_cjson,
+                                  void *result_cjson, void *unused)
 {
     (void)unused;
     return webrtc_audit_build_ledger_json((const cJSON *)params_cjson,
@@ -852,9 +851,9 @@ static void rpc_context_build(transport_ctx_t *ctx,
     context->get_mac_address_settings = jetkvm_mac_address_settings_get;
     context->set_mac_address_settings = jetkvm_mac_address_settings_set;
     context->get_public_ip = jetkvm_cloud_public_ip_get;
-    context->get_activity_state_json = rpc_get_activity_state_json;
-    context->get_audit_ledger_json = rpc_get_audit_ledger_json;
-    context->activity_state_ctx = NULL;
+    context->get_activity_state_json = rpc_get_activity_state_adapter;
+    context->get_audit_ledger_json = rpc_get_audit_ledger_adapter;
+    context->activity_state_ctx = WEBRTC_AUDIT_CTX_PEER_LITE_ONLY;
     /* Methods that block (USB re-enumeration, HTTP(S), flash, the card
      * work of an upload's start) run on the RPC worker; here they only
      * report BUSY or unavailable. */
@@ -1894,13 +1893,17 @@ static jetkvm_keyboard_macro_run_result_t api_run_keyboard_macro(
 }
 
 jetkvm_control_result_t webrtc_api_rpc_dispatch(
-    const uint8_t *input, size_t size, bool through_tailscale, char *output,
-    size_t capacity, size_t *written, api_rpc_effects_t *effects)
+    const uint8_t *input, size_t size, bool through_tailscale, bool is_admin,
+    char *output, size_t capacity, size_t *written, api_rpc_effects_t *effects)
 {
     transport_ctx_t *ctx = webrtc_transport_context();
     rpc_context_storage_t storage;
     jetkvm_control_context_t context;
     rpc_context_build(ctx, &storage, &context);
+    context.get_activity_state_json = rpc_get_activity_state_adapter;
+    context.get_audit_ledger_json = rpc_get_audit_ledger_adapter;
+    context.activity_state_ctx =
+        is_admin ? WEBRTC_AUDIT_CTX_ADMIN : WEBRTC_AUDIT_CTX_RESTRICTED;
     context.session_through_tailscale = through_tailscale;
     context.request_reboot = api_request_reboot;
     context.request_reboot_ctx = effects;

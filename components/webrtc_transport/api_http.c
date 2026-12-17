@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "jetkvm_access.h"
 #include "jetkvm_hid_input.h"
@@ -39,6 +40,10 @@
 #define API_TASK_PRIORITY 4
 #define API_TASK_IDLE_MS 15000U
 #define API_BODY_TIMEOUT_US 10000000LL
+#define API_DISPLAY_CARD_BODY_MAX 8192U
+#define API_DISPLAY_CARD_TIMEOUT_US 1500000LL
+#define API_AUDIT_BG_STACK 6144U
+#define API_AUDIT_BG_INTERVAL_MS 5000U
 #define API_POINTER_EVENT_INTERVAL_US 50000LL
 #define API_SCREENSHOT_TIMEOUT_MS 500U
 #define API_RESTART_DELAY_MS 500U
@@ -53,7 +58,6 @@ typedef enum {
     API_ROUTE_SCREENSHOT,
     API_ROUTE_MCP,
     API_ROUTE_AUDIT_EXPORT,
-    API_ROUTE_DISPLAY_CARD,
 } api_route_t;
 
 typedef struct {
@@ -79,6 +83,11 @@ static bool s_task_running;
 static int64_t s_last_pointer_event_us;
 static int64_t s_last_audit_flush_ms;
 static bool s_sd_hydrated;
+static StaticSemaphore_t s_audit_io_mutex_buf;
+static SemaphoreHandle_t s_audit_io_mutex;
+static TaskHandle_t s_audit_task;
+static int64_t s_last_display_audit_ms;
+static char s_last_display_audit_key[64];
 static bool s_prev_state_valid;
 static bool s_prev_enabled;
 static bool s_prev_person_control;
@@ -239,23 +248,41 @@ static bool add_pointer(cJSON *params, const char *name,
                                 (double)point->pointer_y_ppm / 1000000.0);
 }
 
-static void api_try_hydrate_from_sd(void);
+static void api_try_hydrate_from_sd_locked(void);
+
+static void api_wake_audit_flusher(bool force_threshold)
+{
+    if (s_audit_task == NULL) {
+        return;
+    }
+    if (force_threshold || webrtc_activity_pending_audit_bytes() >= 3072U) {
+        (void)xTaskNotify(s_audit_task, 1U, eSetBits);
+    }
+}
 
 static void api_flush_audit(bool force)
 {
-    api_try_hydrate_from_sd();
+    if (s_audit_io_mutex == NULL ||
+        xSemaphoreTake(s_audit_io_mutex,
+                       force ? pdMS_TO_TICKS(1000U) : pdMS_TO_TICKS(50U)) !=
+            pdTRUE) {
+        return;
+    }
+    api_try_hydrate_from_sd_locked();
     int64_t now_ms = esp_timer_get_time() / 1000LL;
     size_t est = webrtc_activity_pending_audit_bytes();
     if (est == 0U ||
         (!force && est < 3072U && s_last_audit_flush_ms != 0 &&
          now_ms - s_last_audit_flush_ms < 5000LL)) {
+        xSemaphoreGive(s_audit_io_mutex);
         return;
     }
     char *buf = jetkvm_memory_policy_control_alloc(4096U);
     if (buf == NULL) {
+        xSemaphoreGive(s_audit_io_mutex);
         return;
     }
-    unsigned max_chunks = force ? 8U : 1U;
+    unsigned max_chunks = force ? 8U : 2U;
     for (unsigned c = 0U; c < max_chunks; ++c) {
         uint32_t lines = 0U;
         size_t pending = webrtc_activity_peek_audit(buf, 4096U, &lines);
@@ -280,9 +307,10 @@ static void api_flush_audit(bool force)
         }
     }
     jetkvm_memory_policy_control_free(buf);
+    xSemaphoreGive(s_audit_io_mutex);
 }
 
-static void api_try_hydrate_from_sd(void)
+static void api_try_hydrate_from_sd_locked(void)
 {
     if (s_sd_hydrated) {
         return;
@@ -311,6 +339,21 @@ static void api_try_hydrate_from_sd(void)
         webrtc_activity_set_sd_status(false, 0U, 0U);
     }
     jetkvm_memory_policy_control_free(buf);
+}
+
+static void audit_sd_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (s_audit_io_mutex != NULL && !s_sd_hydrated &&
+            xSemaphoreTake(s_audit_io_mutex, pdMS_TO_TICKS(100U)) == pdTRUE) {
+            api_try_hydrate_from_sd_locked();
+            xSemaphoreGive(s_audit_io_mutex);
+        }
+        api_flush_audit(false);
+        (void)xTaskNotifyWait(0U, UINT32_MAX, NULL,
+                              pdMS_TO_TICKS(API_AUDIT_BG_INTERVAL_MS));
+    }
 }
 
 void api_report_activity_ex(api_call_t *call, const char *action,
@@ -585,8 +628,9 @@ bool api_rpc_run(api_call_t *call, const char *request, size_t size,
         return call->worker.length > 0;
     }
     size_t written = 0;
+    bool is_admin = call->identity.role >= JETKVM_API_ROLE_ADMIN;
     if (webrtc_api_rpc_dispatch((const uint8_t *)request, size,
-                                call->through_tailscale, call->reply,
+                                call->through_tailscale, is_admin, call->reply,
                                 JETKVM_MEMORY_RPC_SCRATCH_BYTES, &written,
                                 &call->effects) !=
         JETKVM_CONTROL_RESPONSE_READY) {
@@ -1252,187 +1296,458 @@ static void parse_unraid_telemetry(const cJSON *src, jetkvm_unraid_telemetry_t *
     }
 }
 
-static void run_display_card(api_job_t *job, api_call_t *call)
+typedef struct {
+    union {
+        jetkvm_screen_mac_telemetry_t mt;
+        jetkvm_screen_desk_card_t card;
+    } u;
+    char h_agent[49];
+    char h_model[49];
+    char h_ua[65];
+    char peer[48];
+    char body[];
+} display_card_work_t;
+
+static void copy_opt_hdr_fast(httpd_req_t *req, const char *name, char *dst,
+                              size_t dst_cap)
 {
-    if (call->identity.role < JETKVM_API_ROLE_CONTROL) {
-        const jetkvm_api_error_t err = make_error(
-            403, -32001, "Control or Admin token required to update the local display.");
-        api_note_audit_detail(call, "display_card", "screen", "denied", 403U,
-                              "Role lacks display control");
-        api_send_error(job->req, NULL, &err, call);
+    if (dst == NULL || dst_cap == 0U || dst[0] != '\0') {
         return;
     }
-    cJSON *root = cJSON_ParseWithLength(job->body, job->body_size);
+    char tmp[128];
+    size_t len = httpd_req_get_hdr_value_len(req, name);
+    if (len == 0U || len >= sizeof(tmp)) {
+        return;
+    }
+    if (httpd_req_get_hdr_value_str(req, name, tmp, sizeof(tmp)) == ESP_OK) {
+        size_t n = strnlen(tmp, dst_cap - 1U);
+        memcpy(dst, tmp, n);
+        dst[n] = '\0';
+    }
+}
+
+static void peer_ip_fast(int sockfd, char *dst, size_t dst_cap)
+{
+    if (dst == NULL || dst_cap == 0U) {
+        return;
+    }
+    dst[0] = '\0';
+    if (sockfd < 0) {
+        return;
+    }
+    struct sockaddr_storage addr;
+    socklen_t addr_len = sizeof(addr);
+    if (getpeername(sockfd, (struct sockaddr *)&addr, &addr_len) != 0) {
+        return;
+    }
+    char raw[INET6_ADDRSTRLEN] = { 0 };
+    if (addr.ss_family == AF_INET) {
+        const struct sockaddr_in *in = (const struct sockaddr_in *)&addr;
+        (void)inet_ntop(AF_INET, &in->sin_addr, raw, sizeof(raw));
+    } else if (addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)&addr;
+        (void)inet_ntop(AF_INET6, &in6->sin6_addr, raw, sizeof(raw));
+    }
+    const char *src = strncasecmp(raw, "::ffff:", 7) == 0 ? raw + 7 : raw;
+    size_t n = strlen(src);
+    if (n >= dst_cap) {
+        n = dst_cap - 1U;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void maybe_record_display_card_audit(
+    const jetkvm_api_identity_t *identity, bool through_tailscale,
+    const display_card_work_t *work, uint32_t req_bytes, uint32_t resp_bytes,
+    uint32_t dur_ms, const char *dedup_target, const char *action)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000LL;
+    char key[64];
+    (void)snprintf(key, sizeof(key), "%.16s:%.40s", identity->id,
+                   dedup_target != NULL ? dedup_target : "");
+    bool skip = false;
+    portENTER_CRITICAL(&s_lock);
+    if (s_last_display_audit_ms != 0 &&
+        now_ms >= s_last_display_audit_ms &&
+        (now_ms - s_last_display_audit_ms) < 10000LL &&
+        strcmp(s_last_display_audit_key, key) == 0) {
+        skip = true;
+    } else {
+        s_last_display_audit_ms = now_ms > 0 ? now_ms : 1;
+        memcpy(s_last_display_audit_key, key, sizeof(s_last_display_audit_key));
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (skip) {
+        return;
+    }
+    webrtc_activity_record_t rec = {
+        .now_ms = (uint64_t)now_ms,
+        .unix_sec = (int64_t)time(NULL),
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .dur_ms = dur_ms,
+        .req_bytes = req_bytes,
+        .resp_bytes = resp_bytes,
+        .token_id = identity->id,
+        .token_name = identity->name,
+        .client = identity->client,
+        .role = jetkvm_api_role_name(identity->role),
+        .source = through_tailscale ? "tailscale" : "lan",
+        .peer = work->peer,
+        .header_agent = work->h_agent,
+        .header_model = work->h_model,
+        .header_ua = work->h_ua,
+        .tool = "display_card",
+        .target = "screen",
+        .action = action,
+        .is_input = false,
+        .in_flight = false,
+    };
+    (void)webrtc_activity_record(&rec, NULL);
+    api_wake_audit_flusher(false);
+}
+
+/* Handled outside s_queue so display widget pushes never occupy KVM/HID/MCP
+ * worker slots and keep large structs off httpd's internal-RAM stack. */
+static esp_err_t api_display_card_handler(httpd_req_t *req)
+{
+    if (jetkvm_access_check_host(req) != ESP_OK) {
+        return jetkvm_access_rejection_result(req);
+    }
+    int64_t start_us = esp_timer_get_time();
+    char authorization[160] = "Bearer -";
+    size_t length = httpd_req_get_hdr_value_len(req, "Authorization");
+    if (length == 0U) {
+        authorization[0] = '\0';
+    } else if (length < sizeof(authorization)) {
+        (void)httpd_req_get_hdr_value_str(req, "Authorization", authorization,
+                                          sizeof(authorization));
+    }
+    int sockfd = httpd_req_to_sockfd(req);
+    bool ts = jetkvm_access_socket_through_tailscale(sockfd);
+    jetkvm_api_identity_t identity;
+    jetkvm_api_error_t error;
+    if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
+        char peer[48] = { 0 };
+        peer_ip_fast(sockfd, peer, sizeof(peer));
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(start_us / 1000LL), (int64_t)time(NULL), "api",
+            (uint16_t)error.status, ts ? "tailscale" : "lan", peer, NULL, NULL,
+            NULL,
+            error.status == 401 ? "Invalid or missing API token" :
+                                  "API access denied");
+        api_wake_audit_flusher(false);
+        api_send_error(req, NULL, &error, NULL);
+        return ESP_OK;
+    }
+    if (identity.role < JETKVM_API_ROLE_CONTROL) {
+        char peer[48] = { 0 };
+        peer_ip_fast(sockfd, peer, sizeof(peer));
+        const jetkvm_api_error_t denied = make_error(
+            403, -32001,
+            "Control or Admin token required to update the local display.");
+        webrtc_activity_record_t rec = {
+            .now_ms = (uint64_t)(start_us / 1000LL),
+            .unix_sec = (int64_t)time(NULL),
+            .kind = "api",
+            .actor_type = "agent",
+            .outcome = "denied",
+            .status = 403U,
+            .token_id = identity.id,
+            .token_name = identity.name,
+            .client = identity.client,
+            .role = jetkvm_api_role_name(identity.role),
+            .source = ts ? "tailscale" : "lan",
+            .peer = peer,
+            .tool = "display_card",
+            .target = "screen",
+            .action = "Role lacks display control",
+            .is_input = false,
+            .in_flight = false,
+        };
+        (void)webrtc_activity_record(&rec, NULL);
+        api_wake_audit_flusher(false);
+        api_send_error(req, NULL, &denied, NULL);
+        return ESP_OK;
+    }
+    if (req->content_len == 0U || req->content_len > API_DISPLAY_CARD_BODY_MAX) {
+        const jetkvm_api_error_t bad = make_error(
+            400, -32700,
+            "Send a JSON object (up to 8 KiB) describing the display card.");
+        api_send_error(req, NULL, &bad, NULL);
+        return ESP_OK;
+    }
+    display_card_work_t *work = jetkvm_memory_policy_control_alloc(
+        sizeof(*work) + req->content_len + 1U);
+    if (work == NULL) {
+        const jetkvm_api_error_t oom = make_error(
+            503, -32603,
+            "The JetKVM has no memory free for this call. Try again.");
+        api_send_error(req, NULL, &oom, NULL);
+        return ESP_OK;
+    }
+    memset(work, 0, sizeof(*work));
+    peer_ip_fast(sockfd, work->peer, sizeof(work->peer));
+    copy_opt_hdr_fast(req, "X-Agent-Name", work->h_agent, sizeof(work->h_agent));
+    copy_opt_hdr_fast(req, "X-MCP-Agent", work->h_agent, sizeof(work->h_agent));
+    copy_opt_hdr_fast(req, "X-JetKVM-Agent", work->h_agent,
+                      sizeof(work->h_agent));
+    copy_opt_hdr_fast(req, "X-Agent-Model", work->h_model,
+                      sizeof(work->h_model));
+    copy_opt_hdr_fast(req, "X-JetKVM-Model", work->h_model,
+                      sizeof(work->h_model));
+    copy_opt_hdr_fast(req, "X-Model", work->h_model, sizeof(work->h_model));
+    copy_opt_hdr_fast(req, "User-Agent", work->h_ua, sizeof(work->h_ua));
+
+    int64_t deadline = esp_timer_get_time() + API_DISPLAY_CARD_TIMEOUT_US;
+    size_t received = 0U;
+    while (received < req->content_len) {
+        int ret = httpd_req_recv(req, work->body + received,
+                                 req->content_len - received);
+        if (ret > 0) {
+            received += (size_t)ret;
+        }
+        if ((ret <= 0 && ret != HTTPD_SOCK_ERR_TIMEOUT) ||
+            (received < req->content_len && esp_timer_get_time() >= deadline)) {
+            jetkvm_memory_policy_control_free(work);
+            return ESP_FAIL;
+        }
+    }
+    work->body[received] = '\0';
+    webrtc_activity_add_api_rx(received);
+
+    cJSON *root = cJSON_ParseWithLength(work->body, received);
     if (!cJSON_IsObject(root)) {
         cJSON_Delete(root);
+        jetkvm_memory_policy_control_free(work);
         const jetkvm_api_error_t err = make_error(
             400, -32700, "Send a JSON object describing the desk card.");
-        api_send_error(job->req, NULL, &err, call);
-        return;
+        api_send_error(req, NULL, &err, NULL);
+        return ESP_OK;
     }
 
     const cJSON *layout_item = cJSON_GetObjectItemCaseSensitive(root, "layout");
-    const uint8_t mac_layout = cJSON_IsString(layout_item) && layout_item->valuestring != NULL
-        ? jetkvm_mac_face_from_name(layout_item->valuestring)
-        : JETKVM_MAC_FACE_NONE;
+    uint8_t mac_layout = JETKVM_MAC_FACE_NONE;
+    if (layout_item != NULL) {
+        if (!cJSON_IsString(layout_item) || layout_item->valuestring == NULL) {
+            cJSON_Delete(root);
+            jetkvm_memory_policy_control_free(work);
+            const jetkvm_api_error_t err =
+                make_error(400, -32602, "Display layout must be a string.");
+            api_send_error(req, NULL, &err, NULL);
+            return ESP_OK;
+        }
+        if (layout_item->valuestring[0] != '\0' &&
+            strcmp(layout_item->valuestring, "none") != 0) {
+            mac_layout = jetkvm_mac_face_from_name(layout_item->valuestring);
+            if (mac_layout == JETKVM_MAC_FACE_NONE) {
+                cJSON_Delete(root);
+                jetkvm_memory_policy_control_free(work);
+                const jetkvm_api_error_t err =
+                    make_error(400, -32602, "Unknown display layout.");
+                api_send_error(req, NULL, &err, NULL);
+                return ESP_OK;
+            }
+        }
+    }
+
     if (mac_layout != JETKVM_MAC_FACE_NONE) {
         const cJSON *src = cJSON_GetObjectItemCaseSensitive(root, "telemetry");
         if (!cJSON_IsObject(src)) {
             src = root;
         }
-        jetkvm_screen_mac_telemetry_t mt = { 0 };
-        mt.layout = mac_layout;
+        jetkvm_screen_mac_telemetry_t *mt = &work->u.mt;
+        mt->layout = mac_layout;
         const cJSON *miss = cJSON_GetObjectItemCaseSensitive(src, "missing");
-        mt.missing = cJSON_IsBool(miss) && cJSON_IsTrue(miss);
+        mt->missing = cJSON_IsBool(miss) && cJSON_IsTrue(miss);
         const cJSON *tag_it = cJSON_GetObjectItemCaseSensitive(root, "tag");
-        mt.use_local_mcp = !(cJSON_IsString(tag_it) && tag_it->valuestring != NULL &&
-                             strcmp(tag_it->valuestring, "SIM") == 0);
+        mt->use_local_mcp =
+            !(cJSON_IsString(tag_it) && tag_it->valuestring != NULL &&
+              strcmp(tag_it->valuestring, "SIM") == 0);
         const cJSON *ttl_it = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
-        mt.ttl_sec = (cJSON_IsNumber(ttl_it) && ttl_it->valueint >= 5 && ttl_it->valueint <= 3600)
-            ? (uint16_t)ttl_it->valueint : 30U;
-        const cJSON *act_it = cJSON_GetObjectItemCaseSensitive(root, "activate");
-        mt.activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
-        if (!mt.use_local_mcp) {
+        mt->ttl_sec = (cJSON_IsNumber(ttl_it) && ttl_it->valueint >= 5 &&
+                       ttl_it->valueint <= 3600) ?
+                          (uint16_t)ttl_it->valueint :
+                          30U;
+        const cJSON *act_it =
+            cJSON_GetObjectItemCaseSensitive(root, "activate");
+        mt->activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
+        if (!mt->use_local_mcp) {
             const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
             const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
-            const cJSON *sess_it = cJSON_GetObjectItemCaseSensitive(src, "sessions");
-            const cJSON *stale_it = cJSON_GetObjectItemCaseSensitive(src, "stale");
-            if (hdmi_it != NULL || usb_it != NULL || sess_it != NULL || stale_it != NULL) {
-                mt.port_status_set = true;
-                mt.hdmi_state = cJSON_IsBool(hdmi_it) ? (cJSON_IsTrue(hdmi_it) ? 1 : 0) : -1;
-                mt.usb_state = cJSON_IsBool(usb_it) ? (cJSON_IsTrue(usb_it) ? 1 : 0) : -1;
+            const cJSON *sess_it =
+                cJSON_GetObjectItemCaseSensitive(src, "sessions");
+            const cJSON *stale_it =
+                cJSON_GetObjectItemCaseSensitive(src, "stale");
+            if (hdmi_it != NULL || usb_it != NULL || sess_it != NULL ||
+                stale_it != NULL) {
+                mt->port_status_set = true;
+                mt->hdmi_state =
+                    cJSON_IsBool(hdmi_it) ? (cJSON_IsTrue(hdmi_it) ? 1 : 0) : -1;
+                mt->usb_state =
+                    cJSON_IsBool(usb_it) ? (cJSON_IsTrue(usb_it) ? 1 : 0) : -1;
                 if (cJSON_IsNumber(sess_it) && sess_it->valueint >= 0) {
                     int sv = sess_it->valueint;
-                    mt.sessions = (int16_t)(sv > 99 ? 99 : sv);
+                    mt->sessions = (int16_t)(sv > 99 ? 99 : sv);
                 } else {
-                    mt.sessions = -1;
+                    mt->sessions = -1;
                 }
                 if (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
                     strcmp(stale_it->valuestring, "offline") == 0) {
-                    mt.link_issue = JETKVM_LINK_ISSUE_OFFLINE;
+                    mt->link_issue = JETKVM_LINK_ISSUE_OFFLINE;
                 } else if ((cJSON_IsBool(stale_it) && cJSON_IsTrue(stale_it)) ||
-                           (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
+                           (cJSON_IsString(stale_it) &&
+                            stale_it->valuestring != NULL &&
                             strcmp(stale_it->valuestring, "stale") == 0)) {
-                    mt.link_issue = JETKVM_LINK_ISSUE_STALE;
+                    mt->link_issue = JETKVM_LINK_ISSUE_STALE;
                 } else {
-                    mt.link_issue = JETKVM_LINK_ISSUE_NONE;
+                    mt->link_issue = JETKVM_LINK_ISSUE_NONE;
                 }
             }
         }
         if (jetkvm_is_bambu_face(mac_layout)) {
-            parse_bambu_telemetry(src, &mt.bambu);
+            parse_bambu_telemetry(src, &mt->bambu);
         } else if (jetkvm_is_unraid_face(mac_layout)) {
-            parse_unraid_telemetry(src, &mt.unraid);
+            parse_unraid_telemetry(src, &mt->unraid);
         } else {
             const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(src, "cpu");
             if (cJSON_IsNumber(cpu_it)) {
                 int v = cpu_it->valueint;
-                mt.cpu = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
+                mt->cpu = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
             }
             const cJSON *ram_it = cJSON_GetObjectItemCaseSensitive(src, "ram");
             if (cJSON_IsNumber(ram_it)) {
                 int v = ram_it->valueint;
-                mt.ram = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
+                mt->ram = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
             }
             const cJSON *dn_it = cJSON_GetObjectItemCaseSensitive(src, "down");
             if (cJSON_IsNumber(dn_it) && dn_it->valuedouble > 0.0) {
-                mt.down_tenths = clamp_tenths_u16(dn_it->valuedouble);
+                mt->down_tenths = clamp_tenths_u16(dn_it->valuedouble);
             }
             const cJSON *up_it = cJSON_GetObjectItemCaseSensitive(src, "up");
             if (cJSON_IsNumber(up_it) && up_it->valuedouble > 0.0) {
-                mt.up_tenths = clamp_tenths_u16(up_it->valuedouble);
+                mt->up_tenths = clamp_tenths_u16(up_it->valuedouble);
             }
-            const cJSON *ag_it = cJSON_GetObjectItemCaseSensitive(src, "agents");
+            const cJSON *ag_it =
+                cJSON_GetObjectItemCaseSensitive(src, "agents");
             if (cJSON_IsNumber(ag_it) && ag_it->valueint > 0) {
-                mt.agents = (uint8_t)(ag_it->valueint > 99 ? 99 : ag_it->valueint);
+                mt->agents =
+                    (uint8_t)(ag_it->valueint > 99 ? 99 : ag_it->valueint);
             }
             const cJSON *ca_it = cJSON_GetObjectItemCaseSensitive(src, "calls");
             if (cJSON_IsNumber(ca_it) && ca_it->valueint > 0) {
-                mt.calls = (uint16_t)(ca_it->valueint > 9999 ? 9999 : ca_it->valueint);
+                mt->calls =
+                    (uint16_t)(ca_it->valueint > 9999 ? 9999 : ca_it->valueint);
             }
-            const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
+            const cJSON *hist =
+                cJSON_GetObjectItemCaseSensitive(src, "history");
             if (cJSON_IsObject(hist)) {
                 const cJSON *hc = cJSON_GetObjectItemCaseSensitive(hist, "cpu");
                 const cJSON *hr = cJSON_GetObjectItemCaseSensitive(hist, "ram");
-                const cJSON *hd = cJSON_GetObjectItemCaseSensitive(hist, "down");
+                const cJSON *hd =
+                    cJSON_GetObjectItemCaseSensitive(hist, "down");
                 const cJSON *hu = cJSON_GetObjectItemCaseSensitive(hist, "up");
-                const cJSON *ha = cJSON_GetObjectItemCaseSensitive(hist, "agents");
-                const cJSON *hl = cJSON_GetObjectItemCaseSensitive(hist, "calls");
+                const cJSON *ha =
+                    cJSON_GetObjectItemCaseSensitive(hist, "agents");
+                const cJSON *hl =
+                    cJSON_GetObjectItemCaseSensitive(hist, "calls");
                 int n = cJSON_IsArray(hc) ? cJSON_GetArraySize(hc) : 0;
-                if (n > (int)JETKVM_MAC_HIST_LEN) n = (int)JETKVM_MAC_HIST_LEN;
-                mt.hist_count = (uint8_t)(n > 0 ? n : 0);
+                if (n > (int)JETKVM_MAC_HIST_LEN) {
+                    n = (int)JETKVM_MAC_HIST_LEN;
+                }
+                mt->hist_count = (uint8_t)(n > 0 ? n : 0);
                 for (int i = 0; i < n; ++i) {
                     const cJSON *x;
                     x = cJSON_IsArray(hc) ? cJSON_GetArrayItem(hc, i) : NULL;
-                    int cv = cJSON_IsNumber(x) ? x->valueint : mt.cpu;
-                    mt.hist_cpu[i] = (uint8_t)(cv < 0 ? 0 : (cv > 100 ? 100 : cv));
+                    int cv = cJSON_IsNumber(x) ? x->valueint : mt->cpu;
+                    mt->hist_cpu[i] =
+                        (uint8_t)(cv < 0 ? 0 : (cv > 100 ? 100 : cv));
                     x = cJSON_IsArray(hr) ? cJSON_GetArrayItem(hr, i) : NULL;
-                    int rv = cJSON_IsNumber(x) ? x->valueint : mt.ram;
-                    mt.hist_ram[i] = (uint8_t)(rv < 0 ? 0 : (rv > 100 ? 100 : rv));
+                    int rv = cJSON_IsNumber(x) ? x->valueint : mt->ram;
+                    mt->hist_ram[i] =
+                        (uint8_t)(rv < 0 ? 0 : (rv > 100 ? 100 : rv));
                     x = cJSON_IsArray(hd) ? cJSON_GetArrayItem(hd, i) : NULL;
-                    mt.hist_down_tenths[i] = cJSON_IsNumber(x) ? clamp_tenths_u16(x->valuedouble) : 0U;
+                    mt->hist_down_tenths[i] = cJSON_IsNumber(x) ?
+                                                  clamp_tenths_u16(x->valuedouble) :
+                                                  0U;
                     x = cJSON_IsArray(hu) ? cJSON_GetArrayItem(hu, i) : NULL;
-                    mt.hist_up_tenths[i] = cJSON_IsNumber(x) ? clamp_tenths_u16(x->valuedouble) : 0U;
+                    mt->hist_up_tenths[i] = cJSON_IsNumber(x) ?
+                                                clamp_tenths_u16(x->valuedouble) :
+                                                0U;
                     x = cJSON_IsArray(ha) ? cJSON_GetArrayItem(ha, i) : NULL;
-                    int av = cJSON_IsNumber(x) ? x->valueint : mt.agents;
-                    mt.hist_agents[i] = (uint8_t)(av < 0 ? 0 : (av > 99 ? 99 : av));
+                    int av = cJSON_IsNumber(x) ? x->valueint : mt->agents;
+                    mt->hist_agents[i] =
+                        (uint8_t)(av < 0 ? 0 : (av > 99 ? 99 : av));
                     x = cJSON_IsArray(hl) ? cJSON_GetArrayItem(hl, i) : NULL;
                     int lv = cJSON_IsNumber(x) ? x->valueint : 0;
-                    mt.hist_calls[i] = (uint8_t)(lv < 0 ? 0 : (lv > 255 ? 255 : lv));
+                    mt->hist_calls[i] =
+                        (uint8_t)(lv < 0 ? 0 : (lv > 255 ? 255 : lv));
                 }
             }
         }
+        bool activate = mt->activate;
         cJSON_Delete(root);
-        jetkvm_screen_set_mac_telemetry(&mt);
-        const char *active_name = jetkvm_mac_face_name(jetkvm_screen_get_mac_face_layout());
+        jetkvm_screen_set_mac_telemetry(mt);
+        const char *active_name =
+            jetkvm_mac_face_name(jetkvm_screen_get_mac_face_layout());
         if (active_name == NULL || active_name[0] == '\0') {
             active_name = "pulse";
         }
         char ok_mac[128];
-        int ok_len = snprintf(ok_mac, sizeof(ok_mac),
-                              "{\"ok\":true,\"view\":\"mac_face\",\"layout\":\"%s\"}",
-                              active_name);
+        int ok_len = snprintf(
+            ok_mac, sizeof(ok_mac),
+            "{\"ok\":true,\"view\":\"mac_face\",\"layout\":\"%s\"}",
+            active_name);
         if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
             ok_len = (int)strlen(ok_mac);
         }
-        (void)httpd_resp_set_status(job->req, "200 OK");
-        (void)httpd_resp_set_type(job->req, "application/json");
-        (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
-        (void)httpd_resp_send(job->req, ok_mac, (ssize_t)ok_len);
-        api_add_resp_bytes(call, (size_t)ok_len);
-        if (mt.activate) {
-            api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
-                                  "Updated Mac telemetry display face");
+        api_set_json_headers(req, 200);
+        (void)httpd_resp_send(req, ok_mac, (ssize_t)ok_len);
+        webrtc_activity_add_api_tx((size_t)ok_len);
+        if (activate) {
+            int64_t end_us = esp_timer_get_time();
+            uint32_t dur_ms = end_us > start_us ?
+                                  (uint32_t)((end_us - start_us) / 1000LL) :
+                                  0U;
+            maybe_record_display_card_audit(
+                &identity, ts, work, (uint32_t)received, (uint32_t)ok_len,
+                dur_ms, active_name, "Updated Mac telemetry display face");
         }
-        return;
+        jetkvm_memory_policy_control_free(work);
+        return ESP_OK;
     }
 
-    jetkvm_screen_desk_card_t card = { 0 };
-    copy_json_str(root, "title", card.title, sizeof(card.title));
-    copy_json_str(root, "tag", card.tag, sizeof(card.tag));
-    copy_json_str(root, "value", card.value, sizeof(card.value));
+    jetkvm_screen_desk_card_t *card = &work->u.card;
+    copy_json_str(root, "title", card->title, sizeof(card->title));
+    copy_json_str(root, "tag", card->tag, sizeof(card->tag));
+    copy_json_str(root, "value", card->value, sizeof(card->value));
 
     const cJSON *tone = cJSON_GetObjectItemCaseSensitive(root, "tone");
     if (cJSON_IsNumber(tone) && tone->valueint >= 1 && tone->valueint <= 5) {
-        card.tone = (uint8_t)tone->valueint;
+        card->tone = (uint8_t)tone->valueint;
     } else {
-        card.tone = 2U;
+        card->tone = 2U;
     }
 
     const cJSON *ttl = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
     if (cJSON_IsNumber(ttl) && ttl->valueint >= 5 && ttl->valueint <= 3600) {
-        card.ttl_sec = (uint16_t)ttl->valueint;
+        card->ttl_sec = (uint16_t)ttl->valueint;
     } else {
-        card.ttl_sec = 30U;
+        card->ttl_sec = 30U;
     }
 
     const cJSON *age = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
     if (cJSON_IsNumber(age) && age->valueint >= 0 && age->valueint <= 604800) {
-        card.age_sec = (uint32_t)age->valueint;
+        card->age_sec = (uint32_t)age->valueint;
     }
 
-    const cJSON *activate = cJSON_GetObjectItemCaseSensitive(root, "activate");
-    card.activate = cJSON_IsBool(activate) ? cJSON_IsTrue(activate) : true;
+    const cJSON *activate_it =
+        cJSON_GetObjectItemCaseSensitive(root, "activate");
+    card->activate =
+        cJSON_IsBool(activate_it) ? cJSON_IsTrue(activate_it) : true;
 
     const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
     if (cJSON_IsArray(bars)) {
@@ -1443,11 +1758,15 @@ static void run_display_card(api_job_t *job, api_call_t *call)
         for (int i = 0; i < n; ++i) {
             const cJSON *b = cJSON_GetArrayItem(bars, i);
             int v = cJSON_IsNumber(b) ? b->valueint : 0;
-            if (v < 0) v = 0;
-            if (v > 100) v = 100;
-            card.bars[i] = (uint8_t)v;
+            if (v < 0) {
+                v = 0;
+            }
+            if (v > 100) {
+                v = 100;
+            }
+            card->bars[i] = (uint8_t)v;
         }
-        card.bar_count = (uint8_t)(n > 0 ? n : 0);
+        card->bar_count = (uint8_t)(n > 0 ? n : 0);
     }
 
     const cJSON *rows = cJSON_GetObjectItemCaseSensitive(root, "rows");
@@ -1465,33 +1784,44 @@ static void run_display_card(api_job_t *job, api_call_t *call)
             const cJSON *k = cJSON_GetArrayItem(pair, 0);
             const cJSON *v = cJSON_GetArrayItem(pair, 1);
             if (cJSON_IsString(k) && k->valuestring != NULL) {
-                size_t kn = strnlen(k->valuestring, sizeof(card.row_keys[out_i]) - 1U);
-                memcpy(card.row_keys[out_i], k->valuestring, kn);
-                card.row_keys[out_i][kn] = '\0';
+                size_t kn =
+                    strnlen(k->valuestring, sizeof(card->row_keys[out_i]) - 1U);
+                memcpy(card->row_keys[out_i], k->valuestring, kn);
+                card->row_keys[out_i][kn] = '\0';
             }
             if (cJSON_IsString(v) && v->valuestring != NULL) {
-                size_t vn = strnlen(v->valuestring, sizeof(card.row_vals[out_i]) - 1U);
-                memcpy(card.row_vals[out_i], v->valuestring, vn);
-                card.row_vals[out_i][vn] = '\0';
+                size_t vn =
+                    strnlen(v->valuestring, sizeof(card->row_vals[out_i]) - 1U);
+                memcpy(card->row_vals[out_i], v->valuestring, vn);
+                card->row_vals[out_i][vn] = '\0';
             }
             out_i++;
         }
-        card.row_count = out_i;
+        card->row_count = out_i;
     }
 
+    bool activate = card->activate;
+    char dedup_title[28];
+    memcpy(dedup_title, card->title, sizeof(dedup_title));
+    dedup_title[sizeof(dedup_title) - 1U] = '\0';
     cJSON_Delete(root);
-    jetkvm_screen_set_desk_card(&card);
+    jetkvm_screen_set_desk_card(card);
 
     static const char ok_json[] = "{\"ok\":true,\"view\":\"desk_hub\"}";
-    (void)httpd_resp_set_status(job->req, "200 OK");
-    (void)httpd_resp_set_type(job->req, "application/json");
-    (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
-    (void)httpd_resp_send(job->req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
-    api_add_resp_bytes(call, sizeof(ok_json) - 1U);
-    if (card.activate) {
-        api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
-                              "Updated Desk Hub display card");
+    api_set_json_headers(req, 200);
+    (void)httpd_resp_send(req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
+    webrtc_activity_add_api_tx(sizeof(ok_json) - 1U);
+    if (activate) {
+        int64_t end_us = esp_timer_get_time();
+        uint32_t dur_ms =
+            end_us > start_us ? (uint32_t)((end_us - start_us) / 1000LL) : 0U;
+        maybe_record_display_card_audit(
+            &identity, ts, work, (uint32_t)received, sizeof(ok_json) - 1U,
+            dur_ms, dedup_title[0] != '\0' ? dedup_title : "desk_hub",
+            "Updated Desk Hub display card");
     }
+    jetkvm_memory_policy_control_free(work);
+    return ESP_OK;
 }
 
 static void free_job(api_job_t *job)
@@ -1534,7 +1864,6 @@ static void run_job(api_job_t *job, api_call_t *call)
         memcpy(call->audit_kind, kind, strlen(kind) + 1U);
         call->effects = (api_rpc_effects_t) { 0 };
         call->worker_held = false;
-        api_try_hydrate_from_sd();
         switch (job->route) {
         case API_ROUTE_RPC:
             run_rpc(job, call);
@@ -1547,9 +1876,6 @@ static void run_job(api_job_t *job, api_call_t *call)
             break;
         case API_ROUTE_AUDIT_EXPORT:
             run_audit_export(job, call);
-            break;
-        case API_ROUTE_DISPLAY_CARD:
-            run_display_card(job, call);
             break;
         }
         int64_t end_us = esp_timer_get_time();
@@ -1601,9 +1927,9 @@ static void run_job(api_job_t *job, api_call_t *call)
             };
             (void)webrtc_activity_record(&rec, NULL);
         }
-        api_flush_audit(false);
     }
     (void)httpd_req_async_handler_complete(job->req);
+    api_wake_audit_flusher(false);
     free_job(job);
     jetkvm_api_flush_last_used();
     if (call) {
@@ -1634,7 +1960,7 @@ static void api_task(void *arg)
             run_job(job, call);
             continue;
         }
-        api_flush_audit(true);
+        api_wake_audit_flusher(true);
         portENTER_CRITICAL(&s_lock);
         bool stop = uxQueueMessagesWaiting(s_queue) == 0;
         if (stop) {
@@ -1814,6 +2140,14 @@ static esp_err_t api_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
+    if (route == API_ROUTE_AUDIT_EXPORT &&
+        identity.role != JETKVM_API_ROLE_ADMIN) {
+        error = make_error(
+            403, -32600, "Admin role is required to export the audit ledger.");
+        api_send_error(req, NULL, &error, NULL);
+        return ESP_OK;
+    }
+
     api_job_t *job = jetkvm_memory_policy_control_alloc(sizeof(*job));
     if (!job) {
         error = make_error(503, -32603,
@@ -1917,8 +2251,15 @@ esp_err_t api_server_register(httpd_handle_t server)
             return ESP_OK;
         }
     }
+    if (!s_audit_io_mutex) {
+        s_audit_io_mutex = xSemaphoreCreateMutexStatic(&s_audit_io_mutex_buf);
+    }
+    if (!s_audit_task && s_audit_io_mutex != NULL) {
+        (void)xTaskCreatePinnedToCoreWithCaps(
+            audit_sd_task, "jk_audit_sd", API_AUDIT_BG_STACK, NULL, 1,
+            &s_audit_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     jetkvm_api_set_state_listener(api_state_changed);
-    api_try_hydrate_from_sd();
     const httpd_uri_t routes[] = {
         { .uri = "/api/rpc", .method = HTTP_POST, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_RPC },
@@ -1928,8 +2269,8 @@ esp_err_t api_server_register(httpd_handle_t server)
           .user_ctx = (void *)(uintptr_t)API_ROUTE_MCP },
         { .uri = "/api/audit.jsonl", .method = HTTP_GET, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_AUDIT_EXPORT },
-        { .uri = "/api/display/card", .method = HTTP_POST, .handler = api_handler,
-          .user_ctx = (void *)(uintptr_t)API_ROUTE_DISPLAY_CARD },
+        { .uri = "/api/display/card", .method = HTTP_POST,
+          .handler = api_display_card_handler, .user_ctx = NULL },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
         err = httpd_register_uri_handler(server, &routes[i]);

@@ -65,8 +65,8 @@ esp_err_t api_server_register(httpd_handle_t server);
  * caller's task. In webrtc_data_channels.c, next to the context of a
  * session. */
 jetkvm_control_result_t webrtc_api_rpc_dispatch(
-    const uint8_t *input, size_t size, bool through_tailscale, char *output,
-    size_t capacity, size_t *written, api_rpc_effects_t *effects);
+    const uint8_t *input, size_t size, bool through_tailscale, bool is_admin,
+    char *output, size_t capacity, size_t *written, api_rpc_effects_t *effects);
 
 /* false with the error when the token may not call the method now: the
  * method does not exist, the role is too low, or it sends input while

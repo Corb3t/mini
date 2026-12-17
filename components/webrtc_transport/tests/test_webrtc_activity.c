@@ -609,6 +609,24 @@ static void test_internal_daemons_excluded_from_active_agents(void)
     assert(strcmp(sum.active_agent, "Claude Code") == 0);
 }
 
+static void test_auth_denied_403_rate_limit_and_spoof_resistance(void)
+{
+    webrtc_activity_reset();
+    for (int i = 0; i < 20; ++i) {
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(1000 + i * 50), 1765800100, "api", 403U, "lan",
+            "192.168.1.250", "jetkvm-desk-hub", "FakeModel", "",
+            "API access denied");
+    }
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_activity_get_snapshot_at(2100U, &snap);
+    assert(snap.totals.auth_denied_total == 20U);
+    assert(snap.totals.denied_calls == 20U);
+    assert(snap.event_count == 1U);
+    assert(snap.actor_count == 0U);
+    assert(strcmp(snap.events[0].agent, "Unauthenticated") == 0);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -622,6 +640,7 @@ int main(void)
     test_busy_503_and_long_call_finish_timestamp();
     test_concurrent_begin_finish_monotonic_seq_and_v1_downgrade();
     test_internal_daemons_excluded_from_active_agents();
+    test_auth_denied_403_rate_limit_and_spoof_resistance();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

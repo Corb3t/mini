@@ -578,7 +578,7 @@ static const char *viewer_source_short(const char *source)
 
 static void screen_apply_activity(jetkvm_screen_state_t *state)
 {
-    static webrtc_transport_activity_summary_t act;
+    static EXT_RAM_BSS_ATTR webrtc_transport_activity_summary_t act;
     webrtc_transport_get_activity_summary(&act);
 
     char tx_str[16];

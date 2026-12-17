@@ -139,9 +139,6 @@ void __real_udp_input(struct pbuf *p, struct netif *inp);
  * peer task one pass without work. */
 void __wrap_udp_input(struct pbuf *p, struct netif *inp)
 {
-    if (p != NULL) {
-        webrtc_activity_add_udp_rx((size_t)p->tot_len);
-    }
     __real_udp_input(p, inp);
     webrtc_transport_datagram_arrived();
 }

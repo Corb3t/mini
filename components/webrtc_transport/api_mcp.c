@@ -1117,7 +1117,9 @@ static bool tool_network_summary(tool_run_t *run)
                  "Internal error");
         return false;
     }
-    if (!webrtc_audit_build_network_summary_json(out)) {
+    bool is_admin = run->call != NULL &&
+                    run->call->identity.role >= JETKVM_API_ROLE_ADMIN;
+    if (!webrtc_audit_build_network_summary_json(out, is_admin)) {
         cJSON_Delete(out);
         snprintf(run->result->text, sizeof(run->result->text),
                  "Could not build network summary");
@@ -1168,25 +1170,24 @@ static bool tool_device_status(tool_run_t *run)
 
     cJSON *mem = cJSON_AddObjectToObject(root, "memory");
     if (mem != NULL) {
-        size_t free_internal =
-            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        size_t min_internal = heap_caps_get_minimum_free_size(
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        size_t free_dma =
-            heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-        size_t min_dma = heap_caps_get_minimum_free_size(
-            MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-        size_t min_psram =
-            heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
-        bool floors_ok = free_internal >= 49152U && free_dma >= 49152U &&
-                         free_psram >= 2097152U;
-        cJSON_AddNumberToObject(mem, "freeInternal", (double)free_internal);
-        cJSON_AddNumberToObject(mem, "minFreeInternal", (double)min_internal);
-        cJSON_AddNumberToObject(mem, "freeDma", (double)free_dma);
-        cJSON_AddNumberToObject(mem, "minFreeDma", (double)min_dma);
-        cJSON_AddNumberToObject(mem, "freePsram", (double)free_psram);
-        cJSON_AddNumberToObject(mem, "minFreePsram", (double)min_psram);
+        jetkvm_memory_policy_snapshot_t snap = { 0 };
+        jetkvm_memory_policy_get_snapshot_cached(&snap);
+        bool floors_ok =
+            snap.internal_free >= JETKVM_MEMORY_INTERNAL_HARD_FLOOR_BYTES &&
+            snap.dma_free >= JETKVM_MEMORY_DMA_HARD_FLOOR_BYTES &&
+            snap.psram_free >= JETKVM_MEMORY_PSRAM_HARD_FLOOR_BYTES &&
+            snap.lvgl_allocation_failures == 0U;
+        cJSON_AddNumberToObject(mem, "freeInternal", (double)snap.internal_free);
+        cJSON_AddNumberToObject(mem, "minFreeInternal",
+                                (double)snap.internal_minimum);
+        cJSON_AddNumberToObject(mem, "freeDma", (double)snap.dma_free);
+        cJSON_AddNumberToObject(mem, "minFreeDma", (double)snap.dma_minimum);
+        cJSON_AddNumberToObject(mem, "freePsram", (double)snap.psram_free);
+        cJSON_AddNumberToObject(mem, "minFreePsram", (double)snap.psram_minimum);
+        cJSON_AddNumberToObject(mem, "controlArenaFree",
+                                (double)snap.control_arena_free);
+        cJSON_AddNumberToObject(mem, "lvglArenaFree",
+                                (double)snap.lvgl_arena_free);
         cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
     }
 
