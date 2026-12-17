@@ -538,9 +538,11 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const rowBindings = useSignal(init.rows)
 
   useLayoutEffect(() => {
-    if (deskHubConnected && !userTouched.value && !d.widgetRecipe && presetKey.value === 'ondevice:link') {
-      const next = recipeForPreset(d, 'deskhub:auto', deskHubCards)
+    if (deskHubConnected && !userTouched.value && !d.widgetRecipe) {
+      const next = inferInitialRecipe()
       presetKey.value = next.preset
+      titleDraft.value = next.title
+      toneDraft.value = next.tone
       primaryPoint.value = next.primaryPoint
       sparkSource.value = next.sparkSource
       rowBindings.value = padRowBindings(next.rows)
@@ -570,8 +572,8 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
     }
     const next = recipeForPreset(d, nextKey, deskHubCards)
     presetKey.value = next.preset
-    titleDraft.value = ''
-    toneDraft.value = 0
+    titleDraft.value = next.title || ''
+    toneDraft.value = next.tone || 0
     primaryPoint.value = next.primaryPoint
     sparkSource.value = next.sparkSource
     rowBindings.value = padRowBindings(next.rows)
@@ -668,7 +670,9 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
                 if (group.requiresHub && d.isLive && !deskHubConnected) return null
                 return html`
                   <optgroup key=${group.label} label=${group.label}>
-                    ${group.items.map(([k, lbl]) => html`<option key=${k} value=${k} selected=${presetKey.value === k}>${lbl}</option>`)}
+                    ${group.items
+                      .filter(item => !(item[2] && d.isLive && !deskHubConnected))
+                      .map(([k, lbl]) => html`<option key=${k} value=${k} selected=${presetKey.value === k}>${lbl}</option>`)}
                   </optgroup>
                 `
               })}
