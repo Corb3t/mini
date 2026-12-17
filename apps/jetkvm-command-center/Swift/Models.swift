@@ -139,6 +139,44 @@ enum PureMenuBarRules {
             mode: .liveConfigured(endpointCount: total)
         )
     }
+
+    static func isInternalDaemonAgentName(_ name: String) -> Bool {
+        let low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return low == "jetkvmcommandcenter"
+            || low == "command-center"
+            || low == "jetkvm-desk-hub"
+            || low == "desk-hub"
+    }
+
+    static func isBackgroundDisplayOrTelemetryActor(
+        agent: String,
+        token: String,
+        action: String,
+        isInput: Bool,
+        ownReadMethods: Set<String>
+    ) -> Bool {
+        guard !isInput else { return false }
+        if isInternalDaemonAgentName(agent) { return true }
+        let lowAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowAction == "display_card" || lowAction.hasPrefix("updated desk hub") {
+            return true
+        }
+        if agent.isEmpty && token.caseInsensitiveCompare("command-center") == .orderedSame && ownReadMethods.contains(action) {
+            return true
+        }
+        return false
+    }
+
+    static func extractTokenOrOpRef(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("op://") {
+            return trimmed
+        }
+        if let range = trimmed.range(of: #"\bjk_[A-Za-z0-9_-]{8,}\b"#, options: .regularExpression) {
+            return String(trimmed[range])
+        }
+        return trimmed
+    }
 }
 
 enum JetKVMHostValidator {
@@ -357,12 +395,82 @@ struct JetKVMMDNSTxtRecord: Equatable, Sendable {
     }
 }
 
+struct DeskCardWidget: Codable, Equatable, Sendable {
+    var title: String
+    var tag: String
+    var value: String
+    var tone: Int
+    var bars: [Int]
+    var rows: [[String]]
+    var ttlSec: Int
+    var ageSec: Int
+    var mode: String?
+    var faceId: String?
+
+    func clampedWirePayload(activate: Bool) -> [String: Any] {
+        let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        let cleanTag = String((tag.isEmpty ? "LIVE" : tag).trimmingCharacters(in: .whitespacesAndNewlines).prefix(15))
+        let cleanValue = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(18))
+        let cleanTone = max(1, min(5, tone))
+        let cleanTtl = max(5, min(3600, ttlSec > 0 ? ttlSec : 120))
+        let cleanAge = max(0, min(604800, ageSec))
+        let cleanBars = Array(bars.suffix(16)).map { max(0, min(100, $0)) }
+        let cleanRows: [[String]] = Array(rows.prefix(3)).compactMap { pair in
+            guard pair.count >= 2 else { return nil }
+            let k = String(pair[0].trimmingCharacters(in: .whitespacesAndNewlines).prefix(12))
+            let v = String(pair[1].trimmingCharacters(in: .whitespacesAndNewlines).prefix(16))
+            if k.isEmpty && v.isEmpty { return nil }
+            return [k, v]
+        }
+        return [
+            "title": cleanTitle.isEmpty ? "Desk Hub" : cleanTitle,
+            "tag": cleanTag,
+            "value": cleanValue.isEmpty ? "--" : cleanValue,
+            "tone": cleanTone,
+            "bars": cleanBars,
+            "rows": cleanRows,
+            "ttl_sec": cleanTtl,
+            "age_sec": cleanAge,
+            "activate": activate
+        ]
+    }
+}
+
+struct DeskHubFeedFace: Codable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var value: String
+    var tone: Int
+    var bars: [Int]
+    var rows: [[String]]
+    var ttlSec: Int
+    var ageSec: Int
+}
+
+struct DeskWidgetRowBinding: Codable, Equatable, Sendable {
+    var point: String
+    var label: String
+}
+
+struct DeskWidgetRecipe: Codable, Equatable, Sendable {
+    var preset: String
+    var title: String
+    var tone: Int
+    var primaryPoint: String
+    var sparkSource: String
+    var rows: [DeskWidgetRowBinding]
+}
+
 struct LiveDeviceOverride: Codable, Equatable, Sendable {
     var name: String?
     var screen: String?
     var ssh: String?
     var model: String?
     var opTokenRef: String?
+    var widgetMode: String?
+    var widgetFaceId: String?
+    var widgetRecipe: DeskWidgetRecipe?
+    var customWidget: DeskCardWidget?
 }
 
 struct ManualLiveDeviceEntry: Codable, Equatable, Identifiable, Sendable {
@@ -476,6 +584,9 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var guestClipboardReady: Bool = false
     var guestTerminalReady: Bool = false
     var media: [LiveMediaItem]?
+    var deskCard: DeskCardWidget?
+    var rttHistory: [Int] = []
+    var mcpHistory: [Int] = []
     var screenshotDataURL: String?
     var screenshotWidth: Int?
     var screenshotHeight: Int?
@@ -561,6 +672,12 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var authError: String?
     var fault: String?
     var lcdPage: Int
+    var widgetMode: String?
+    var widgetFaceId: String?
+    var widgetRecipe: DeskWidgetRecipe?
+    var deskCard: DeskCardWidget?
+    var rttHistory: [Int]
+    var mcpHistory: [Int]
     var media: [LiveMediaItem]
     var ladder: [LiveLadderTier]
     var isLive: Bool
@@ -667,10 +784,21 @@ enum PureLiveProjection {
 
         let customName = ov?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let customSSH = ov?.ssh?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = (customName?.isEmpty == false) ? customName! : defaultName
+        let wMode = ov?.widgetMode
+        let wFace = ov?.widgetFaceId
+        let activeCard: DeskCardWidget?
+        if wMode == "custom", let cw = ov?.customWidget {
+            activeCard = cw
+        } else if let sc = snap?.deskCard {
+            activeCard = sc
+        } else {
+            activeCard = ov?.customWidget
+        }
 
         return LiveDeviceUIModel(
             id: id,
-            name: (customName?.isEmpty == false) ? customName! : defaultName,
+            name: resolvedName,
             screen: screen,
             isManual: isManual,
             isCheckingInitial: isCheckingInitial,
@@ -745,6 +873,12 @@ enum PureLiveProjection {
             authError: snap?.authError,
             fault: fault,
             lcdPage: lcdPage,
+            widgetMode: wMode,
+            widgetFaceId: wFace,
+            widgetRecipe: ov?.widgetRecipe,
+            deskCard: activeCard,
+            rttHistory: snap?.rttHistory ?? [],
+            mcpHistory: snap?.mcpHistory ?? [],
             media: snap?.media ?? [],
             ladder: ladder,
             isLive: true

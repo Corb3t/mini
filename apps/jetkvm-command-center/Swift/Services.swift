@@ -140,6 +140,26 @@ struct JetKVMLiveTransportAdapter: Sendable {
         }
         return req
     }
+
+    func buildDisplayCardRequest(
+        baseURL: URL,
+        cardPayload: [String: Any],
+        bearerToken: String
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/display/card"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        guard JSONSerialization.isValidJSONObject(cardPayload),
+              let encoded = try? JSONSerialization.data(withJSONObject: cardPayload) else {
+            throw JetKVMTransportError.invalidRequestEncoding
+        }
+        req.httpBody = encoded
+        return req
+    }
 }
 
 enum PureSwiftSelfTests {
@@ -233,6 +253,30 @@ enum PureSwiftSelfTests {
         let regionReq = try armed.buildScreenshotRequest(baseURL: tsURL, region: CGRect(x: 600, y: 0, width: 300, height: 168), bearerToken: "jk_test_only")
         guard regionReq.url?.query == "region=600,0,300,168" else {
             throw NSError(domain: "SelfTest", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid screenshot region query"])
+        }
+
+        let sampleCard = DeskCardWidget(
+            title: "Alexandria Array",
+            tag: "LIVE",
+            value: "82.2%",
+            tone: 1,
+            bars: [78, 80, 81, 82],
+            rows: [["Array", "89.7/109.1 TB"], ["Docker", "46/82"]],
+            ttlSec: 900,
+            ageSec: 5
+        )
+        let cardReq = try armed.buildDisplayCardRequest(
+            baseURL: tsURL,
+            cardPayload: sampleCard.clampedWirePayload(activate: true),
+            bearerToken: "jk_test_only"
+        )
+        guard cardReq.url?.path == "/api/display/card",
+              cardReq.httpMethod == "POST",
+              let cardBody = cardReq.httpBody,
+              let cardJSON = try JSONSerialization.jsonObject(with: cardBody) as? [String: Any],
+              (cardJSON["title"] as? String) == "Alexandria Array",
+              (cardJSON["activate"] as? Bool) == true else {
+            throw NSError(domain: "SelfTest", code: 18, userInfo: [NSLocalizedDescriptionKey: "Display card request serialization failed"])
         }
 
         let now = Date()
@@ -329,6 +373,21 @@ enum PureSwiftSelfTests {
               mini?.pairedSSHHost == "mac-mini.dog-basilisk.ts.net",
               mini?.directAddr == "192.168.1.44:41641" else {
             throw NSError(domain: "SelfTest", code: 9, userInfo: [NSLocalizedDescriptionKey: "Tailscale KVM host pairing mismatch"])
+        }
+
+        let readMethods: Set<String> = ["getVideoState", "display_card"]
+        guard PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "jetkvm-desk-hub", token: "antigravity-admin", action: "display_card", isInput: false, ownReadMethods: readMethods),
+              PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "", token: "antigravity-admin", action: "Updated Desk Hub display card", isInput: false, ownReadMethods: readMethods),
+              PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "JetKVMCommandCenter", token: "command-center", action: "getVideoState", isInput: false, ownReadMethods: readMethods),
+              !PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "Claude Code", token: "antigravity-admin", action: "screenshot", isInput: false, ownReadMethods: readMethods),
+              !PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "Codex", token: "antigravity-admin", action: "click", isInput: true, ownReadMethods: readMethods) else {
+            throw NSError(domain: "SelfTest", code: 10, userInfo: [NSLocalizedDescriptionKey: "MCP background actor filter mismatch"])
+        }
+
+        guard PureMenuBarRules.extractTokenOrOpRef("  jk_abcd1234EFGH  ") == "jk_abcd1234EFGH",
+              PureMenuBarRules.extractTokenOrOpRef("claude mcp add --header \"Authorization: Bearer jk_demo_tok_987654\"") == "jk_demo_tok_987654",
+              PureMenuBarRules.extractTokenOrOpRef("op://Homelab/JetKVM/credential") == "op://Homelab/JetKVM/credential" else {
+            throw NSError(domain: "SelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "Token extraction mismatch"])
         }
         print("Pure Swift service & model checks OK")
     }

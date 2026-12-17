@@ -95,3 +95,28 @@ jobs:
     done:
       - visible: ".settings-workspace"
       - text: "Mount from HTTP / HTTPS URL"
+
+  - id: push-mini-screen-widget
+    says: Configure, preview, and push a Mini physical screen dashboard widget directly from the menubar
+    width: popover
+    start: "?v=a&data=ideal&node=devices"
+    steps:
+      - tap: '[data-unit="alex"]'
+      - tap: ".target .lcd-pill"
+      - tap: ".widget-push-btn"
+    budget: { taps: 3, scrolls: 0 }
+    done:
+      - visible: "dialog.lcd"
+      - text: "Mini screen widget"
+      - eval: "document.querySelector('[data-unit=\"alex\"] .lcd')?.getAttribute('data-widget') === '1'"
+
+  - id: first-run-try-demo
+    says: Explore the interactive demo fleet in one tap from the empty first-run state
+    width: popover
+    start: "?v=a&data=empty&node=devices"
+    steps:
+      - tap: 'button:has-text("Try interactive demo")'
+    budget: { taps: 1, scrolls: 0 }
+    done:
+      - visible: ".grid.pairs"
+      - text: "Mac mini"

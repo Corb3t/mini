@@ -21,6 +21,7 @@ import {
   shouldDisableLegacyOsVideo,
   isStaleLiveFrame,
   hasHeldHidKeys,
+  extractTokenInput,
   formatUptime,
   formatAuditAge
 } from './data/model.js'
@@ -29,6 +30,15 @@ import { previewMotion, zoomMotion } from './motion.js'
 import { Hardware, Portrait, Platform } from './hardware.js'
 import { route, nav } from './route.js'
 import { readClientViewPrefs } from './data/settings_sim.js'
+import {
+  WIDGET_TONES,
+  WIDGET_PRESET_GROUPS,
+  resolveDataPoint,
+  buildDataPointOptionGroups,
+  buildSparklineOptions,
+  recipeForPreset,
+  evaluateWidgetRecipe
+} from './data/widgets.js'
 import {
   hasNativeHost,
   hasLiveTransport,
@@ -295,7 +305,7 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
       <span>· ${caption(d)}${skuTag ? ' · ' + skuTag : ''}</span>
       <div class="console-pills">
         <button class="subtle lcd-pill" onClick=${() => go('cycleLcd', d.id)} title="Cycle physical JetKVM display page">LCD p${pageNum}/${totalPages}</button>
-        <button class="subtle lcd-pill" onClick=${() => go('lcd', d.id)} title="Inspect live physical JetKVM display (V)">Display</button>
+        <button class=${'subtle lcd-pill ' + (d.deskCard ? 'active-pill' : '')} onClick=${() => go('lcd', d.id)} title=${d.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect live physical JetKVM display (V)'}>${d.model === 'JetKVM Mini' ? 'Screen widget' : 'Display'}</button>
         <button class="subtle lcd-pill" onClick=${() => go('openSettingsTab', { id: d.id, tab: 'media' })} title="Manage Virtual Media & TF card">${mountedCount ? 'Media (Mounted)' : 'Media'}</button>
         ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
           <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} disabled=${busyOp('jiggler')} title="Toggle USB Mouse Jiggler to prevent host sleep"
@@ -482,6 +492,319 @@ function Detail({ label, value, go }) {
     <button class="icon mini-icon" title=${'Copy ' + label} aria-label=${'Copy ' + label} onClick=${() => go('copy', value)}>${icon('copy', 14)}</button></div>`
 }
 
+function padRowBindings(rows) {
+  const src = Array.isArray(rows) ? rows : []
+  return [0, 1, 2].map(idx => ({
+    point: String(src[idx]?.point || 'none'),
+    label: String(src[idx]?.label || '').slice(0, 12)
+  }))
+}
+
+function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, busyOp, liveCtrl, totalLcdPages, go }) {
+  const inferInitialRecipe = () => {
+    if (d.widgetRecipe && d.widgetRecipe.primaryPoint) {
+      return {
+        preset: String(d.widgetRecipe.preset || 'composite:custom'),
+        title: String(d.widgetRecipe.title || '').slice(0, 24),
+        tone: Number(d.widgetRecipe.tone || 0),
+        primaryPoint: String(d.widgetRecipe.primaryPoint),
+        sparkSource: String(d.widgetRecipe.sparkSource || 'auto'),
+        rows: padRowBindings(d.widgetRecipe.rows)
+      }
+    }
+    const initialPreset = d.widgetMode && d.widgetFaceId && d.widgetMode !== 'custom'
+      ? d.widgetMode + ':' + d.widgetFaceId
+      : d.deskCard?.mode && d.deskCard.mode !== 'custom'
+      ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
+      : d.isLive && !deskHubConnected
+      ? 'ondevice:link'
+      : 'deskhub:auto'
+    const base = recipeForPreset(d, initialPreset, deskHubCards)
+    return {
+      ...base,
+      rows: padRowBindings(base.rows)
+    }
+  }
+
+  const init = inferInitialRecipe()
+  const lcdTab = useSignal('widget')
+  const userTouched = useSignal(false)
+  const customizeOpen = useSignal(init.preset === 'composite:custom')
+  const presetKey = useSignal(init.preset)
+  const titleDraft = useSignal(init.title)
+  const toneDraft = useSignal(init.tone)
+  const primaryPoint = useSignal(init.primaryPoint)
+  const sparkSource = useSignal(init.sparkSource)
+  const rowBindings = useSignal(init.rows)
+
+  useLayoutEffect(() => {
+    if (deskHubConnected && !userTouched.value && !d.widgetRecipe && presetKey.value === 'ondevice:link') {
+      const next = recipeForPreset(d, 'deskhub:auto', deskHubCards)
+      presetKey.value = next.preset
+      primaryPoint.value = next.primaryPoint
+      sparkSource.value = next.sparkSource
+      rowBindings.value = padRowBindings(next.rows)
+    }
+  }, [deskHubConnected])
+
+  const currentRecipe = {
+    preset: presetKey.value,
+    title: titleDraft.value,
+    tone: toneDraft.value,
+    primaryPoint: primaryPoint.value,
+    sparkSource: sparkSource.value,
+    rows: rowBindings.value
+  }
+
+  const draftCard = evaluateWidgetRecipe(currentRecipe, d, deskHubCards)
+  const primaryResolved = resolveDataPoint(primaryPoint.value, d, deskHubCards)
+  const autoHeader = primaryResolved?.sourceTitle || d.name || 'Desk Hub'
+  const [curMode, curFace] = presetKey.value.split(':')
+
+  const applyTemplate = nextKey => {
+    userTouched.value = true
+    if (nextKey === 'composite:custom') {
+      presetKey.value = 'composite:custom'
+      customizeOpen.value = true
+      return
+    }
+    const next = recipeForPreset(d, nextKey, deskHubCards)
+    presetKey.value = next.preset
+    titleDraft.value = ''
+    toneDraft.value = 0
+    primaryPoint.value = next.primaryPoint
+    sparkSource.value = next.sparkSource
+    rowBindings.value = padRowBindings(next.rows)
+    if ((d.lcdPage || 0) !== 0) {
+      go('setLcdPage', { id: d.id, page: 0 })
+    }
+  }
+
+  const onPickPrimaryPoint = nextPt => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    primaryPoint.value = nextPt
+  }
+
+  const onPickSparkSource = nextSpark => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    sparkSource.value = nextSpark
+  }
+
+  const onPickRowPoint = (idx, nextPt) => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    const copy = rowBindings.value.map(item => ({ ...item }))
+    copy[idx].point = nextPt
+    copy[idx].label = ''
+    rowBindings.value = copy
+  }
+
+  const onEditRowLabel = (idx, nextLbl) => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    const copy = rowBindings.value.map(item => ({ ...item }))
+    copy[idx].label = nextLbl
+    rowBindings.value = copy
+  }
+
+  const primaryGroups = buildDataPointOptionGroups(d, deskHubCards, false)
+  const rowGroups = buildDataPointOptionGroups(d, deskHubCards, true)
+  const sparkOptions = buildSparklineOptions(d, deskHubCards)
+
+  const needsAuth = d.isLive && (!d.tokenConfigured || isAuthFault(d) || !liveCtrl)
+  const canPush = !busyOp('displayCard') && (!d.isLive || (online(d) && !needsAuth))
+  const curPage = (d.lcdPage || 0) % totalLcdPages
+  const showWidgetPreview = lcdTab.value === 'widget' && curPage === 0
+
+  const syncSummary = curMode === 'deskhub'
+    ? (d.isLive ? (deskHubConnected ? 'Desk Hub · 15s live sync' : 'Desk Hub offline') : 'Simulated Desk Hub feed')
+    : curMode === 'ondevice'
+    ? 'Mini hardware · 15s live sync'
+    : (d.isLive ? 'Live data mix · 15s sync' : 'Simulated data mix')
+
+  return html`<div class="lcd-inspector widget-inspector">
+    <div class="lcd-preview-col">
+      <button type="button" class="lcd-stage" title="Click to step through on-device display screens" onClick=${() => go('cycleLcd', d.id)}>
+        <${Display} d=${d} t=${0} previewCard=${showWidgetPreview ? draftCard : null} />
+      </button>
+      <div class="mini-filter lcd-filter" role="group" aria-label="On-device screen page">
+        ${(d.isLive
+          ? [[0, 'Widget'], [1, 'Status'], [2, 'About'], [3, 'Menu']]
+          : [[0, 'Widget'], [1, 'Video'], [2, 'System']]
+        ).map(([idx, lbl]) => html`
+          <button type="button" key=${idx} aria-pressed=${curPage === idx} onClick=${() => go('setLcdPage', { id: d.id, page: idx })}>${lbl}</button>
+        `)}
+      </div>
+      <button type="button" class="primary widget-push-btn" disabled=${!canPush}
+        onClick=${() => go('pushWidget', { id: d.id, mode: draftCard.mode, faceId: draftCard.faceId, card: draftCard, recipe: currentRecipe })}>
+        ${busyOp('displayCard') ? 'Pushing…' : 'Push to Mini'}
+      </button>
+      ${needsAuth
+        ? html`<button type="button" class="subtle compact-btn widget-auth-link" onClick=${() => go('settings', d.id)}>
+            ${!d.tokenConfigured || isAuthFault(d) ? 'Connect API token…' : 'Requires Control token…'}
+          </button>`
+        : html`<span class="caption widget-sync-note">${syncSummary}</span>`}
+    </div>
+
+    <div class="lcd-controls widget-controls">
+      <div class="row widget-tab-row">
+        <div class="mini-filter widget-mode-tabs" role="group" aria-label="Physical display inspector mode">
+          <button type="button" aria-pressed=${lcdTab.value === 'widget'} onClick=${() => {
+            lcdTab.value = 'widget'
+            if ((d.lcdPage || 0) !== 0) go('setLcdPage', { id: d.id, page: 0 })
+          }}>Widget Studio</button>
+          <button type="button" aria-pressed=${lcdTab.value === 'hw'} onClick=${() => { lcdTab.value = 'hw' }}>Display & HW</button>
+        </div>
+      </div>
+
+      ${lcdTab.value === 'widget' ? html`
+        <div class="widget-two-col">
+          <label class="widget-field">
+            <span class="widget-lbl">Screen preset</span>
+            <select class="widget-select" aria-label="Widget template" value=${presetKey.value} onChange=${e => applyTemplate(e.currentTarget.value)}>
+              ${WIDGET_PRESET_GROUPS.map(group => {
+                if (group.requiresHub && d.isLive && !deskHubConnected) return null
+                return html`
+                  <optgroup key=${group.label} label=${group.label}>
+                    ${group.items.map(([k, lbl]) => html`<option key=${k} value=${k} selected=${presetKey.value === k}>${lbl}</option>`)}
+                  </optgroup>
+                `
+              })}
+            </select>
+          </label>
+          <label class="widget-field">
+            <span class="widget-lbl">Header</span>
+            <input type="text" aria-label="Widget header" maxlength="24"
+              placeholder=${autoHeader} value=${titleDraft.value}
+              onInput=${e => { userTouched.value = true; titleDraft.value = e.currentTarget.value }} />
+          </label>
+        </div>
+
+        ${!customizeOpen.value ? html`
+          <div class="widget-simple-card">
+            <p class="caption widget-simple-lead">Live preview updates automatically. Click Push to Mini to show this dashboard on the physical screen.</p>
+            <div class="widget-summary-list">
+              <div class="row widget-summary-row">
+                <span class="caption">Primary metric</span>
+                <strong>${primaryResolved?.label || 'Auto'} · ${draftCard.value}</strong>
+              </div>
+              <div class="row widget-summary-row">
+                <span class="caption">Rows shown</span>
+                <span>${(draftCard.rows || []).map(r => r[0]).join(' · ') || 'None'}</span>
+              </div>
+            </div>
+            <div class="row">
+              <button type="button" class="control compact-btn" onClick=${() => { customizeOpen.value = true }}>Customize data points & colors…</button>
+            </div>
+          </div>
+        ` : html`
+          <div class="row widget-custom-head">
+            <span class="widget-lbl">Custom live data mix</span>
+            <span class="spacer"></span>
+            ${presetKey.value !== 'composite:custom' && html`
+              <button type="button" class="subtle compact-btn" onClick=${() => { customizeOpen.value = false }}>Simple view</button>
+            `}
+          </div>
+          <div class="widget-two-col">
+            <label class="widget-field">
+              <span class="widget-lbl">Primary data point</span>
+              <select class="widget-select" aria-label="Primary metric data point" value=${primaryPoint.value}
+                onChange=${e => onPickPrimaryPoint(e.currentTarget.value)}>
+                ${primaryGroups.map(grp => html`
+                  <optgroup key=${grp.label} label=${grp.label}>
+                    ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${primaryPoint.value === pid}>${lbl}</option>`)}
+                  </optgroup>
+                `)}
+              </select>
+            </label>
+            <label class="widget-field">
+              <span class="widget-lbl">Sparkline history</span>
+              <select class="widget-select" aria-label="Sparkline history data point" value=${sparkSource.value}
+                onChange=${e => onPickSparkSource(e.currentTarget.value)}>
+                ${sparkOptions.map(([sid, lbl]) => html`<option key=${sid} value=${sid} selected=${sparkSource.value === sid}>${lbl}</option>`)}
+              </select>
+            </label>
+          </div>
+
+          <div class="widget-style-row">
+            <div class="tone-bar" role="group" aria-label="Widget accent color">
+              ${WIDGET_TONES.map(t => html`
+                <button type="button" key=${t.tone} class=${'tone-chip' + (toneDraft.value === t.tone ? ' active' : '')}
+                  aria-pressed=${toneDraft.value === t.tone}
+                  onClick=${() => { userTouched.value = true; toneDraft.value = t.tone }}>
+                  <span class="tone-dot" style=${'background:' + t.hex} aria-hidden="true"></span>${t.label}
+                </button>
+              `)}
+            </div>
+          </div>
+
+          <div class="widget-rows-grid">
+            <span class="widget-lbl">Telemetry rows (label + live data point)</span>
+            ${[0, 1, 2].map(idx => {
+              const binding = rowBindings.value[idx]
+              const resolvedRow = resolveDataPoint(binding.point, d, deskHubCards)
+              const defaultRowLbl = resolvedRow ? resolvedRow.label : 'Hidden'
+              return html`<div class="widget-kv-row" key=${idx}>
+                <input type="text" aria-label=${'Row ' + (idx + 1) + ' label'} maxlength="12"
+                  disabled=${binding.point === 'none'}
+                  placeholder=${defaultRowLbl} value=${binding.label}
+                  onInput=${e => onEditRowLabel(idx, e.currentTarget.value)} />
+                <select class="widget-row-select" aria-label=${'Row ' + (idx + 1) + ' data point'} value=${binding.point}
+                  onChange=${e => onPickRowPoint(idx, e.currentTarget.value)}>
+                  ${rowGroups.map(grp => html`
+                    <optgroup key=${grp.label} label=${grp.label}>
+                      ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${binding.point === pid}>${lbl}</option>`)}
+                    </optgroup>
+                  `)}
+                </select>
+              </div>`
+            })}
+          </div>
+        `}
+      ` : html`
+        <div class="lcd-live-meta">
+          <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? 'Live ST7789 hardware' : '240 × 240 ST7789 IPS'}</strong>
+          <span class="caption">${d.isLive
+            ? (d.sku === 'jetkvm-mini-wireless'
+                ? (d.lanIP || d.ip) + ' · ' + (d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') + (d.wifiRSSI != null ? ' (' + d.wifiRSSI + ' dBm)' : '') : 'Wi-Fi disconnected')
+                : (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : ''))
+            : 'Simulated Mini telemetry · rotates physical SW2 / SW3 button pillar'}</span>
+        </div>
+
+        ${d.isLive && d.tokenRole === 'Admin' && html`
+          <div>
+            <div class="compact-h3">Physical backlight (${d.backlightBrightness != null ? d.backlightBrightness + '/255' : '—'})</div>
+            <div class="mini-filter lcd-hw-grid" role="group" aria-label="Physical display backlight">
+              ${[[0, 'Off'], [15, 'Low'], [35, 'Default'], [160, 'Bright']].map(([val, lbl]) => html`
+                <button type="button" key=${val} disabled=${busyOp('backlight')} aria-pressed=${d.backlightBrightness === val}
+                  onClick=${() => go('setBacklight', { id: d.id, brightness: val })}>${lbl}</button>
+              `)}
+            </div>
+          </div>
+        `}
+
+        ${(!d.isLive || d.tokenRole === 'Admin') && html`
+          <div>
+            <div class="compact-h3">Mounting orientation (${(d.displayRotation || '270') + '°'})</div>
+            <div class="mini-filter lcd-hw-grid" role="group" aria-label="Physical display rotation">
+              ${[['0', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']].map(([deg, lbl]) => html`
+                <button type="button" key=${deg} disabled=${busyOp('rotation')} aria-pressed=${String(d.displayRotation || '270') === deg}
+                  onClick=${() => go('setRotation', { id: d.id, rotation: deg })}>${lbl}</button>
+              `)}
+            </div>
+          </div>
+        `}
+
+        ${d.isLive && d.tokenRole !== 'Admin' && html`
+          <p class="quiet compact-p">Connect an Admin API token in Settings to adjust physical backlight brightness and rotation remotely.</p>
+        `}
+      `}
+    </div>
+  </div>`
+}
+
 function Picker({ label, value, items, onPick }) {
   return html`<label class="row form-row compact-form-row">${label}<span class="spacer"></span><select aria-label=${label} value=${value} onChange=${e => onPick(e.currentTarget.value)}>
     ${items.map(([id, text]) => html`<option key=${id} selected=${value === id} value=${id}>${text}</option>`)}
@@ -497,6 +820,8 @@ export function Sheet({
   tailnetName = 'dog-basilisk.ts.net',
   tailscaleError = '',
   isLiveMode = false,
+  deskHubCards = {},
+  deskHubConnected = false,
   guestTermState = { ran: false, ok: true, output: '' },
   regionZoomImage = '',
   launchAtLogin = false,
@@ -521,6 +846,8 @@ export function Sheet({
   const editScreen = useSignal(d?.screen || 'mac')
   const host = useSignal(d?.ssh || '')
   const tokenInput = useSignal('')
+  const showOptionalProfile = useSignal(false)
+  const showReplaceToken = useSignal(false)
   const initialOsPick = d?.osServicesVideoEnabledSetting
     ? (d?.osServicesCaptureDisplay ? 'disp:' + d.osServicesCaptureDisplay : 'auto')
     : 'hdmi'
@@ -561,14 +888,15 @@ export function Sheet({
   const screens = [['mac', 'macOS'], ['unraid', 'Unraid OS'], ['linux', 'Linux'], ['server', 'Proxmox VE'], ['windows', 'Windows']]
   const sshCmd = d?.isLive ? ('ssh ' + (d?.ssh || '')) : ('ssh demo@' + d?.ssh)
   const sshPattern = '([a-zA-Z0-9][a-zA-Z0-9._\\-]*@)?([a-zA-Z0-9][a-zA-Z0-9.\\-]*|\\[[0-9a-fA-F:]+\\])(?::[0-9]{1,5})?'
+  const liveNeedsConnect = !!(d?.isLive && (!d.tokenConfigured || isAuthFault(d)))
   const titles = {
     prefs: 'Command Center settings',
     network: 'Tailscale',
-    settings: 'JetKVM settings',
+    settings: liveNeedsConnect ? ('Connect ' + (d?.name || 'JetKVM')) : 'JetKVM settings',
     keys: 'Keyboard shortcuts',
     ssh: 'SSH in Terminal',
     info: 'Device details',
-    lcd: 'JetKVM physical display',
+    lcd: d?.model === 'JetKVM Mini' ? 'Mini screen widget' : 'JetKVM physical display',
     add: isLiveMode ? 'Add a Tailscale KVM' : 'Add a demo KVM',
     preview: 'Host & KVM'
   }
@@ -734,60 +1062,40 @@ export function Sheet({
 
       ${sheetErr && html`<div class="row warning compact-p">${icon('warn', 14)}<span>${sheetErr}</span><span class="spacer"></span><button type="button" class="subtle compact-btn" onClick=${() => go('clearOpError', panel === 'add' ? '__manual__' : d?.id)}>Dismiss</button></div>`}
 
-      ${panel === 'lcd' && d && html`
+      ${panel === 'lcd' && d && (d.model === 'JetKVM Mini' ? html`
+        <${MiniWidgetInspector}
+          key=${d.id}
+          d=${d}
+          deskHubCards=${deskHubCards}
+          deskHubConnected=${deskHubConnected}
+          busyOp=${busyOp}
+          liveCtrl=${liveCtrl}
+          totalLcdPages=${totalLcdPages}
+          go=${go}
+        />
+      ` : html`
         <div class="lcd-inspector">
           <button type="button" class="lcd-stage" title="Click to step through on-device display screens" onClick=${() => go('cycleLcd', d.id)}>
             <${Display} d=${d} t=${0} />
           </button>
           <div class="lcd-controls">
             <div class="lcd-live-meta">
-              <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? (d.model === 'JetKVM Mini' ? 'Live ST7789 mirror' : 'Live OLED mirror') : d.model + ' preview'}</strong>
+              <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? 'Live OLED mirror' : d.model + ' preview'}</strong>
               <span class="caption">${d.isLive
-                ? (d.sku === 'jetkvm-mini-wireless'
-                    ? (d.lanIP || d.ip) + ' · ' + (d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') + (d.wifiRSSI != null ? ' (' + d.wifiRSSI + ' dBm)' : '') : 'Wi-Fi disconnected')
-                    : (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : ''))
-                : '240 × 240 IPS · Simulated telemetry'}</span>
+                ? (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : '')
+                : 'OLED status · Simulated telemetry'}</span>
             </div>
 
             <div>
-              <div class="compact-h3" style="margin-top:2px">${d.model === 'JetKVM Mini' ? 'On-device screen (SW2 / SW3)' : 'On-device OLED page'}</div>
+              <div class="compact-h3" style="margin-top:2px">On-device OLED page</div>
               <div class="mini-filter lcd-filter" role="group" aria-label="On-device screen page">
-                ${(d.isLive && d.model === 'JetKVM Mini'
-                  ? [[0, 'Home'], [1, 'Status'], [2, 'About'], [3, 'Menu']]
-                  : [[0, 'Network'], [1, 'Video'], [2, 'System']]
-                ).map(([idx, lbl]) => html`
+                ${[[0, 'Network'], [1, 'Video'], [2, 'System']].map(([idx, lbl]) => html`
                   <button type="button" key=${idx} aria-pressed=${((d.lcdPage || 0) % totalLcdPages) === idx} onClick=${() => go('setLcdPage', { id: d.id, page: idx })}>${lbl}</button>
                 `)}
               </div>
             </div>
-
-            ${d.isLive && d.model === 'JetKVM Mini' && d.tokenRole === 'Admin' && html`
-              <div>
-                <div class="compact-h3">Physical backlight (${d.backlightBrightness != null ? d.backlightBrightness + '/255' : '—'})</div>
-                <div class="mini-filter lcd-filter" role="group" aria-label="Physical display backlight">
-                  ${[[0, 'Off'], [15, 'Low'], [35, 'Default'], [160, 'Bright']].map(([val, lbl]) => html`
-                    <button type="button" key=${val} disabled=${busyOp('backlight')} aria-pressed=${d.backlightBrightness === val}
-                      onClick=${() => go('setBacklight', { id: d.id, brightness: val })}>${lbl}</button>
-                  `)}
-                </div>
-              </div>
-
-              <div>
-                <div class="compact-h3">Mounting orientation (${d.displayRotation ? d.displayRotation + '°' : '—'})</div>
-                <div class="mini-filter lcd-filter" role="group" aria-label="Physical display rotation">
-                  ${[['0', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']].map(([deg, lbl]) => html`
-                    <button type="button" key=${deg} disabled=${busyOp('rotation')} aria-pressed=${d.displayRotation != null && String(d.displayRotation) === deg}
-                      onClick=${() => go('setRotation', { id: d.id, rotation: deg })}>${lbl}</button>
-                  `)}
-                </div>
-              </div>
-            `}
-
-            ${d.isLive && d.model === 'JetKVM Mini' && d.tokenRole !== 'Admin' && html`
-              <p class="quiet compact-p">Connect an Admin API token in Settings to adjust physical backlight brightness and rotation remotely.</p>
-            `}
           </div>
-        </div>`}
+        </div>`)}
 
       ${panel === 'preview' && d && html`
         <div class="zoom-stage">
@@ -961,6 +1269,13 @@ export function Sheet({
         <div class="caption help compact-help">Arrows select · Space preview · Return open · S SSH · K keys · D settings · B blur · L play/pause · M MCP</div>`}
 
       ${panel === 'prefs' && html`
+        ${hasLiveTransport() && !isLiveMode && html`
+          <div class="row demo-return-bar">
+            <span>Viewing simulated demo fleet</span>
+            <span class="spacer"></span>
+            <button type="button" class="primary compact-btn" onClick=${() => { go('scenario', 'live'); done() }}>Switch to Live Tailscale</button>
+          </div>
+        `}
         <${Picker} label="Appearance" value=${route.value.theme} items=${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onPick=${v => nav({ theme: v })} />
         <${Picker} label="Device view" value=${route.value.v} items=${[['a', 'Snapshot Grid'], ['b', 'Quick Switch']]} onPick=${v => nav({ v })} />
         <label class="row form-row compact-form-row">Privacy blur host screens (B)
@@ -1029,7 +1344,7 @@ export function Sheet({
             screen: editScreen.value,
             ssh: host.value.trim(),
             model: model.value,
-            token: tokenInput.value.trim(),
+            token: extractTokenInput(tokenInput.value),
             osDisplayChanged: osChanged,
             osDisplayId: osCapturePick.value.startsWith('disp:') ? osCapturePick.value.slice(5) : '',
             osDisplayEnabled: osCapturePick.value !== 'hdmi',
@@ -1037,44 +1352,110 @@ export function Sheet({
             force1080Enabled: force1080Draft.value
           })
         }}>
-          <label class="row form-row compact-form-row">API token
-            <input type="password" aria-label="API token" autocomplete="off" spellcheck="false"
-              placeholder=${d.tokenConfigured ? 'Saved in ' + (d.tokenSource || 'Keychain') + (d.tokenRole ? ' (' + d.tokenRole + ')' : '') + ' · paste to replace' : 'Paste jk_… token or op://vault/item/token'}
-              value=${tokenInput.value} onInput=${e => { tokenInput.value = e.currentTarget.value }} />
-          </label>
-          <div class="row token-actions">
-            <span class="caption">${d.tokenConfigured ? 'Full on-device configuration available in Command Center' : 'Paste jk_… Admin token or bootstrap first token'}</span>
-            <span class="spacer"></span>
-            ${d.tokenConfigured
-              ? html`<button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>`
-              : hasLiveTransport() && html`<button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Bootstrap token ↗</button>`}
-            <button type="button" class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
-          </div>
-          <label class="row form-row compact-form-row">Display name
-            <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
-          </label>
-          <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
-          ${d.osServicesConnected && d.tokenRole === 'Admin' && ((d.osServicesAvailableDisplays || []).length > 0 || d.osServicesVideoEnabledSetting || d.osServicesCaptureDisplay) && html`
-            <${Picker} label="Video source" value=${osCapturePick.value}
-              items=${[
-                ['hdmi', 'Physical HDMI'],
-                ['auto', 'OS Services · Auto'],
-                ...(d.osServicesAvailableDisplays || []).map(id => ['disp:' + id, 'OS Services · Display ' + id]),
-                ...(d.osServicesCaptureDisplay && !(d.osServicesAvailableDisplays || []).includes(d.osServicesCaptureDisplay)
-                  ? [['disp:' + d.osServicesCaptureDisplay, 'OS Services · Display ' + d.osServicesCaptureDisplay + ' (unavailable)']]
-                  : [])
-              ]}
-              onPick=${v => { osCapturePick.value = v }} />
-          `}
-          ${d.tokenRole === 'Admin' && d.force1080p60Enabled != null && html`
-            <label class="row form-row compact-form-row">Allow 1080p60 HDMI (30 fps encode)
+          ${liveNeedsConnect ? html`
+            <div class="connect-steps">
+              <div class="row connect-step">
+                <span class="step-num" aria-hidden="true">1</span>
+                <span class="connect-step-text">Open <strong>Agents and API</strong> on ${d.name}</span>
+                <span class="spacer"></span>
+                ${hasLiveTransport() && html`
+                  <button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, 'settings/agents')}>Open Agents & API ↗</button>
+                `}
+              </div>
+              <div class="row connect-step">
+                <span class="step-num" aria-hidden="true">2</span>
+                <span class="connect-step-text">Turn on API access, create an <strong>Admin</strong> token, and copy it.</span>
+              </div>
+              <div class="connect-step connect-step-col">
+                <div class="row">
+                  <span class="step-num" aria-hidden="true">3</span>
+                  <label class="connect-token-label" for="connect-api-token">Paste API token</label>
+                </div>
+                <div class="row connect-paste-row">
+                  <input id="connect-api-token" type="password" aria-label="API token" autocomplete="off" spellcheck="false"
+                    placeholder="Paste jk_… key or CLI snippet from Mini…"
+                    value=${tokenInput.value} onInput=${e => { tokenInput.value = extractTokenInput(e.currentTarget.value) }} />
+                  <button type="button" class="control compact-btn" onClick=${async () => {
+                    const clip = await readClipboard()
+                    if (clip) tokenInput.value = extractTokenInput(clip)
+                    else go('notify', 'Clipboard is empty')
+                  }}>Paste</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="row token-actions">
+              <button type="button" class="subtle compact-btn connect-more-toggle" aria-expanded=${showOptionalProfile.value}
+                onClick=${() => { showOptionalProfile.value = !showOptionalProfile.value }}>
+                ${showOptionalProfile.value ? 'Hide optional settings' : 'Optional: name, OS, SSH & 1Password…'}
+              </button>
               <span class="spacer"></span>
-              <input type="checkbox" style="width:auto;margin:0" checked=${force1080Draft.value} onChange=${e => { force1080Draft.value = e.currentTarget.checked }} />
+              <button type="button" class="subtle compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
+            </div>
+
+            ${showOptionalProfile.value && html`
+              <div class="connect-optional-box">
+                <p class="caption compact-p">1Password CLI tip: paste an <code>op://vault/item/field</code> reference instead of a raw key.</p>
+                <label class="row form-row compact-form-row">Display name
+                  <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
+                </label>
+                <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
+                <label class="row form-row compact-form-row">SSH target
+                  <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
+                </label>
+              </div>
+            `}
+          ` : html`
+            <div class="row token-actions">
+              <span><strong>Connected · ${d.tokenRole || 'Admin'}</strong> <span class="caption">(${d.tokenSource || 'Keychain'})</span></span>
+              <span class="spacer"></span>
+              <button type="button" class="control compact-btn" onClick=${() => { showReplaceToken.value = !showReplaceToken.value }}>
+                ${showReplaceToken.value ? 'Cancel replace' : 'Replace token'}
+              </button>
+              <button type="button" class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
+            </div>
+            ${showReplaceToken.value && html`
+              <label class="row form-row compact-form-row">API token
+                <input type="password" aria-label="API token" autocomplete="off" spellcheck="false"
+                  placeholder="Paste new jk_… token or op://vault/item/field"
+                  value=${tokenInput.value} onInput=${e => { tokenInput.value = extractTokenInput(e.currentTarget.value) }} />
+              </label>
+              <div class="row token-actions">
+                <button type="button" class="control compact-btn" onClick=${async () => {
+                  const clip = await readClipboard()
+                  if (clip) tokenInput.value = extractTokenInput(clip)
+                  else go('notify', 'Clipboard is empty')
+                }}>Paste</button>
+                <span class="spacer"></span>
+                <button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>
+              </div>
+            `}
+            <label class="row form-row compact-form-row">Display name
+              <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
+            </label>
+            <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
+            ${d.osServicesConnected && d.tokenRole === 'Admin' && ((d.osServicesAvailableDisplays || []).length > 0 || d.osServicesVideoEnabledSetting || d.osServicesCaptureDisplay) && html`
+              <${Picker} label="Video source" value=${osCapturePick.value}
+                items=${[
+                  ['hdmi', 'Physical HDMI'],
+                  ['auto', 'OS Services · Auto'],
+                  ...(d.osServicesAvailableDisplays || []).map(id => ['disp:' + id, 'OS Services · Display ' + id]),
+                  ...(d.osServicesCaptureDisplay && !(d.osServicesAvailableDisplays || []).includes(d.osServicesCaptureDisplay)
+                    ? [['disp:' + d.osServicesCaptureDisplay, 'OS Services · Display ' + d.osServicesCaptureDisplay + ' (unavailable)']]
+                    : [])
+                ]}
+                onPick=${v => { osCapturePick.value = v }} />
+            `}
+            ${d.tokenRole === 'Admin' && d.force1080p60Enabled != null && html`
+              <label class="row form-row compact-form-row">Allow 1080p60 HDMI (30 fps encode)
+                <span class="spacer"></span>
+                <input type="checkbox" style="width:auto;margin:0" checked=${force1080Draft.value} onChange=${e => { force1080Draft.value = e.currentTarget.checked }} />
+              </label>
+            `}
+            <label class="row form-row compact-form-row">SSH target
+              <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
             </label>
           `}
-          <label class="row form-row compact-form-row">SSH target
-            <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
-          </label>
 
           ${(d.media || []).length > 0 && html`<div class="media-shelf">
             <h3 class="compact-h3">Virtual media (${d.tokenRole || 'View'})</h3>
@@ -1092,7 +1473,7 @@ export function Sheet({
             <button class="control compact-btn" type="button" onClick=${done}>Cancel</button>
             ${d.isManual && html`<button class="subtle compact-btn" type="button" disabled=${busyOp('removeManual')} onClick=${() => go('removeLiveManual', d.id)}>${busyOp('removeManual') ? 'Removing…' : 'Remove manual KVM'}</button>`}
             <span class="spacer"></span>
-            <button class="primary compact-btn" type="submit" disabled=${busyOp('saveSettings')}>${busyOp('saveSettings') ? 'Saving…' : tokenInput.value.trim() ? 'Save to Keychain & Connect' : 'Save changes'}</button>
+            <button class="primary compact-btn" type="submit" disabled=${busyOp('saveSettings') || (liveNeedsConnect && !tokenInput.value.trim() && !showOptionalProfile.value)}>${busyOp('saveSettings') ? 'Verifying…' : (liveNeedsConnect || tokenInput.value.trim()) ? 'Verify & Connect' : 'Save changes'}</button>
           </div>
         </form>` : html`
         <form onSubmit=${e => { e.preventDefault(); go('save', { ssh: host.value.trim(), quality: quality.value, layout: layout.value, model: model.value }) }}>

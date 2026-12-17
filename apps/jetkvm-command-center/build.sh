@@ -81,8 +81,43 @@ xcrun swiftc -parse-as-library -O \
   Swift/Models.swift Swift/Services.swift Swift/KeychainAndDiscovery.swift Swift/JetKVMDeviceSession.swift Swift/LiveTailscaleCoordinator.swift Swift/WebBridge.swift Swift/NativeWindowsAndApp.swift \
   -o "$bin"
 
-codesign -s - --force --timestamp=none "$app"
-codesign --verify "$app"
+resolve_sign_identity() {
+  if [ -n "${JETKVM_SIGN_IDENTITY:-}" ]; then
+    echo "$JETKVM_SIGN_IDENTITY"
+    return 0
+  fi
+  local identities sha
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  for pattern in \
+    '"JetKVM Command Center Local Dev"' \
+    '"FirstLayer Bar Local Dev"' \
+    '"(Apple Development|Developer ID Application):[^"]*"'; do
+    sha="$(echo "$identities" | sed -En "s/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40})[[:space:]]+${pattern}.*/\1/p" | head -n 1)"
+    if [ -n "$sha" ]; then
+      echo "$sha"
+      return 0
+    fi
+  done
+  echo "-"
+}
+
+SIGN_IDENTITY="$(resolve_sign_identity)"
+sign_app() {
+  local target_app="$1"
+  xattr -cr "$target_app" 2>/dev/null || true
+  if [ "$SIGN_IDENTITY" != "-" ]; then
+    if codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" --identifier "com.corbet.jetkvm.commandcenter" "$target_app" 2>/dev/null; then
+      codesign --verify --deep --strict "$target_app"
+      return 0
+    fi
+    echo "WARN: codesign with $SIGN_IDENTITY failed, falling back to ad-hoc" >&2
+  fi
+  codesign -s - --force --timestamp=none --identifier "com.corbet.jetkvm.commandcenter" "$target_app"
+  codesign --verify "$target_app"
+}
+
+sign_app "$app"
+echo "Signed $app with identity: $SIGN_IDENTITY"
 
 case "${1:-}" in
   --check)
@@ -118,7 +153,7 @@ case "${1:-}" in
     mkdir -p "$HOME/Applications"
     rm -rf "$dest"
     cp -R "$app" "$dest"
-    codesign -s - --force --timestamp=none "$dest"
+    sign_app "$dest"
     open "$dest"
     echo "Installed and launched: $dest"
     ;;

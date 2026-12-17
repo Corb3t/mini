@@ -43,12 +43,12 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         webView.setValue(false, forKey: "drawsBackground")
 
         if enableLiveBinding {
-            liveListenerId = LiveFleetCoordinator.shared.addListener { [weak self] devices, suffix, tsError, auditEvents in
+            liveListenerId = LiveFleetCoordinator.shared.addListener { [weak self] devices, suffix, tsError, auditEvents, deskCards, deskConn in
                 guard let self else { return }
                 if self.fleetMode == .live {
                     self.statusState = PureMenuBarRules.deriveLiveStatusState(devices: devices, tailscaleError: tsError)
                 }
-                self.pushLiveFleet(devices: devices, suffix: suffix, tailscaleError: tsError, auditEvents: auditEvents)
+                self.pushLiveFleet(devices: devices, suffix: suffix, tailscaleError: tsError, auditEvents: auditEvents, deskHubCards: deskCards, deskHubConnected: deskConn)
             }
             visListenerId = LiveFleetCoordinator.shared.addVisibilityListener { [weak self] visible in
                 self?.pushHostSurfaceVisible(visible)
@@ -114,7 +114,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 devices: coord.devices,
                 suffix: coord.tailnetSuffix,
                 tailscaleError: coord.tailscaleError,
-                auditEvents: coord.liveAuditEvents
+                auditEvents: coord.liveAuditEvents,
+                deskHubCards: coord.deskHubCards,
+                deskHubConnected: coord.deskHubConnected
             )
         }
     }
@@ -385,6 +387,67 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 sendOpDone(id: id, op: "backlight", ok: res.ok, message: res.message)
             }
 
+        case "livePushDisplayCard":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            let mode = body["mode"] as? String ?? "custom"
+            let faceId = body["faceId"] as? String ?? ""
+            let cObj = body["card"] as? [String: Any] ?? [:]
+            let title = cObj["title"] as? String ?? "Desk Hub"
+            let tag = cObj["tag"] as? String ?? (mode == "custom" ? "CUSTOM" : "LIVE")
+            let value = cObj["value"] as? String ?? "--"
+            let tone = (cObj["tone"] as? NSNumber)?.intValue ?? 2
+            let ttl = (cObj["ttlSec"] as? NSNumber)?.intValue ?? ((cObj["ttl_sec"] as? NSNumber)?.intValue ?? 300)
+            let bars = ((cObj["bars"] as? [NSNumber]) ?? []).map(\.intValue)
+            let rawRows = (cObj["rows"] as? [[Any]]) ?? []
+            let rows: [[String]] = rawRows.compactMap { pair in
+                guard pair.count >= 2 else { return nil }
+                return ["\(pair[0])", "\(pair[1])"]
+            }
+            let card = DeskCardWidget(
+                title: title,
+                tag: tag,
+                value: value,
+                tone: tone,
+                bars: bars,
+                rows: rows,
+                ttlSec: ttl,
+                ageSec: 0,
+                mode: mode,
+                faceId: faceId
+            )
+            var parsedRecipe: DeskWidgetRecipe?
+            if let rObj = body["recipe"] as? [String: Any],
+               let primaryPt = rObj["primaryPoint"] as? String, !primaryPt.isEmpty {
+                let rPreset = (rObj["preset"] as? String) ?? "\(mode):\(faceId)"
+                let rTitle = (rObj["title"] as? String) ?? ""
+                let rTone = (rObj["tone"] as? NSNumber)?.intValue ?? 0
+                let rSpark = (rObj["sparkSource"] as? String) ?? "auto"
+                let rawBindings = (rObj["rows"] as? [[String: Any]]) ?? []
+                let rRows: [DeskWidgetRowBinding] = rawBindings.prefix(3).compactMap { item in
+                    guard let pt = item["point"] as? String else { return nil }
+                    let lbl = (item["label"] as? String) ?? ""
+                    return DeskWidgetRowBinding(point: pt, label: lbl)
+                }
+                parsedRecipe = DeskWidgetRecipe(
+                    preset: rPreset,
+                    title: rTitle,
+                    tone: rTone,
+                    primaryPoint: primaryPt,
+                    sparkSource: rSpark,
+                    rows: rRows
+                )
+            }
+            Task {
+                let res = await LiveFleetCoordinator.shared.performPushDisplayCard(
+                    deviceId: id,
+                    mode: mode,
+                    faceId: faceId,
+                    card: card,
+                    recipe: parsedRecipe
+                )
+                sendOpDone(id: id, op: "displayCard", ok: res.ok, message: res.message)
+            }
+
         case "liveSetJiggler":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             let enabled = body["enabled"] as? Bool ?? false
@@ -560,7 +623,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         devices: [LiveDeviceUIModel],
         suffix: String,
         tailscaleError: String? = nil,
-        auditEvents: [LiveAuditEvent] = []
+        auditEvents: [LiveAuditEvent] = [],
+        deskHubCards: [String: DeskCardWidget] = [:],
+        deskHubConnected: Bool = false
     ) {
         guard didLoad else { return }
         var slimmed: [LiveDeviceUIModel] = []
@@ -587,8 +652,10 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             var tailscaleError: String?
             var devices: [LiveDeviceUIModel]
             var audit: [LiveAuditEvent]
+            var deskHubCards: [String: DeskCardWidget]
+            var deskHubConnected: Bool
         }
-        guard let json = jsJSON(Envelope(tailnet: suffix, tailscaleError: tailscaleError, devices: slimmed, audit: auditEvents)) else {
+        guard let json = jsJSON(Envelope(tailnet: suffix, tailscaleError: tailscaleError, devices: slimmed, audit: auditEvents, deskHubCards: deskHubCards, deskHubConnected: deskHubConnected)) else {
             return
         }
         webView.evaluateJavaScript("window.__receiveLiveFleet?.(\(json));", completionHandler: nil)
@@ -675,7 +742,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     devices: coord.devices,
                     suffix: coord.tailnetSuffix,
                     tailscaleError: coord.tailscaleError,
-                    auditEvents: coord.liveAuditEvents
+                    auditEvents: coord.liveAuditEvents,
+                    deskHubCards: coord.deskHubCards,
+                    deskHubConnected: coord.deskHubConnected
                 )
             } else {
                 LiveFleetCoordinator.shared.deactivateLiveMode()

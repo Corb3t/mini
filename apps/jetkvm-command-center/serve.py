@@ -48,6 +48,14 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _extract_token_or_op_ref(raw: str) -> str:
+    trimmed = str(raw or "").strip()
+    if not trimmed or trimmed.startswith("op://"):
+        return trimmed
+    m = re.search(r"\bjk_[A-Za-z0-9_-]{8,}\b", trimmed)
+    return m.group(0) if m else trimmed
+
+
 def format_bytes(size: int) -> str:
     if size < 1024:
         return f"{size} B"
@@ -249,6 +257,8 @@ class TokenVault:
         )
         self._lock = threading.Lock()
         self._op_cache: dict[str, str] = {}
+        self._kc_cache: dict[str, str] = {}
+        self._kc_denied: set[str] = set()
 
     def _read_local_vault(self) -> dict[str, str]:
         if not self.tokens_path.is_file():
@@ -294,6 +304,12 @@ class TokenVault:
     def _read_keychain(self, host: str) -> str | None:
         if not self.use_macos_keychain:
             return None
+        key = host.lower()
+        with self._lock:
+            if key in self._kc_cache:
+                return self._kc_cache[key]
+            if key in self._kc_denied:
+                return None
         try:
             proc = subprocess.run(
                 [
@@ -302,7 +318,7 @@ class TokenVault:
                     "-s",
                     KEYCHAIN_SERVICE,
                     "-a",
-                    host.lower(),
+                    key,
                     "-w",
                 ],
                 capture_output=True,
@@ -311,11 +327,18 @@ class TokenVault:
                 check=False,
             )
         except (subprocess.TimeoutExpired, OSError):
+            with self._lock:
+                self._kc_denied.add(key)
             return None
         if proc.returncode == 0:
             token = proc.stdout.strip()
             if token:
+                with self._lock:
+                    self._kc_cache[key] = token
+                    self._kc_denied.discard(key)
                 return token
+        with self._lock:
+            self._kc_denied.add(key)
         return None
 
     def _save_keychain(self, host: str, token: str) -> bool:
@@ -412,22 +435,31 @@ class TokenVault:
         cleaned = token.strip()
         if not cleaned:
             return False, "Empty token"
+        key = host.lower()
+        with self._lock:
+            self._kc_cache.pop(key, None)
+            self._kc_denied.discard(key)
         if self.use_macos_keychain and self._save_keychain(host, cleaned):
+            with self._lock:
+                self._kc_cache[key] = cleaned
             return True, "Keychain"
         with self._lock:
             vault = self._read_local_vault()
-            vault[host.lower()] = cleaned
+            vault[key] = cleaned
             self._write_local_vault(vault)
         return True, "Server Vault"
 
     def clear_secret(self, host: str, op_ref: str | None = None) -> None:
         self._delete_keychain(host)
+        key = host.lower()
         with self._lock:
+            self._kc_cache.pop(key, None)
+            self._kc_denied.discard(key)
             if op_ref:
                 self._op_cache.pop(op_ref, None)
             vault = self._read_local_vault()
-            if host.lower() in vault:
-                del vault[host.lower()]
+            if key in vault:
+                del vault[key]
                 self._write_local_vault(vault)
 
 
@@ -1170,6 +1202,81 @@ class JetKVMDeviceSession:
                 return {"ok": True, "message": msg, "shot": None}
             return {"ok": False, "message": str((err or {}).get("message") or "Backlight update failed"), "shot": None}
 
+    @staticmethod
+    def clamp_desk_card_payload(card: dict, activate: bool = True) -> dict:
+        title = str(card.get("title") or "").strip()[:24] or "Desk Hub"
+        tag = str(card.get("tag") or "LIVE").strip()[:15] or "LIVE"
+        value = str(card.get("value") or "").strip()[:18] or "--"
+        try:
+            tone = max(1, min(5, int(card.get("tone", 2))))
+        except Exception:
+            tone = 2
+        raw_ttl = card.get("ttlSec", card.get("ttl_sec", 120))
+        try:
+            ttl_sec = max(5, min(3600, int(raw_ttl) if int(raw_ttl) > 0 else 120))
+        except Exception:
+            ttl_sec = 120
+        raw_age = card.get("ageSec", card.get("age_sec", 0))
+        try:
+            age_sec = max(0, min(604800, int(raw_age)))
+        except Exception:
+            age_sec = 0
+        raw_bars = card.get("bars") if isinstance(card.get("bars"), list) else []
+        bars = []
+        for b in raw_bars[-16:]:
+            try:
+                bars.append(max(0, min(100, int(b))))
+            except Exception:
+                pass
+        raw_rows = card.get("rows") if isinstance(card.get("rows"), list) else []
+        rows = []
+        for pair in raw_rows[:3]:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                k = str(pair[0]).strip()[:12]
+                v = str(pair[1]).strip()[:16]
+                if k or v:
+                    rows.append([k, v])
+        return {
+            "title": title,
+            "tag": tag,
+            "value": value,
+            "tone": tone,
+            "bars": bars,
+            "rows": rows,
+            "ttl_sec": ttl_sec,
+            "age_sec": age_sec,
+            "activate": bool(activate),
+        }
+
+    def push_display_card(self, card: dict, activate: bool, token: str) -> dict:
+        with self._lock:
+            payload = self.clamp_desk_card_payload(card, activate=activate)
+            status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
+            if status == 503:
+                try:
+                    retry_after = max(0.2, min(2.0, float(headers.get("retry-after", "0.35"))))
+                except Exception:
+                    retry_after = 0.35
+                time.sleep(retry_after)
+                status, headers, raw, net_err = self._http_request("POST", "/api/display/card", token, payload, timeout=8.0)
+            if status == 0:
+                return {"ok": False, "message": net_err or "Unreachable", "shot": None}
+            if status == 401:
+                return {"ok": False, "message": "Invalid or expired API token", "shot": None}
+            if status == 403:
+                return {"ok": False, "message": "Insufficient token role — Control or Admin required", "shot": None}
+            if 200 <= status <= 299:
+                return {"ok": True, "message": f'Pushed "{payload["title"]}" to physical display', "shot": None}
+            err_msg = f"HTTP {status}"
+            if raw:
+                try:
+                    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                    if isinstance(parsed, dict) and parsed.get("error"):
+                        err_msg = str(parsed["error"])
+                except Exception:
+                    pass
+            return {"ok": False, "message": err_msg, "shot": None}
+
     def set_jiggler(self, enabled: bool, token: str) -> dict:
         with self._lock:
             ok, _, err = self._call_rpc_unlocked("setJigglerState", token, {"enabled": bool(enabled)})
@@ -1517,6 +1624,13 @@ class LiveFleetHub:
         self.poll_snapshots: dict[str, dict] = {}
         self.sessions: dict[str, JetKVMDeviceSession] = {}
         self.lcd_pages: dict[str, int] = {}
+        self.desk_hub_cards: dict[str, dict] = {}
+        self.desk_hub_connected: bool = False
+        self.desk_hub_active_by_target: dict[str, dict] = {}
+        self.desk_hub_label_by_url: dict[str, str] = {}
+        self.active_desk_hub_url: str | None = None
+        self.rtt_history_by_device: dict[str, list[int]] = {}
+        self.mcp_history_by_device: dict[str, list[int]] = {}
         self.devices: list[dict] = []
         self.polling_paused = False
 
@@ -1607,6 +1721,8 @@ class LiveFleetHub:
                 "devices": list(self.devices),
                 "pollingPaused": self.polling_paused,
                 "tokenStoreName": "Keychain" if self.vault.use_macos_keychain else "Server Vault",
+                "deskHubCards": dict(self.desk_hub_cards),
+                "deskHubConnected": bool(self.desk_hub_connected),
             }
 
     def status_report(self) -> dict:
@@ -1743,6 +1859,382 @@ class LiveFleetHub:
                 self.sessions[host] = sess
             return sess
 
+    def _candidate_desk_hub_urls(self) -> list[str]:
+        env_url = os.environ.get("DESK_HUB_URL", "").strip().rstrip("/")
+        if self.tailscale_fixture and not env_url:
+            return []
+        urls: list[str] = []
+        if env_url:
+            urls.append(env_url)
+        if self.active_desk_hub_url and self.active_desk_hub_url not in urls:
+            urls.append(self.active_desk_hub_url)
+        if "http://127.0.0.1:8787" not in urls:
+            urls.append("http://127.0.0.1:8787")
+        suffix = self.tailnet_suffix.strip(".")
+        if suffix and suffix != "ts.net":
+            candidate = f"http://mac-mini.{suffix}:8787"
+            if candidate not in urls:
+                urls.append(candidate)
+        if "http://mac-mini.dog-basilisk.ts.net:8787" not in urls:
+            urls.append("http://mac-mini.dog-basilisk.ts.net:8787")
+        return urls
+
+    @staticmethod
+    def _normalize_card_model(raw: dict, mode: str = "deskhub", face_id: str = "") -> dict | None:
+        if not isinstance(raw, dict) or not raw.get("title") or raw.get("value") is None:
+            return None
+        clamped = JetKVMDeviceSession.clamp_desk_card_payload(raw, activate=False)
+        return {
+            "title": clamped["title"],
+            "tag": clamped["tag"],
+            "value": clamped["value"],
+            "tone": clamped["tone"],
+            "bars": clamped["bars"],
+            "rows": clamped["rows"],
+            "ttlSec": clamped["ttl_sec"],
+            "ageSec": clamped["age_sec"],
+            "mode": mode,
+            "faceId": face_id,
+        }
+
+    def _active_desk_hub_card(self, dev: dict) -> dict | None:
+        ip = str(dev.get("ip") or "").lower().strip()
+        if ip:
+            hit = self.desk_hub_active_by_target.get(f"http://{ip}") or self.desk_hub_active_by_target.get(ip)
+            if hit:
+                return dict(hit)
+        base = str(dev.get("baseURL") or "").lower().rstrip("/")
+        if base and base in self.desk_hub_active_by_target:
+            return dict(self.desk_hub_active_by_target[base])
+        clean_name = str(dev.get("name") or "").lower().replace(" ", "").replace("-", "")
+        hit = self.desk_hub_active_by_target.get(clean_name)
+        return dict(hit) if hit else None
+
+    @staticmethod
+    def _format_compact_uptime(seconds: object) -> str:
+        try:
+            s = int(seconds or 0)
+        except Exception:
+            s = 0
+        if s <= 0:
+            return "--"
+        days = s // 86400
+        hours = (s % 86400) // 3600
+        mins = (s % 3600) // 60
+        if days > 0:
+            return f"{days}d {hours}h"
+        if hours > 0:
+            return f"{hours}h {mins}m"
+        return f"{max(1, mins)}m"
+
+    def _resolve_live_data_point(self, point_id: str, dev: dict, snap: dict) -> dict | None:
+        pid = str(point_id or "").strip()
+        if not pid or pid == "none":
+            return None
+        parts = pid.split(":")
+        if parts[0] == "dh" and len(parts) >= 3:
+            face = ("array" if dev.get("screen") == "unraid" else "ram") if parts[1] == "auto" else parts[1]
+            card = (self._active_desk_hub_card(dev) if parts[1] == "auto" else None) or self.desk_hub_cards.get(face)
+            if not card:
+                return {"label": face.capitalize(), "value": "--", "tone": 4, "bars": [], "sourceTitle": str(dev.get("name") or "Mini")}
+            if parts[2] == "row" and len(parts) >= 4 and parts[3].isdigit():
+                ridx = int(parts[3])
+                rows = card.get("rows") or []
+                if 0 <= ridx < len(rows) and len(rows[ridx]) >= 2:
+                    return {
+                        "label": str(rows[ridx][0]),
+                        "value": str(rows[ridx][1]),
+                        "tone": int(card.get("tone", 2)),
+                        "bars": list(card.get("bars") or []),
+                        "sourceTitle": str(card.get("title") or dev.get("name") or "Mini"),
+                    }
+            return {
+                "label": str(card.get("title") or face),
+                "value": str(card.get("value") or "--"),
+                "tone": int(card.get("tone", 2)),
+                "bars": list(card.get("bars") or []),
+                "sourceTitle": str(card.get("title") or dev.get("name") or "Mini"),
+            }
+
+        rtt_bars = list(snap.get("rttHistory") or dev.get("rttHistory") or [])
+        mcp_bars = list(snap.get("mcpHistory") or dev.get("mcpHistory") or [])
+        field = parts[1] if len(parts) >= 2 else pid
+        dev_name = str(dev.get("name") or "JetKVM Mini")
+        if field == "res":
+            res = str(snap.get("resolutionLabel") or dev.get("resolutionLabel") or "").strip() or "No HDMI"
+            return {"label": "Video", "value": res, "tone": 2 if res not in ("No HDMI", "—") else 4, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "fps":
+            fps = snap.get("fps") if snap.get("fps") is not None else dev.get("fps")
+            return {"label": "FPS", "value": f"{fps} fps" if fps is not None else "--", "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "usb":
+            u = str(snap.get("usbState") or dev.get("usbState") or "Unknown")
+            ready = u.lower() == "configured"
+            return {"label": "USB HID", "value": "HID ready" if ready else u, "tone": 1 if ready else 4, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "rtt":
+            rtt = int(snap.get("latency") or dev.get("latency") or 0)
+            return {"label": "Tailscale", "value": f"{rtt} ms" if rtt > 0 else "Direct", "tone": 4 if rtt >= 80 else 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "path":
+            path = f"Relay {dev['relayCode']}".strip() if dev.get("relay") and dev.get("relayCode") else "Direct UDP"
+            return {"label": "Path", "value": path, "tone": 4 if dev.get("relay") else 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "lan":
+            return {"label": "LAN IP", "value": str(snap.get("lanIP") or dev.get("lanIP") or dev.get("ip") or "--"), "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "tsip":
+            return {"label": "Tailnet", "value": str(dev.get("ip") or "--"), "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "wifi":
+            if snap.get("wifiConnected") or dev.get("wifiConnected"):
+                ssid = str(snap.get("wifiSSID") or dev.get("wifiSSID") or "Wi-Fi")
+                rssi = snap.get("wifiRSSI") if snap.get("wifiRSSI") is not None else dev.get("wifiRSSI")
+                suffix = f" {rssi}dB" if rssi is not None else ""
+                return {"label": "Wi-Fi", "value": f"{ssid}{suffix}", "tone": 1, "bars": rtt_bars, "sourceTitle": dev_name}
+            iface = str(snap.get("networkInterface") or dev.get("networkInterface") or "Ethernet")
+            return {"label": "Link", "value": iface, "tone": 1, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "viewers":
+            vw = int(snap.get("streamingViewers") or dev.get("streamingViewers") or 0)
+            return {"label": "Streams", "value": f"{vw} active", "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "mcp":
+            agents = snap.get("liveAgents") or dev.get("liveAgents") or []
+            cnt = len(agents) if isinstance(agents, list) else 0
+            return {"label": "MCP", "value": f"{cnt} active", "tone": 3 if cnt > 0 else 1, "bars": mcp_bars, "sourceTitle": f"{dev_name} MCP"}
+        if field == "agent":
+            agents = snap.get("liveAgents") or dev.get("liveAgents") or []
+            first = agents[0] if isinstance(agents, list) and agents and isinstance(agents[0], dict) else {}
+            actor = str(first.get("agent") or snap.get("lastAgentName") or dev.get("lastAgentName") or "Idle")
+            return {"label": "Agent", "value": actor, "tone": 1 if actor == "Idle" else 3, "bars": mcp_bars, "sourceTitle": f"{dev_name} MCP"}
+        if field == "op":
+            agents = snap.get("liveAgents") or dev.get("liveAgents") or []
+            first = agents[0] if isinstance(agents, list) and agents and isinstance(agents[0], dict) else {}
+            audit_ok = bool(snap.get("auditChainIntact") or dev.get("auditChainIntact"))
+            act = str(first.get("action") or ("Audit verified" if audit_ok else "Read-only ready"))
+            return {"label": "Last op", "value": act, "tone": 1, "bars": mcp_bars, "sourceTitle": f"{dev_name} MCP"}
+        if field == "role":
+            role = str(snap.get("tokenRole") or dev.get("tokenRole") or "None")
+            return {"label": "Role", "value": role, "tone": 4 if role == "None" else 1, "bars": mcp_bars, "sourceTitle": dev_name}
+        if field == "audit":
+            intact = snap.get("auditChainIntact") if "auditChainIntact" in snap else dev.get("auditChainIntact")
+            avail = bool(snap.get("auditCardAvailable") or dev.get("auditCardAvailable"))
+            val = "Verified" if intact is True else ("Unverified" if avail else "No SD")
+            return {"label": "Audit SD", "value": val, "tone": 1 if intact is True else 2, "bars": mcp_bars, "sourceTitle": dev_name}
+        if field == "uptime":
+            up = snap.get("uptimeSeconds") if snap.get("uptimeSeconds") is not None else dev.get("uptimeSeconds")
+            return {"label": "Uptime", "value": self._format_compact_uptime(up), "tone": 1, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "fw":
+            return {"label": "Firmware", "value": str(snap.get("firmware") or dev.get("firmware") or "--"), "tone": 2, "bars": [], "sourceTitle": dev_name}
+        return None
+
+    def _evaluate_widget_recipe(self, recipe: dict, dev: dict, snap: dict, mode: str, face_id: str) -> dict:
+        primary = (
+            self._resolve_live_data_point(str(recipe.get("primaryPoint") or ""), dev, snap)
+            or self._resolve_live_data_point("kvm:res", dev, snap)
+            or {"label": "Video", "value": "--", "tone": 2, "bars": [], "sourceTitle": str(dev.get("name") or "Mini")}
+        )
+        raw_title = str(recipe.get("title") or "").strip()[:24]
+        title = raw_title or str(primary["sourceTitle"])[:24]
+        try:
+            rtone = int(recipe.get("tone") or 0)
+        except Exception:
+            rtone = 0
+        tone = rtone if 1 <= rtone <= 5 else int(primary["tone"])
+        spark = str(recipe.get("sparkSource") or "auto")
+        if spark == "none":
+            bars: list[int] = []
+        elif spark in ("auto", ""):
+            bars = list(primary["bars"])
+        elif spark.startswith("dh:"):
+            face = spark[3:]
+            bars = list((self.desk_hub_cards.get(face) or {}).get("bars") or primary["bars"])
+        elif spark == "kvm:rtt":
+            bars = list(snap.get("rttHistory") or dev.get("rttHistory") or [])
+        elif spark == "kvm:mcp":
+            bars = list(snap.get("mcpHistory") or dev.get("mcpHistory") or [])
+        else:
+            bars = list(primary["bars"])
+
+        rows: list[list[str]] = []
+        for binding in (recipe.get("rows") or [])[:3]:
+            if not isinstance(binding, dict):
+                continue
+            resolved = self._resolve_live_data_point(str(binding.get("point") or ""), dev, snap)
+            if not resolved:
+                continue
+            lbl = str(binding.get("label") or "").strip()[:12] or str(resolved["label"])[:12]
+            rows.append([lbl, str(resolved["value"])[:16]])
+
+        return {
+            "title": title,
+            "tag": "LIVE",
+            "value": str(primary["value"])[:18],
+            "tone": tone,
+            "bars": bars[-16:],
+            "rows": rows,
+            "ttlSec": 120,
+            "ageSec": 0,
+            "mode": mode,
+            "faceId": face_id,
+        }
+
+    @staticmethod
+    def _synthesize_ondevice_card(
+        dev: dict,
+        snap: dict,
+        face_id: str,
+        title_override: str | None = None,
+        tone_override: int | None = None,
+    ) -> dict:
+        title_ov = (title_override or "").strip()[:24]
+        if face_id == "mcp":
+            agents = snap.get("liveAgents") or dev.get("liveAgents") or []
+            count = len(agents) if isinstance(agents, list) else 0
+            first_actor = agents[0] if isinstance(agents, list) and agents and isinstance(agents[0], dict) else {}
+            actor = str(first_actor.get("agent") or snap.get("lastAgentName") or dev.get("lastAgentName") or "Idle")[:16]
+            action = str(first_actor.get("action") or ("Audit verified" if snap.get("auditChainIntact") else "Read-only ready"))[:16]
+            role = str(snap.get("tokenRole") or dev.get("tokenRole") or "Control")[:16]
+            default_tone = 3 if count > 0 else 1
+            tone = tone_override if (tone_override and 1 <= tone_override <= 5) else default_tone
+            mcp_bars = list(snap.get("mcpHistory") or dev.get("mcpHistory") or [])
+            return {
+                "title": title_ov or f"{dev.get('name', 'Mini')} MCP"[:24],
+                "tag": "LIVE",
+                "value": "0 active" if count == 0 else f"{count} active",
+                "tone": tone,
+                "bars": mcp_bars[-16:],
+                "rows": [["Agent", actor], ["Last op", action], ["Role", role]],
+                "ttlSec": 120,
+                "ageSec": 0,
+                "mode": "ondevice",
+                "faceId": "mcp",
+            }
+        res = str(snap.get("resolutionLabel") or dev.get("resolutionLabel") or "No HDMI")[:18]
+        usb_raw = str(snap.get("usbState") or dev.get("usbState") or "Unknown")
+        usb = "HID ready" if usb_raw.lower() == "configured" else usb_raw[:16]
+        rtt = int(snap.get("latency") or dev.get("latency") or 0)
+        rtt_str = f"{rtt} ms" if rtt > 0 else "Direct"
+        path_str = f"Relay {dev['relayCode']}" if dev.get("relay") and dev.get("relayCode") else "Direct UDP"
+        link_ok = res not in ("No HDMI", "—", "")
+        default_tone = 2 if link_ok else 4
+        tone = tone_override if (tone_override and 1 <= tone_override <= 5) else default_tone
+        rtt_bars = list(snap.get("rttHistory") or dev.get("rttHistory") or [])
+        return {
+            "title": title_ov or str(dev.get("name") or "JetKVM Mini")[:24],
+            "tag": "LIVE",
+            "value": res,
+            "tone": tone,
+            "bars": rtt_bars[-16:],
+            "rows": [["USB HID", usb], ["Tailscale", rtt_str[:16]], ["Path", path_str[:16]]],
+            "ttlSec": 120,
+            "ageSec": 0,
+            "mode": "ondevice",
+            "faceId": "link",
+        }
+
+    def _refresh_desk_hub(self) -> None:
+        candidates = self._candidate_desk_hub_urls()
+        if not candidates:
+            return
+        for base in candidates:
+            try:
+                req = urllib.request.Request(f"{base}/api/telemetry", method="GET")
+                with urllib.request.urlopen(req, timeout=1.8) as resp:
+                    if resp.status != 200:
+                        continue
+                    root = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if not isinstance(root, dict):
+                    continue
+                cards_raw = root.get("cards") if isinstance(root.get("cards"), dict) else {}
+                parsed_cards: dict[str, dict] = {}
+                for fid, cdict in cards_raw.items():
+                    norm = self._normalize_card_model(cdict, mode="deskhub", face_id=str(fid))
+                    if norm:
+                        parsed_cards[str(fid)] = norm
+                parsed_targets: dict[str, dict] = {}
+                parsed_labels: dict[str, str] = {}
+                for mt in root.get("mini_targets") or []:
+                    if isinstance(mt, dict) and mt.get("name") and mt.get("url"):
+                        murl = str(mt["url"]).lower().rstrip("/")
+                        mname = str(mt["name"])
+                        parsed_labels[murl] = mname
+                        if murl.startswith("http://"):
+                            parsed_labels[murl[7:]] = mname
+                auto_push = root.get("auto_push") if isinstance(root.get("auto_push"), dict) else {}
+                for lbl, entry in auto_push.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    turl_raw = str(entry.get("url") or "").lower().rstrip("/")
+                    if turl_raw:
+                        parsed_labels[turl_raw] = str(lbl)
+                        if turl_raw.startswith("http://"):
+                            parsed_labels[turl_raw[7:]] = str(lbl)
+                    pinned = str(entry.get("pinned") or "auto")
+                    if pinned == "paused":
+                        continue
+                    face = str(entry.get("face") or pinned)
+                    cdict = entry.get("card")
+                    norm = self._normalize_card_model(cdict, mode="deskhub", face_id="auto" if pinned == "auto" else face)
+                    if not norm:
+                        continue
+                    clean_lbl = str(lbl).lower().replace(" ", "").replace("-", "")
+                    parsed_targets[clean_lbl] = norm
+                    if turl_raw:
+                        parsed_targets[turl_raw] = norm
+                        if turl_raw.startswith("http://"):
+                            parsed_targets[turl_raw[7:]] = norm
+                with self._lock:
+                    self.active_desk_hub_url = base
+                    self.desk_hub_cards = parsed_cards
+                    self.desk_hub_active_by_target = parsed_targets
+                    self.desk_hub_label_by_url = parsed_labels
+                    self.desk_hub_connected = bool(parsed_cards)
+                return
+            except Exception:
+                continue
+        with self._lock:
+            self.desk_hub_connected = False
+
+    def _notify_desk_hub_pin(
+        self,
+        dev: dict,
+        mode: str,
+        face_id: str,
+        title_override: str = "",
+        tone_override: int = 0,
+    ) -> None:
+        candidates = self._candidate_desk_hub_urls()
+        if not candidates:
+            return
+        ip = str(dev.get("ip") or "").strip()
+        target_url = f"http://{ip}" if ip else str(dev.get("baseURL") or "")
+        with self._lock:
+            matched_name = (
+                self.desk_hub_label_by_url.get(target_url.lower().rstrip("/"))
+                or self.desk_hub_label_by_url.get(ip.lower())
+                or str(dev.get("name") or "")
+            )
+        pin_face = (face_id or "auto") if mode == "deskhub" else "paused"
+        body = json.dumps(
+            {
+                "target_url": target_url,
+                "target_name": matched_name,
+                "face_id": pin_face,
+                "title": title_override,
+                "tone": tone_override,
+            }
+        ).encode("utf-8")
+        for base in candidates:
+            try:
+                req = urllib.request.Request(
+                    f"{base}/api/pin-mini",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    if 200 <= resp.status <= 299:
+                        with self._lock:
+                            self.active_desk_hub_url = base
+                        self._refresh_desk_hub()
+                        return
+            except Exception:
+                continue
+
     def refresh_now(
         self,
         only_device_id: str | None = None,
@@ -1763,6 +2255,8 @@ class LiveFleetHub:
                 except Exception as exc:
                     with self._lock:
                         self.tailscale_error = str(exc)
+            if only_device_id is None or not self.desk_hub_cards:
+                self._refresh_desk_hub()
 
             with self._lock:
                 self._rebuild_projected()
@@ -1800,10 +2294,84 @@ class LiveFleetHub:
                             if snap.get("screenshotDataURL") is None and prev:
                                 snap["screenshotDataURL"] = prev.get("screenshotDataURL")
                                 snap["screenshotCapturedAt"] = prev.get("screenshotCapturedAt")
+                            rtt_val = int(snap.get("latency") or 0)
+                            if rtt_val > 0:
+                                rhist = list(self.rtt_history_by_device.get(dev_id) or [])
+                                rhist.append(max(12, min(100, 100 - min(85, rtt_val))))
+                                self.rtt_history_by_device[dev_id] = rhist[-16:]
+                            agents_list = snap.get("liveAgents") or []
+                            mhist = list(self.mcp_history_by_device.get(dev_id) or [])
+                            mhist.append(min(100, max(12, (len(agents_list) if isinstance(agents_list, list) else 0) * 32 + 12)))
+                            self.mcp_history_by_device[dev_id] = mhist[-16:]
+                            snap["rttHistory"] = list(self.rtt_history_by_device.get(dev_id) or [])
+                            snap["mcpHistory"] = list(self.mcp_history_by_device.get(dev_id) or [])
                             self.poll_snapshots[dev_id] = snap
 
+            ondevice_pushes: list[tuple[JetKVMDeviceSession, dict, str]] = []
             with self._lock:
+                for dev in self.devices:
+                    did = dev["id"]
+                    snap = dict(self.poll_snapshots.get(did) or {})
+                    snap["rttHistory"] = list(self.rtt_history_by_device.get(did) or snap.get("rttHistory") or [])
+                    snap["mcpHistory"] = list(self.mcp_history_by_device.get(did) or snap.get("mcpHistory") or [])
+                    ov = self.overrides.get(did) or {}
+                    wmode = ov.get("widgetMode")
+                    wface = str(ov.get("widgetFaceId") or "auto")
+                    recipe = ov.get("widgetRecipe") if isinstance(ov.get("widgetRecipe"), dict) else None
+                    custom = ov.get("customWidget") if isinstance(ov.get("customWidget"), dict) else None
+                    if wmode in ("composite", "ondevice") and recipe:
+                        fresh = self._evaluate_widget_recipe(recipe, dev, snap, str(wmode), wface)
+                        snap["deskCard"] = fresh
+                        self.poll_snapshots[did] = snap
+                        if dev.get("fault") != "Offline":
+                            tok = self._token_for_device(dev)
+                            if tok:
+                                ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
+                    elif wmode == "custom" and custom:
+                        snap["deskCard"] = custom
+                        self.poll_snapshots[did] = snap
+                    elif wmode == "ondevice":
+                        fresh = self._synthesize_ondevice_card(
+                            dev,
+                            snap,
+                            wface,
+                            title_override=custom.get("title") if custom else None,
+                            tone_override=int(custom["tone"]) if (custom and custom.get("tone")) else None,
+                        )
+                        snap["deskCard"] = fresh
+                        self.poll_snapshots[did] = snap
+                        if dev.get("fault") != "Offline":
+                            tok = self._token_for_device(dev)
+                            if tok:
+                                ondevice_pushes.append((self._session_for(dev["host"], dev["baseURL"]), fresh, tok))
+                    elif wmode == "deskhub":
+                        base_card = (
+                            self._active_desk_hub_card(dev)
+                            if wface == "auto"
+                            else (dict(self.desk_hub_cards[wface]) if wface in self.desk_hub_cards else self._active_desk_hub_card(dev))
+                        )
+                        if not base_card and custom:
+                            base_card = dict(custom)
+                        if base_card:
+                            if custom and custom.get("title"):
+                                base_card["title"] = str(custom["title"])[:24]
+                            if custom and custom.get("tone"):
+                                base_card["tone"] = max(1, min(5, int(custom["tone"])))
+                            base_card["mode"] = "deskhub"
+                            base_card["faceId"] = wface
+                            snap["deskCard"] = base_card
+                            self.poll_snapshots[did] = snap
+                    else:
+                        auto_card = self._active_desk_hub_card(dev)
+                        if auto_card:
+                            snap["deskCard"] = auto_card
+                            self.poll_snapshots[did] = snap
                 self._rebuild_projected()
+            for sess_push, card_push, tok_push in ondevice_pushes:
+                try:
+                    sess_push.push_display_card(card_push, activate=False, token=tok_push)
+                except Exception:
+                    pass
             self._broadcast("fleet", self.envelope())
         finally:
             if only_device_id is None and self._refresh_lock.locked():
@@ -2061,6 +2629,12 @@ class LiveFleetHub:
             "authError": snap.get("authError"),
             "fault": fault,
             "lcdPage": int(self.lcd_pages.get(dev_id, 0)),
+            "widgetMode": ov.get("widgetMode"),
+            "widgetFaceId": ov.get("widgetFaceId"),
+            "widgetRecipe": ov.get("widgetRecipe"),
+            "deskCard": snap.get("deskCard") or (ov.get("customWidget") if ov.get("widgetMode") == "custom" else None),
+            "rttHistory": list(snap.get("rttHistory") or self.rtt_history_by_device.get(dev_id) or []),
+            "mcpHistory": list(snap.get("mcpHistory") or self.mcp_history_by_device.get(dev_id) or []),
             "media": snap.get("media") or [],
             "ladder": ladder,
             "isLive": True,
@@ -2138,6 +2712,7 @@ class LiveFleetHub:
             dev = self._find_device(dev_id)
             if not dev:
                 return {"ok": False, "notice": "Device not found"}
+            op_failed_msg = None
             with self._lock:
                 ov = dict(self.overrides.get(dev_id) or {})
                 name = str(body.get("name") or "").strip()
@@ -2150,17 +2725,16 @@ class LiveFleetHub:
                 if body.get("model"):
                     ov["model"] = str(body["model"])
                 note = f"Saved settings for {ov.get('name') or dev['name']}"
-                token_in = str(body.get("token") or "").strip()
+                token_in = _extract_token_or_op_ref(str(body.get("token") or ""))
                 if token_in:
                     if token_in.startswith("op://"):
                         ov["opTokenRef"] = token_in
                         self.vault.clear_secret(dev["host"])
                         ok_op, msg_op = self.vault.resolve_op_ref(token_in)
-                        note = (
-                            f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
-                            if ok_op
-                            else f"Saved op:// ref, but op read failed: {msg_op}"
-                        )
+                        if ok_op:
+                            note = f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
+                        else:
+                            op_failed_msg = f"1Password read failed: {msg_op}"
                     else:
                         ov.pop("opTokenRef", None)
                         _, store_name = self.vault.save_secret(dev["host"], token_in)
@@ -2170,7 +2744,34 @@ class LiveFleetHub:
                 self.overrides[dev_id] = ov
                 self._persist_config()
                 self._rebuild_projected()
+            if op_failed_msg:
+                return {"ok": False, "notice": op_failed_msg, "fleet": self.envelope()}
             self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
+            if token_in:
+                refreshed = self._find_device(dev_id)
+                if refreshed:
+                    rfault = refreshed.get("fault")
+                    rname = refreshed.get("name") or dev["name"]
+                    if rfault == "Token invalid":
+                        return {
+                            "ok": False,
+                            "notice": f"Token rejected (401). Copy the full jk_… key from Settings → Agents and API on {rname}.",
+                            "fleet": self.envelope(),
+                        }
+                    if rfault == "API off":
+                        return {
+                            "ok": False,
+                            "notice": f"Agents and API access is off on {rname} (403). Turn it on in Settings → Agents and API.",
+                            "fleet": self.envelope(),
+                        }
+                    if rfault == "Offline":
+                        return {
+                            "ok": False,
+                            "notice": f"Saved token, but {rname} is unreachable right now.",
+                            "fleet": self.envelope(),
+                        }
+                    if refreshed.get("tokenRole"):
+                        note = f"Connected to {rname} · {refreshed['tokenRole']} access verified"
             return {"ok": True, "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveClearToken":
@@ -2370,6 +2971,127 @@ class LiveFleetHub:
             out = sess.set_backlight(brightness, token)
             self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
             return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "livePushDisplayCard":
+            raw_mode = str(body.get("mode") or "custom")
+            norm_mode = raw_mode if raw_mode in ("deskhub", "ondevice", "composite") else "custom"
+            raw_face = str(body.get("faceId") or "")
+            norm_face = raw_face or ("auto" if norm_mode == "deskhub" else ("link" if norm_mode == "ondevice" else norm_mode))
+            in_card = body.get("card") if isinstance(body.get("card"), dict) else {}
+            in_recipe = body.get("recipe") if isinstance(body.get("recipe"), dict) else None
+
+            if not self.desk_hub_cards:
+                self._refresh_desk_hub()
+
+            with self._lock:
+                snap_cur = dict(self.poll_snapshots.get(dev_id) or {})
+                if norm_mode == "deskhub":
+                    source = (
+                        self._active_desk_hub_card(dev)
+                        or self.desk_hub_cards.get("array" if dev.get("screen") == "unraid" else "ram")
+                        or self.desk_hub_cards.get("ram")
+                        or self.desk_hub_cards.get("array")
+                        if norm_face == "auto"
+                        else self.desk_hub_cards.get(norm_face)
+                    )
+                    base_c = dict(source) if source else (self._normalize_card_model(in_card, "deskhub", norm_face) or {})
+                    if not base_c:
+                        base_c = {
+                            "title": str(in_card.get("title") or dev["name"])[:24],
+                            "tag": "LIVE",
+                            "value": str(in_card.get("value") or "--")[:18],
+                            "tone": 2,
+                            "bars": [],
+                            "rows": [],
+                            "ttlSec": 120,
+                            "ageSec": 0,
+                        }
+                    t_in = str((in_recipe or {}).get("title") or in_card.get("title") or "").strip()[:24]
+                    if t_in:
+                        base_c["title"] = t_in
+                    try:
+                        tone_in = int((in_recipe or {}).get("tone") if in_recipe and "tone" in in_recipe else (in_card.get("tone") or 0))
+                        if 1 <= tone_in <= 5:
+                            base_c["tone"] = tone_in
+                    except Exception:
+                        pass
+                    base_c["tag"] = "LIVE"
+                    base_c["mode"] = "deskhub"
+                    base_c["faceId"] = norm_face
+                    resolved = base_c
+                elif norm_mode in ("composite", "ondevice") and in_recipe and in_recipe.get("primaryPoint"):
+                    resolved = self._evaluate_widget_recipe(in_recipe, dev, snap_cur, norm_mode, norm_face)
+                elif norm_mode == "ondevice":
+                    try:
+                        tone_in = int(in_card.get("tone") or 0)
+                    except Exception:
+                        tone_in = 0
+                    resolved = self._synthesize_ondevice_card(
+                        dev,
+                        snap_cur,
+                        norm_face,
+                        title_override=str(in_card.get("title") or ""),
+                        tone_override=tone_in if 1 <= tone_in <= 5 else None,
+                    )
+                else:
+                    norm_custom = self._normalize_card_model(
+                        {
+                            "title": in_card.get("title") or "Custom",
+                            "tag": in_card.get("tag") or "CUSTOM",
+                            "value": in_card.get("value") or "--",
+                            "tone": in_card.get("tone", 2),
+                            "bars": in_card.get("bars") or [],
+                            "rows": in_card.get("rows") or [],
+                            "ttl_sec": max(300, int(in_card.get("ttlSec") or in_card.get("ttl_sec") or 3600)),
+                            "age_sec": 0,
+                        },
+                        mode="custom",
+                        face_id="custom",
+                    )
+                    resolved = norm_custom or {
+                        "title": "Custom",
+                        "tag": "CUSTOM",
+                        "value": "--",
+                        "tone": 2,
+                        "bars": [],
+                        "rows": [],
+                        "ttlSec": 3600,
+                        "ageSec": 0,
+                        "mode": "custom",
+                        "faceId": "custom",
+                    }
+
+            out = sess.push_display_card(resolved, activate=True, token=token)
+            if not out["ok"]:
+                return {"ok": False, "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+            default_hub = self.desk_hub_cards.get(norm_face) if (norm_mode == "deskhub" and norm_face != "auto") else None
+            title_ov = resolved["title"] if (default_hub and resolved["title"] != default_hub.get("title")) else ""
+            tone_ov = int(resolved["tone"]) if (default_hub and resolved["tone"] != default_hub.get("tone")) else 0
+            self._notify_desk_hub_pin(dev, norm_mode, norm_face, title_ov, tone_ov)
+
+            with self._lock:
+                ov = dict(self.overrides.get(dev_id) or {})
+                ov["widgetMode"] = norm_mode
+                ov["widgetFaceId"] = norm_face
+                if in_recipe:
+                    ov["widgetRecipe"] = in_recipe
+                else:
+                    ov.pop("widgetRecipe", None)
+                ov["customWidget"] = resolved
+                self.overrides[dev_id] = ov
+                self._persist_config()
+                self.lcd_pages[dev_id] = 0
+                snap_upd = dict(self.poll_snapshots.get(dev_id) or {})
+                snap_upd["deskCard"] = resolved
+                self.poll_snapshots[dev_id] = snap_upd
+                self._rebuild_projected()
+            self._broadcast("fleet", self.envelope())
+            return {
+                "ok": True,
+                "notice": f'Pushed "{resolved["title"]}" to {dev["name"]} physical display',
+                "fleet": self.envelope(),
+            }
 
         if action_type == "liveSetJiggler":
             enabled = bool(body.get("enabled", False))
@@ -2786,6 +3508,15 @@ def run_self_test() -> None:
                 return
             ln = int(self.headers.get("Content-Length") or 0)
             req = json.loads(self.rfile.read(ln).decode("utf-8"))
+            if self.path == "/api/display/card":
+                mock_calls.append(f"/api/display/card:{req.get('title')}:{req.get('activate')}")
+                raw = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             method = req.get("method")
             mock_calls.append(f"{self.path}:{method}")
             if self.path == "/api/mcp":
@@ -2996,6 +3727,50 @@ def run_self_test() -> None:
             ).encode("utf-8")
             conn.request("POST", "/api/action", body=scroll_payload, headers={"Content-Type": "application/json"})
             assert json.loads(conn.getresponse().read().decode("utf-8"))["ok"] is True
+
+            card_payload = json.dumps(
+                {
+                    "type": "livePushDisplayCard",
+                    "id": d0["id"],
+                    "mode": "composite",
+                    "faceId": "composite",
+                    "recipe": {
+                        "preset": "composite:custom",
+                        "title": "Stub Live",
+                        "tone": 0,
+                        "primaryPoint": "kvm:res",
+                        "sparkSource": "kvm:rtt",
+                        "rows": [
+                            {"point": "kvm:wifi", "label": ""},
+                            {"point": "kvm:usb", "label": ""},
+                            {"point": "kvm:fw", "label": ""},
+                        ],
+                    },
+                    "card": {},
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=card_payload, headers={"Content-Type": "application/json"})
+            card_resp = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert card_resp["ok"] is True
+            pushed_dc = card_resp["fleet"]["devices"][0]["deskCard"]
+            assert pushed_dc["title"] == "Stub Live"
+            assert pushed_dc["value"] == "1920 × 1080"
+            assert pushed_dc["rows"] == [["Wi-Fi", "LabNet -51dB"], ["USB HID", "HID ready"], ["Firmware", "0.5.25"]]
+            assert "/api/display/card:Stub Live:True" in mock_calls
+
+            save_snippet_payload = json.dumps(
+                {
+                    "type": "liveSaveSettings",
+                    "id": d0["id"],
+                    "token": 'claude mcp add --transport http stub http://stub/api/mcp --header "Authorization: Bearer jk_unit_stub_secret"',
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=save_snippet_payload, headers={"Content-Type": "application/json"})
+            save_snippet_raw = conn.getresponse().read().decode("utf-8")
+            assert "jk_unit_stub_secret" not in save_snippet_raw, "token leaked in saveSettings response"
+            save_snippet_obj = json.loads(save_snippet_raw)
+            assert save_snippet_obj["ok"] is True and "Admin access verified" in save_snippet_obj["notice"]
+            assert save_snippet_obj["fleet"]["devices"][0]["tokenRole"] == "Admin"
             conn.close()
         finally:
             web_srv.shutdown()

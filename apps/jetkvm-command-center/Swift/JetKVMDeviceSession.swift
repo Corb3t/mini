@@ -233,7 +233,9 @@ actor JetKVMDeviceSession {
             case .success(let actVal):
                 supportsActivityState = true
                 if let aDict = actVal as? [String: Any] {
-                    cachedLastAgentName = aDict["lastAgent"] as? String
+                    if let la = aDict["lastAgent"] as? String, !PureMenuBarRules.isInternalDaemonAgentName(la) {
+                        cachedLastAgentName = la
+                    }
                     cachedLastModelName = aDict["lastModel"] as? String
                     if let sAudit = aDict["storageAudit"] as? [String: Any] {
                         cachedAuditCardAvailable = (sAudit["cardAvailable"] as? Bool) ?? false
@@ -245,7 +247,7 @@ actor JetKVMDeviceSession {
                         "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                         "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
                         "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
-                        "listStorageFiles", "getStorageMount", "screenshot"
+                        "listStorageFiles", "getStorageMount", "screenshot", "display_card"
                     ]
                     let agentsArr = (aDict["agents"] as? [[String: Any]]) ?? []
                     cachedLiveAgents = agentsArr.compactMap { item in
@@ -253,7 +255,13 @@ actor JetKVMDeviceSession {
                         let tok = (item["token"] as? String) ?? ""
                         let action = (item["action"] as? String) ?? ""
                         let isInput = (item["input"] as? Bool) ?? false
-                        if !isInput && (ag == JetKVMLiveTransportAdapter.clientAgentID || (ag.isEmpty && tok.caseInsensitiveCompare("command-center") == .orderedSame && ownReadMethods.contains(action))) {
+                        if PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(
+                            agent: ag,
+                            token: tok,
+                            action: action,
+                            isInput: isInput,
+                            ownReadMethods: ownReadMethods
+                        ) {
                             return nil
                         }
                         let name = !ag.isEmpty ? ag : tok
@@ -612,6 +620,45 @@ actor JetKVMDeviceSession {
             case .failure(let err):
                 return LiveActionOutcome(ok: false, message: err.userMessage, personControlLocked: err.isPersonControl)
             }
+        }
+    }
+
+    func pushDisplayCard(_ card: DeskCardWidget, activate: Bool, token: String) async -> LiveActionOutcome {
+        await withExclusiveTurn {
+            let payload = card.clampedWirePayload(activate: activate)
+            let req: URLRequest
+            do {
+                req = try transport.buildDisplayCardRequest(baseURL: baseURL, cardPayload: payload, bearerToken: token)
+            } catch {
+                return LiveActionOutcome(ok: false, message: error.localizedDescription)
+            }
+            var attempts = 2
+            while attempts > 0 {
+                attempts -= 1
+                do {
+                    let (data, resp) = try await urlSession.data(for: req)
+                    let httpResp = resp as? HTTPURLResponse
+                    let status = httpResp?.statusCode ?? 200
+                    if status == 200 {
+                        busyBackoffUntil = nil
+                        return LiveActionOutcome(ok: true, message: "Pushed \"\(card.title)\" to physical display")
+                    }
+                    let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    let errObj = json?["error"] as? [String: Any]
+                    let retryAfter = parseRetryAfter(resp: httpResp, errObj: errObj)
+                    if status == 503 && attempts > 0 {
+                        let delaySec = retryAfter.map(Double.init) ?? 0.35
+                        let delayMs = Int(min(1.0, max(0.3, delaySec)) * 1000.0)
+                        try? await Task.sleep(for: .milliseconds(delayMs))
+                        continue
+                    }
+                    let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
+                    return LiveActionOutcome(ok: false, message: msg)
+                } catch {
+                    return LiveActionOutcome(ok: false, message: error.localizedDescription)
+                }
+            }
+            return LiveActionOutcome(ok: false, message: "Device busy (HTTP 503)")
         }
     }
 

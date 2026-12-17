@@ -38,6 +38,7 @@ import {
   setLiveOsDisplay,
   setLiveDisplayRotation,
   setLiveBacklight,
+  pushLiveDisplayCard,
   setLiveJiggler,
   setLiveForce1080p60,
   sendLiveWOL,
@@ -62,6 +63,8 @@ const tokenStoreName = signal(hasNativeHost() ? 'Keychain' : 'Server Vault')
 const liveTailscaleError = signal('')
 const liveAuditLog = signal([])
 const liveFirmwareAudit = signal([])
+const liveDeskHubCards = signal({})
+const liveDeskHubConnected = signal(false)
 const guestTermState = signal({ ran: false, ok: true, output: '' })
 const regionZoomImage = signal('')
 const launchAtLoginState = signal(false)
@@ -154,6 +157,12 @@ window.__receiveLiveFleet = payload => {
     if (payload.tokenStoreName) tokenStoreName.value = payload.tokenStoreName
     liveTailscaleError.value = payload.tailscaleError ? String(payload.tailscaleError) : ''
     if (Array.isArray(payload.audit)) liveFirmwareAudit.value = payload.audit
+    if (payload.deskHubCards && typeof payload.deskHubCards === 'object') {
+      liveDeskHubCards.value = payload.deskHubCards
+    }
+    if (typeof payload.deskHubConnected === 'boolean') {
+      liveDeskHubConnected.value = payload.deskHubConnected
+    }
     const prevById = new Map(liveSource.peek().map(x => [x.id, x]))
     const currentSelId = selected.peek()?.id
     const prevSelStamp = prevById.get(currentSelId)?.capturedAtMs
@@ -568,9 +577,49 @@ function go(action, value) {
       const x = rows.value.find(item => item.id === value.id)
       if (!x || pendingOps.peek()[x.id + ':rotation']) return
       patch(x.id, { displayRotation: value.rotation })
+      if (!x.isLive) {
+        notify('Previewing ' + value.rotation + '° physical rotation on ' + x.name)
+        break
+      }
       markOpPending(x.id, 'rotation')
       addAudit('person', 'Operator', x.name, 'Set physical display rotation to ' + value.rotation + '°')
       setLiveDisplayRotation(x.id, value.rotation)
+      break
+    }
+    case 'pushWidget': {
+      const x = rows.value.find(item => item.id === value?.id)
+      if (!x || pendingOps.peek()[x.id + ':displayCard']) return
+      const mode = value.mode || 'composite'
+      const faceId = value.faceId || (mode === 'deskhub' ? 'auto' : mode === 'ondevice' ? 'link' : 'composite')
+      const recipe = value.recipe && typeof value.recipe === 'object' ? value.recipe : null
+      const cleanCard = {
+        title: String(value.card?.title || x.name || 'Desk Hub').trim().slice(0, 24) || 'Desk Hub',
+        tag: x.isLive ? 'LIVE' : 'SIM',
+        value: String(value.card?.value ?? '--').trim().slice(0, 18) || '--',
+        tone: Math.max(1, Math.min(5, Number(value.card?.tone || 2))),
+        bars: Array.isArray(value.card?.bars) ? value.card.bars.slice(-16).map(n => Math.max(0, Math.min(100, Number(n) || 0))) : [],
+        rows: Array.isArray(value.card?.rows)
+          ? value.card.rows
+              .slice(0, 3)
+              .map(r => [String(r?.[0] ?? '').trim().slice(0, 12), String(r?.[1] ?? '').trim().slice(0, 16)])
+              .filter(r => r[0] || r[1])
+          : [],
+        ttlSec: 120,
+        ageSec: 0,
+        mode,
+        faceId
+      }
+      if (x.isLive) {
+        patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, widgetRecipe: recipe, lcdPage: 0 })
+        markOpPending(x.id, 'displayCard', 12000)
+        notify('Pushing "' + cleanCard.title + '" to ' + x.name + ' physical display…')
+        addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')
+        pushLiveDisplayCard(x.id, mode, faceId, cleanCard, recipe)
+        break
+      }
+      patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, widgetRecipe: recipe, lcdPage: 0 })
+      addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')
+      notify('Pushed "' + cleanCard.title + '" to ' + x.name + ' physical display')
       break
     }
     case 'releaseKeys': {
@@ -1000,13 +1049,23 @@ function saveDeviceProfile(d, profile) {
 function Empty({ isLiveMode, tailscaleError }) {
   return html`<div class="empty">
     <span data-point="snapshot">${icon(tailscaleError ? 'warn' : 'monitor', 46)}<span class="sr">Add a KVM for a snapshot</span></span>
-    <h2 data-point="target">${isLiveMode ? (tailscaleError ? 'Tailscale unavailable' : 'No Tailscale KVMs discovered') : 'No KVMs yet'}</h2>
+    <h2 data-point="target">${isLiveMode ? (tailscaleError ? 'Start Tailscale to find your KVMs' : 'Ready to discover your JetKVMs') : 'No KVMs in this view'}</h2>
     <p data-point="access">${isLiveMode
-      ? (tailscaleError || 'Connect a JetKVM to your Tailscale network and click Refresh, or add an endpoint manually.')
-      : 'Add a sample device to preview its screen and try its controls.'}</p>
-    <div class="row" style="justify-content:center;gap:8px">
-      ${isLiveMode && html`<button class="control" onClick=${() => go('refresh')}>${icon('refresh', 15)} Retry scan</button>`}
-      <button class="primary" onClick=${() => go('add')}>${icon('plus')} ${isLiveMode ? 'Add Tailscale KVM' : 'Add demo KVM'}</button>
+      ? (tailscaleError
+          ? tailscaleError + ' Open Tailscale on this Mac and scan again, or try the interactive demo.'
+          : 'JetKVM Minis on your Tailscale network appear here automatically. Scan again, add one by address, or explore the interactive demo.')
+      : 'Add a sample KVM or switch to the full interactive demo fleet.'}</p>
+    <div class="row empty-actions" style="justify-content:center;gap:8px;flex-wrap:wrap">
+      ${isLiveMode
+        ? html`
+            <button class="primary" onClick=${() => go('refresh')}>${icon('refresh', 15)} Scan Tailscale</button>
+            <button class="control" onClick=${() => go('add')}>${icon('plus', 15)} Add by address</button>
+            <button class="control demo-fallback-btn" onClick=${() => go('scenario', 'ideal')}>Try demo</button>
+          `
+        : html`
+            <button class="primary" onClick=${() => go('scenario', 'ideal')}>Try interactive demo</button>
+            <button class="control" onClick=${() => go('add')}>${icon('plus', 15)} Add demo KVM</button>
+          `}
     </div>
   </div>`
 }
@@ -1216,7 +1275,11 @@ function App() {
           : html`<button class="foot-link" data-point="mcp" onClick=${() => go('agents')} title="MCP & API access (M)">
               ${icon('mcp', 18)}${liveMode ? 'API & MCP' : 'MCP activity'}
               ${active > 0 && html`<span class="active">${active} active</span>`}
-              ${liveMode && active === 0 && list.length > 0 && html`<span class="active">${list.filter(x => x.tokenConfigured && !isAuthFault(x) && x.tokenRole != null).length}/${list.length} auth</span>`}
+              ${liveMode && active === 0 && list.length > 0 && (() => {
+                const authedCount = list.filter(x => x.tokenConfigured && !isAuthFault(x) && x.tokenRole != null).length
+                const lbl = authedCount === 0 ? 'Setup needed' : authedCount === list.length ? authedCount + ' ready' : authedCount + '/' + list.length + ' ready'
+                return html`<span class="active">${lbl}</span>`
+              })()}
               ${icon('right', 12)}
             </button>`}
         <div class="spacer"></div>
@@ -1234,6 +1297,8 @@ function App() {
       tailnetName=${liveTailnet.value}
       tailscaleError=${tsErr}
       isLiveMode=${liveMode}
+      deskHubCards=${liveDeskHubCards.value}
+      deskHubConnected=${liveDeskHubConnected.value}
       guestTermState=${guestTermState.value}
       regionZoomImage=${regionZoomImage.value}
       launchAtLogin=${launchAtLoginState.value}
