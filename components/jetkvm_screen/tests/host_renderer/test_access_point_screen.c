@@ -19,6 +19,7 @@
 #include "host_ui.h"
 #include "jetkvm_board_config.h"
 #include "jetkvm_screen_access_point.h"
+#include "jetkvm_screen_activity.h"
 #include "jetkvm_screen_button.h"
 #include "jetkvm_screen_buttons.h"
 #include "jetkvm_screen_home_address.h"
@@ -188,8 +189,9 @@ int main(void)
     loadScreen(SCREEN_ID_HOME_SCREEN);
     expect(qr_mark() == NULL, "the strip reads QR while no access point runs");
     host_ui_tap(BUTTON_DOWN);
-    expect(lv_screen_active() == objects.menu_screen,
-           "the bottom button does not open the menu while no access point runs");
+    expect(lv_screen_active() == objects.home_screen &&
+               jetkvm_screen_activity_get_view_mode() == JETKVM_HOME_VIEW_AI_OPS,
+           "the bottom button does not cycle home views while no access point runs");
 
     /* The mode is on and its access point starts: the first such state says
      * that the mode turned on, later ones do not. The entry reads On, and
@@ -386,8 +388,10 @@ int main(void)
     expect(home_shows(false), "the QR code stays on the home screen after the access point stopped");
     expect(qr_mark() == NULL, "the strip reads QR after the access point stopped");
     host_ui_tap(BUTTON_DOWN);
-    expect(lv_screen_active() == objects.menu_screen,
-           "the bottom button does not open the menu after the access point stopped");
+    expect(lv_screen_active() == objects.home_screen && !home_shows(true) &&
+               jetkvm_screen_activity_get_view_mode() == JETKVM_HOME_VIEW_AI_OPS,
+           "the bottom button does not cycle home views after the access point stopped");
+    jetkvm_screen_activity_set_view_mode(JETKVM_HOME_VIEW_OVERVIEW);
     (void)jetkvm_screen_access_point_apply(true, ssid, text, 0);
 
     /* Mode off: the row goes and the entry reads Off again. */

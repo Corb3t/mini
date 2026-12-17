@@ -67,6 +67,7 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
                                          bool cloud_configured);
 void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view);
 lv_obj_t *jetkvm_screen_activity_home_row(void);
+lv_obj_t *jetkvm_screen_activity_view_panel(uint8_t mode);
 void jetkvm_screen_activity_set_view_mode(uint8_t mode);
 uint8_t jetkvm_screen_activity_get_view_mode(void);
 uint8_t jetkvm_screen_activity_cycle_view_mode(void);

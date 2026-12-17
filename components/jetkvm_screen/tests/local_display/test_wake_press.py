@@ -58,7 +58,7 @@ static struct { jetkvm_screen_button_t state; } s_buttons[2];
 static lv_obj_t *active_screen;
 /* The backlight level that the timers have left: lit, dimmed or dark. */
 static enum { LIT, DIMMED, DARK } backlight;
-static int wakes, menu_opens, back_loads, events, rpcs;
+static int wakes, menu_opens, view_cycles, back_loads, events, rpcs;
 static uint32_t held;
 
 static bool local_display_state(local_display_state_t *state)
@@ -88,6 +88,7 @@ static void lv_obj_set_style_text_color(lv_obj_t *obj, lv_color_t color, int sel
 static void lv_obj_set_style_bg_color(lv_obj_t *obj, lv_color_t color, int selector)
 { (void)obj; (void)color; (void)selector; }
 static lv_obj_t *jetkvm_screen_regulatory_screen(void) { return &regulatory_screen; }
+static uint8_t jetkvm_screen_activity_cycle_view_mode(void) { view_cycles++; return 0; }
 static lv_obj_t *jetkvm_screen_regulatory_list(void) { return &regulatory_list; }
 static lv_obj_t *scrolled;
 static void lv_obj_set_y(lv_obj_t *obj, int y) { (void)obj; (void)y; }
@@ -122,24 +123,30 @@ static void show(lv_obj_t *screen, lv_obj_t *first, lv_obj_t *second)
     hold_accept = NULL;
 }
 
-static void reset_counts(void) { wakes = menu_opens = back_loads = events = rpcs = 0; }
+static void reset_counts(void) { wakes = menu_opens = view_cycles = back_loads = events = rpcs = 0; }
 
 int main(void)
 {
-    /* Home screen: a press on a dark display only wakes it; a press on a
-     * dimmed display wakes it and opens the menu. */
     for (unsigned side = BUTTON_TOP; side <= BUTTON_BOTTOM; side++) {
         active_screen = &home_screen;
         item_count = 0;
         reset_counts();
         backlight = DARK;
         press(side, 50);
-        assert(wakes == 1 && backlight == LIT && menu_opens == 0);
+        assert(wakes == 1 && backlight == LIT && menu_opens == 0 && view_cycles == 0);
         press(side, 50);
-        assert(wakes == 2 && menu_opens == 1);
+        if (side == BUTTON_TOP) {
+            assert(wakes == 2 && menu_opens == 1 && view_cycles == 0);
+        } else {
+            assert(wakes == 2 && menu_opens == 0 && view_cycles == 1);
+        }
         backlight = DIMMED;
         press(side, 50);
-        assert(wakes == 3 && backlight == LIT && menu_opens == 2);
+        if (side == BUTTON_TOP) {
+            assert(wakes == 3 && backlight == LIT && menu_opens == 2 && view_cycles == 0);
+        } else {
+            assert(wakes == 3 && backlight == LIT && menu_opens == 0 && view_cycles == 2);
+        }
     }
 
     /* Home screen with the access point: a bottom press on a dark display
