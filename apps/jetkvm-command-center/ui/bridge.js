@@ -467,12 +467,13 @@ export function setNativeDemoScenariosVisible(enabled) {
   return postNative('setDemoScenariosVisible', { enabled: !!enabled })
 }
 
-export function pushLiveDisplayCard(deviceId, mode, faceId, card) {
+export function pushLiveDisplayCard(deviceId, mode, faceId, card, recipe = null) {
   const payload = {
     id: String(deviceId || ''),
-    mode: String(mode || 'custom'),
+    mode: String(mode || 'composite'),
     faceId: String(faceId || ''),
-    card: card && typeof card === 'object' ? card : {}
+    card: card && typeof card === 'object' ? card : {},
+    recipe: recipe && typeof recipe === 'object' ? recipe : null
   }
   if (postNative('livePushDisplayCard', payload)) return true
   return !!postWebAction('livePushDisplayCard', payload)

@@ -415,12 +415,35 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 mode: mode,
                 faceId: faceId
             )
+            var parsedRecipe: DeskWidgetRecipe?
+            if let rObj = body["recipe"] as? [String: Any],
+               let primaryPt = rObj["primaryPoint"] as? String, !primaryPt.isEmpty {
+                let rPreset = (rObj["preset"] as? String) ?? "\(mode):\(faceId)"
+                let rTitle = (rObj["title"] as? String) ?? ""
+                let rTone = (rObj["tone"] as? NSNumber)?.intValue ?? 0
+                let rSpark = (rObj["sparkSource"] as? String) ?? "auto"
+                let rawBindings = (rObj["rows"] as? [[String: Any]]) ?? []
+                let rRows: [DeskWidgetRowBinding] = rawBindings.prefix(3).compactMap { item in
+                    guard let pt = item["point"] as? String else { return nil }
+                    let lbl = (item["label"] as? String) ?? ""
+                    return DeskWidgetRowBinding(point: pt, label: lbl)
+                }
+                parsedRecipe = DeskWidgetRecipe(
+                    preset: rPreset,
+                    title: rTitle,
+                    tone: rTone,
+                    primaryPoint: primaryPt,
+                    sparkSource: rSpark,
+                    rows: rRows
+                )
+            }
             Task {
                 let res = await LiveFleetCoordinator.shared.performPushDisplayCard(
                     deviceId: id,
                     mode: mode,
                     faceId: faceId,
-                    card: card
+                    card: card,
+                    recipe: parsedRecipe
                 )
                 sendOpDone(id: id, op: "displayCard", ok: res.ok, message: res.message)
             }
@@ -719,7 +742,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     devices: coord.devices,
                     suffix: coord.tailnetSuffix,
                     tailscaleError: coord.tailscaleError,
-                    auditEvents: coord.liveAuditEvents
+                    auditEvents: coord.liveAuditEvents,
+                    deskHubCards: coord.deskHubCards,
+                    deskHubConnected: coord.deskHubConnected
                 )
             } else {
                 LiveFleetCoordinator.shared.deactivateLiveMode()

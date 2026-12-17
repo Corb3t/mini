@@ -409,6 +409,20 @@ struct DeskHubFeedFace: Codable, Equatable, Sendable {
     var ageSec: Int
 }
 
+struct DeskWidgetRowBinding: Codable, Equatable, Sendable {
+    var point: String
+    var label: String
+}
+
+struct DeskWidgetRecipe: Codable, Equatable, Sendable {
+    var preset: String
+    var title: String
+    var tone: Int
+    var primaryPoint: String
+    var sparkSource: String
+    var rows: [DeskWidgetRowBinding]
+}
+
 struct LiveDeviceOverride: Codable, Equatable, Sendable {
     var name: String?
     var screen: String?
@@ -417,6 +431,7 @@ struct LiveDeviceOverride: Codable, Equatable, Sendable {
     var opTokenRef: String?
     var widgetMode: String?
     var widgetFaceId: String?
+    var widgetRecipe: DeskWidgetRecipe?
     var customWidget: DeskCardWidget?
 }
 
@@ -532,6 +547,8 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var guestTerminalReady: Bool = false
     var media: [LiveMediaItem]?
     var deskCard: DeskCardWidget?
+    var rttHistory: [Int] = []
+    var mcpHistory: [Int] = []
     var screenshotDataURL: String?
     var screenshotWidth: Int?
     var screenshotHeight: Int?
@@ -619,7 +636,10 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var lcdPage: Int
     var widgetMode: String?
     var widgetFaceId: String?
+    var widgetRecipe: DeskWidgetRecipe?
     var deskCard: DeskCardWidget?
+    var rttHistory: [Int]
+    var mcpHistory: [Int]
     var media: [LiveMediaItem]
     var ladder: [LiveLadderTier]
     var isLive: Bool
@@ -817,7 +837,10 @@ enum PureLiveProjection {
             lcdPage: lcdPage,
             widgetMode: wMode,
             widgetFaceId: wFace,
+            widgetRecipe: ov?.widgetRecipe,
             deskCard: activeCard,
+            rttHistory: snap?.rttHistory ?? [],
+            mcpHistory: snap?.mcpHistory ?? [],
             media: snap?.media ?? [],
             ladder: ladder,
             isLive: true

@@ -29,7 +29,15 @@ import { previewMotion, zoomMotion } from './motion.js'
 import { Hardware, Portrait, Platform } from './hardware.js'
 import { route, nav } from './route.js'
 import { readClientViewPrefs } from './data/settings_sim.js'
-import { WIDGET_TONES, SPARK_PRESETS, WIDGET_PRESET_GROUPS, resolvePresetCard } from './data/widgets.js'
+import {
+  WIDGET_TONES,
+  WIDGET_PRESET_GROUPS,
+  resolveDataPoint,
+  buildDataPointOptionGroups,
+  buildSparklineOptions,
+  recipeForPreset,
+  evaluateWidgetRecipe
+} from './data/widgets.js'
 import {
   hasNativeHost,
   hasLiveTransport,
@@ -483,95 +491,124 @@ function Detail({ label, value, go }) {
     <button class="icon mini-icon" title=${'Copy ' + label} aria-label=${'Copy ' + label} onClick=${() => go('copy', value)}>${icon('copy', 14)}</button></div>`
 }
 
-function padThreeRows(rows) {
+function padRowBindings(rows) {
   const src = Array.isArray(rows) ? rows : []
-  return [0, 1, 2].map(idx => [
-    String(src[idx]?.[0] ?? '').slice(0, 12),
-    String(src[idx]?.[1] ?? '').slice(0, 16)
-  ])
+  return [0, 1, 2].map(idx => ({
+    point: String(src[idx]?.point || 'none'),
+    label: String(src[idx]?.label || '').slice(0, 12)
+  }))
 }
 
 function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, busyOp, liveCtrl, totalLcdPages, go }) {
-  const initialPreset = d.widgetMode && d.widgetFaceId
-    ? d.widgetMode + ':' + d.widgetFaceId
-    : d.deskCard?.mode
-    ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
-    : d.isLive && !deskHubConnected
-    ? 'ondevice:link'
-    : 'deskhub:auto'
-
-  const seed = d.deskCard || resolvePresetCard(d, initialPreset, deskHubCards)
-  const lcdTab = useSignal('widget')
-  const presetKey = useSignal(initialPreset)
-  const titleDraft = useSignal(String(seed.title || d.name || 'Desk Hub').slice(0, 24))
-  const valueDraft = useSignal(String(seed.value ?? '--').slice(0, 18))
-  const toneDraft = useSignal(Number(seed.tone || 2))
-  const barsDraft = useSignal(Array.isArray(seed.bars) ? [...seed.bars] : [])
-  const rowsDraft = useSignal(padThreeRows(seed.rows))
-
-  const [curMode, curFace] = presetKey.value.split(':')
-  const livePresetCard = curMode !== 'custom' ? resolvePresetCard(d, presetKey.value, deskHubCards) : null
-  const draftCard = {
-    title: titleDraft.value.trim() || (livePresetCard?.title || d.name || 'Desk Hub'),
-    tag: d.isLive ? (curMode === 'custom' ? 'CUSTOM' : 'LIVE') : 'SIM',
-    value: curMode === 'custom' ? (valueDraft.value.trim() || '--') : (livePresetCard?.value ?? valueDraft.value),
-    tone: toneDraft.value,
-    bars: curMode === 'custom' ? barsDraft.value : (livePresetCard?.bars || barsDraft.value),
-    rows: curMode === 'custom'
-      ? rowsDraft.value.filter(pair => pair[0].trim() || pair[1].trim())
-      : (livePresetCard?.rows || rowsDraft.value.filter(pair => pair[0].trim() || pair[1].trim())),
-    ttlSec: curMode === 'custom' ? 3600 : (livePresetCard?.ttlSec || 120),
-    mode: curMode,
-    faceId: curFace
+  const inferInitialRecipe = () => {
+    if (d.widgetRecipe && d.widgetRecipe.primaryPoint) {
+      return {
+        preset: String(d.widgetRecipe.preset || 'composite:custom'),
+        title: String(d.widgetRecipe.title || '').slice(0, 24),
+        tone: Number(d.widgetRecipe.tone || 0),
+        primaryPoint: String(d.widgetRecipe.primaryPoint),
+        sparkSource: String(d.widgetRecipe.sparkSource || 'auto'),
+        rows: padRowBindings(d.widgetRecipe.rows)
+      }
+    }
+    const initialPreset = d.widgetMode && d.widgetFaceId && d.widgetMode !== 'custom'
+      ? d.widgetMode + ':' + d.widgetFaceId
+      : d.deskCard?.mode && d.deskCard.mode !== 'custom'
+      ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
+      : d.isLive && !deskHubConnected
+      ? 'ondevice:link'
+      : 'deskhub:auto'
+    const base = recipeForPreset(d, initialPreset, deskHubCards)
+    return {
+      ...base,
+      rows: padRowBindings(base.rows)
+    }
   }
 
-  const applyPreset = nextKey => {
-    presetKey.value = nextKey
-    const nextCard = resolvePresetCard(d, nextKey, deskHubCards)
-    titleDraft.value = String(nextCard.title || d.name).slice(0, 24)
-    valueDraft.value = String(nextCard.value ?? '--').slice(0, 18)
-    toneDraft.value = Number(nextCard.tone || 2)
-    barsDraft.value = Array.isArray(nextCard.bars) ? [...nextCard.bars] : []
-    rowsDraft.value = padThreeRows(nextCard.rows)
+  const init = inferInitialRecipe()
+  const lcdTab = useSignal('widget')
+  const userTouched = useSignal(false)
+  const presetKey = useSignal(init.preset)
+  const titleDraft = useSignal(init.title)
+  const toneDraft = useSignal(init.tone)
+  const primaryPoint = useSignal(init.primaryPoint)
+  const sparkSource = useSignal(init.sparkSource)
+  const rowBindings = useSignal(init.rows)
+
+  useLayoutEffect(() => {
+    if (deskHubConnected && !userTouched.value && !d.widgetRecipe && presetKey.value === 'ondevice:link') {
+      const next = recipeForPreset(d, 'deskhub:auto', deskHubCards)
+      presetKey.value = next.preset
+      primaryPoint.value = next.primaryPoint
+      sparkSource.value = next.sparkSource
+      rowBindings.value = padRowBindings(next.rows)
+    }
+  }, [deskHubConnected])
+
+  const currentRecipe = {
+    preset: presetKey.value,
+    title: titleDraft.value,
+    tone: toneDraft.value,
+    primaryPoint: primaryPoint.value,
+    sparkSource: sparkSource.value,
+    rows: rowBindings.value
+  }
+
+  const draftCard = evaluateWidgetRecipe(currentRecipe, d, deskHubCards)
+  const primaryResolved = resolveDataPoint(primaryPoint.value, d, deskHubCards)
+  const autoHeader = primaryResolved?.sourceTitle || d.name || 'Desk Hub'
+  const [curMode, curFace] = presetKey.value.split(':')
+
+  const applyTemplate = nextKey => {
+    userTouched.value = true
+    if (nextKey === 'composite:custom') {
+      presetKey.value = 'composite:custom'
+      return
+    }
+    const next = recipeForPreset(d, nextKey, deskHubCards)
+    presetKey.value = next.preset
+    titleDraft.value = ''
+    toneDraft.value = 0
+    primaryPoint.value = next.primaryPoint
+    sparkSource.value = next.sparkSource
+    rowBindings.value = padRowBindings(next.rows)
     if ((d.lcdPage || 0) !== 0) {
       go('setLcdPage', { id: d.id, page: 0 })
     }
   }
 
-  const forkToCustom = () => {
-    if (curMode === 'custom') return
-    const src = draftCard
-    presetKey.value = 'custom:custom'
-    titleDraft.value = String(src.title || d.name).slice(0, 24)
-    valueDraft.value = String(src.value ?? '--').slice(0, 18)
-    barsDraft.value = Array.isArray(src.bars) ? [...src.bars] : []
-    rowsDraft.value = padThreeRows(src.rows)
+  const onPickPrimaryPoint = nextPt => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    primaryPoint.value = nextPt
   }
 
-  const onEditValue = val => {
-    if (curMode !== 'custom') forkToCustom()
-    valueDraft.value = val
+  const onPickSparkSource = nextSpark => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    sparkSource.value = nextSpark
   }
 
-  const onEditRow = (idx, col, val) => {
-    if (curMode !== 'custom') forkToCustom()
-    const copy = rowsDraft.value.map(pair => [...pair])
-    copy[idx][col] = val
-    rowsDraft.value = copy
+  const onPickRowPoint = (idx, nextPt) => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    const copy = rowBindings.value.map(item => ({ ...item }))
+    copy[idx].point = nextPt
+    copy[idx].label = ''
+    rowBindings.value = copy
   }
 
-  const onPickSpark = bars => {
-    if (curMode !== 'custom') forkToCustom()
-    barsDraft.value = [...bars]
+  const onEditRowLabel = (idx, nextLbl) => {
+    userTouched.value = true
+    presetKey.value = 'composite:custom'
+    const copy = rowBindings.value.map(item => ({ ...item }))
+    copy[idx].label = nextLbl
+    rowBindings.value = copy
   }
 
-  const activeSparkKey = (() => {
-    const b = draftCard.bars || []
-    for (const [k, , presetBars] of SPARK_PRESETS) {
-      if (b.length === presetBars.length && b.every((v, idx) => v === presetBars[idx])) return k
-    }
-    return ''
-  })()
+  const primaryGroups = buildDataPointOptionGroups(d, deskHubCards, false)
+  const rowGroups = buildDataPointOptionGroups(d, deskHubCards, true)
+  const sparkOptions = buildSparklineOptions(d, deskHubCards)
 
   const needsAuth = d.isLive && (!d.tokenConfigured || isAuthFault(d) || !liveCtrl)
   const canPush = !busyOp('displayCard') && (!d.isLive || (online(d) && !needsAuth))
@@ -579,10 +616,10 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const showWidgetPreview = lcdTab.value === 'widget' && curPage === 0
 
   const syncSummary = curMode === 'deskhub'
-    ? (d.isLive ? (deskHubConnected ? 'Desk Hub · 15s live sync' : 'One-shot push (Desk Hub offline)') : 'Simulated Desk Hub feed')
+    ? (d.isLive ? (deskHubConnected ? 'Desk Hub · 15s live sync' : 'Desk Hub offline') : 'Simulated Desk Hub feed')
     : curMode === 'ondevice'
-    ? 'KVM telemetry · 15s live sync'
-    : 'Custom card · pinned on Mini'
+    ? 'Mini hardware · 15s live sync'
+    : (d.isLive ? 'Live data mix · 15s sync' : 'Simulated data mix')
 
   return html`<div class="lcd-inspector widget-inspector">
     <div class="lcd-preview-col">
@@ -598,7 +635,7 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
         `)}
       </div>
       <button type="button" class="primary widget-push-btn" disabled=${!canPush}
-        onClick=${() => go('pushWidget', { id: d.id, mode: curMode, faceId: curFace, card: draftCard })}>
+        onClick=${() => go('pushWidget', { id: d.id, mode: draftCard.mode, faceId: draftCard.faceId, card: draftCard, recipe: currentRecipe })}>
         ${busyOp('displayCard') ? 'Pushing…' : 'Push to Mini'}
       </button>
       ${needsAuth
@@ -620,30 +657,46 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
       </div>
 
       ${lcdTab.value === 'widget' ? html`
-        <div class="row widget-preset-row">
-          <select class="widget-select" aria-label="Widget feed preset" value=${presetKey.value} onChange=${e => applyPreset(e.currentTarget.value)}>
-            ${WIDGET_PRESET_GROUPS.map(group => html`
-              <optgroup key=${group.label} label=${group.requiresHub && d.isLive && !deskHubConnected ? 'Homelab & Studio (Desk Hub offline)' : group.label}>
-                ${group.items.map(([k, lbl]) => html`<option key=${k} value=${k} selected=${presetKey.value === k}>${lbl}</option>`)}
-              </optgroup>
-            `)}
-          </select>
-          ${curMode !== 'custom' && html`
-            <button type="button" class="control compact-btn" onClick=${forkToCustom} title="Copy current feed values into an editable Custom Dashboard Card">Fork</button>
-          `}
+        <div class="widget-two-col">
+          <label class="widget-field">
+            <span class="widget-lbl">Template</span>
+            <select class="widget-select" aria-label="Widget template" value=${presetKey.value} onChange=${e => applyTemplate(e.currentTarget.value)}>
+              ${WIDGET_PRESET_GROUPS.map(group => {
+                if (group.requiresHub && d.isLive && !deskHubConnected) return null
+                return html`
+                  <optgroup key=${group.label} label=${group.label}>
+                    ${group.items.map(([k, lbl]) => html`<option key=${k} value=${k} selected=${presetKey.value === k}>${lbl}</option>`)}
+                  </optgroup>
+                `
+              })}
+            </select>
+          </label>
+          <label class="widget-field">
+            <span class="widget-lbl">Header</span>
+            <input type="text" aria-label="Widget header" maxlength="24"
+              placeholder=${autoHeader} value=${titleDraft.value}
+              onInput=${e => { userTouched.value = true; titleDraft.value = e.currentTarget.value }} />
+          </label>
         </div>
 
         <div class="widget-two-col">
           <label class="widget-field">
-            <span class="widget-lbl">Header</span>
-            <input type="text" aria-label="Widget header" maxlength="24" value=${titleDraft.value}
-              onInput=${e => { titleDraft.value = e.currentTarget.value }} />
+            <span class="widget-lbl">Primary data point</span>
+            <select class="widget-select" aria-label="Primary metric data point" value=${primaryPoint.value}
+              onChange=${e => onPickPrimaryPoint(e.currentTarget.value)}>
+              ${primaryGroups.map(grp => html`
+                <optgroup key=${grp.label} label=${grp.label}>
+                  ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${primaryPoint.value === pid}>${lbl}</option>`)}
+                </optgroup>
+              `)}
+            </select>
           </label>
           <label class="widget-field">
-            <span class="widget-lbl">Primary value</span>
-            <input type="text" aria-label="Primary metric value" maxlength="18"
-              value=${curMode === 'custom' ? valueDraft.value : draftCard.value}
-              onInput=${e => onEditValue(e.currentTarget.value)} />
+            <span class="widget-lbl">Sparkline history</span>
+            <select class="widget-select" aria-label="Sparkline history data point" value=${sparkSource.value}
+              onChange=${e => onPickSparkSource(e.currentTarget.value)}>
+              ${sparkOptions.map(([sid, lbl]) => html`<option key=${sid} value=${sid} selected=${sparkSource.value === sid}>${lbl}</option>`)}
+            </select>
           </label>
         </div>
 
@@ -652,35 +705,32 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
             ${WIDGET_TONES.map(t => html`
               <button type="button" key=${t.tone} class=${'tone-chip' + (toneDraft.value === t.tone ? ' active' : '')}
                 aria-pressed=${toneDraft.value === t.tone}
-                onClick=${() => { toneDraft.value = t.tone }}>
+                onClick=${() => { userTouched.value = true; toneDraft.value = t.tone }}>
                 <span class="tone-dot" style=${'background:' + t.hex} aria-hidden="true"></span>${t.label}
               </button>
             `)}
           </div>
         </div>
 
-        <div class="row widget-rows-head">
-          <span class="widget-lbl">Rows & trend</span>
-          <span class="spacer"></span>
-          <div class="spark-bar" role="group" aria-label="Sparkline bar trend">
-            ${SPARK_PRESETS.map(([k, lbl, presetBars]) => html`
-              <button type="button" key=${k} class=${'spark-chip' + (activeSparkKey === k ? ' active' : '')}
-                aria-pressed=${activeSparkKey === k}
-                onClick=${() => onPickSpark(presetBars)}>${lbl}</button>
-            `)}
-          </div>
-        </div>
-
         <div class="widget-rows-grid">
+          <span class="widget-lbl">Telemetry rows (label + live data point)</span>
           ${[0, 1, 2].map(idx => {
-            const pair = curMode === 'custom' ? rowsDraft.value[idx] : [String(draftCard.rows?.[idx]?.[0] ?? ''), String(draftCard.rows?.[idx]?.[1] ?? '')]
+            const binding = rowBindings.value[idx]
+            const resolvedRow = resolveDataPoint(binding.point, d, deskHubCards)
+            const defaultRowLbl = resolvedRow ? resolvedRow.label : 'Hidden'
             return html`<div class="widget-kv-row" key=${idx}>
               <input type="text" aria-label=${'Row ' + (idx + 1) + ' label'} maxlength="12"
-                placeholder=${'Row ' + (idx + 1) + ' label'} value=${pair[0]}
-                onInput=${e => onEditRow(idx, 0, e.currentTarget.value)} />
-              <input type="text" aria-label=${'Row ' + (idx + 1) + ' value'} maxlength="16"
-                placeholder="Value" value=${pair[1]}
-                onInput=${e => onEditRow(idx, 1, e.currentTarget.value)} />
+                disabled=${binding.point === 'none'}
+                placeholder=${defaultRowLbl} value=${binding.label}
+                onInput=${e => onEditRowLabel(idx, e.currentTarget.value)} />
+              <select class="widget-row-select" aria-label=${'Row ' + (idx + 1) + ' data point'} value=${binding.point}
+                onChange=${e => onPickRowPoint(idx, e.currentTarget.value)}>
+                ${rowGroups.map(grp => html`
+                  <optgroup key=${grp.label} label=${grp.label}>
+                    ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${binding.point === pid}>${lbl}</option>`)}
+                  </optgroup>
+                `)}
+              </select>
             </div>`
           })}
         </div>

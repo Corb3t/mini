@@ -589,11 +589,12 @@ function go(action, value) {
     case 'pushWidget': {
       const x = rows.value.find(item => item.id === value?.id)
       if (!x || pendingOps.peek()[x.id + ':displayCard']) return
-      const mode = value.mode || 'custom'
-      const faceId = value.faceId || (mode === 'deskhub' ? 'auto' : mode === 'ondevice' ? 'link' : 'custom')
+      const mode = value.mode || 'composite'
+      const faceId = value.faceId || (mode === 'deskhub' ? 'auto' : mode === 'ondevice' ? 'link' : 'composite')
+      const recipe = value.recipe && typeof value.recipe === 'object' ? value.recipe : null
       const cleanCard = {
         title: String(value.card?.title || x.name || 'Desk Hub').trim().slice(0, 24) || 'Desk Hub',
-        tag: x.isLive ? (mode === 'custom' ? 'CUSTOM' : 'LIVE') : 'SIM',
+        tag: x.isLive ? 'LIVE' : 'SIM',
         value: String(value.card?.value ?? '--').trim().slice(0, 18) || '--',
         tone: Math.max(1, Math.min(5, Number(value.card?.tone || 2))),
         bars: Array.isArray(value.card?.bars) ? value.card.bars.slice(-16).map(n => Math.max(0, Math.min(100, Number(n) || 0))) : [],
@@ -603,20 +604,20 @@ function go(action, value) {
               .map(r => [String(r?.[0] ?? '').trim().slice(0, 12), String(r?.[1] ?? '').trim().slice(0, 16)])
               .filter(r => r[0] || r[1])
           : [],
-        ttlSec: mode === 'custom' ? 3600 : (Number(value.card?.ttlSec) || 120),
+        ttlSec: 120,
         ageSec: 0,
         mode,
         faceId
       }
       if (x.isLive) {
-        patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, lcdPage: 0 })
+        patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, widgetRecipe: recipe, lcdPage: 0 })
         markOpPending(x.id, 'displayCard', 12000)
         notify('Pushing "' + cleanCard.title + '" to ' + x.name + ' physical display…')
         addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')
-        pushLiveDisplayCard(x.id, mode, faceId, cleanCard)
+        pushLiveDisplayCard(x.id, mode, faceId, cleanCard, recipe)
         break
       }
-      patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, lcdPage: 0 })
+      patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, widgetRecipe: recipe, lcdPage: 0 })
       addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')
       notify('Pushed "' + cleanCard.title + '" to ' + x.name + ' physical display')
       break

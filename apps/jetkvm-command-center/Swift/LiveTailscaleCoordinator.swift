@@ -193,6 +193,8 @@ final class LiveFleetCoordinator: ObservableObject {
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
     private var activeDeskHubURL: URL?
+    private var rttHistoryByDevice: [String: [Int]] = [:]
+    private var mcpHistoryByDevice: [String: [Int]] = [:]
     private struct InFlightDeviceRefresh {
         let runID: UUID
         let task: Task<LiveRefreshSummary, Never>
@@ -750,7 +752,8 @@ final class LiveFleetCoordinator: ObservableObject {
         deviceId: String,
         mode: String,
         faceId: String,
-        card: DeskCardWidget
+        card: DeskCardWidget,
+        recipe: DeskWidgetRecipe? = nil
     ) async -> (ok: Bool, message: String) {
         guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
         let token: String
@@ -759,28 +762,37 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
 
-        let normalizedMode = (mode == "deskhub" || mode == "ondevice") ? mode : "custom"
-        let normalizedFace = faceId.isEmpty ? (normalizedMode == "deskhub" ? "auto" : (normalizedMode == "ondevice" ? "link" : "custom")) : faceId
+        if deskHubCards.isEmpty {
+            await refreshDeskHubTelemetry()
+        }
+
+        let normalizedMode = (mode == "deskhub" || mode == "ondevice" || mode == "composite") ? mode : "custom"
+        let normalizedFace = faceId.isEmpty
+            ? (normalizedMode == "deskhub" ? "auto" : (normalizedMode == "ondevice" ? "link" : normalizedMode))
+            : faceId
 
         var resolvedCard: DeskCardWidget
         if normalizedMode == "deskhub" {
             let source: DeskCardWidget?
             if normalizedFace == "auto" {
-                source = activeDeskHubCard(for: dev) ?? deskHubCards["ram"] ?? deskHubCards["array"]
+                source = activeDeskHubCard(for: dev) ?? deskHubCards[dev.screen == "unraid" ? "array" : "ram"] ?? deskHubCards["ram"] ?? deskHubCards["array"]
             } else {
                 source = deskHubCards[normalizedFace]
             }
             resolvedCard = source ?? card
-            let trimmedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedTitle.isEmpty {
-                resolvedCard.title = trimmedTitle
+            let recipeTitle = (recipe?.title ?? card.title).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !recipeTitle.isEmpty {
+                resolvedCard.title = recipeTitle
             }
-            if (1...5).contains(card.tone) {
-                resolvedCard.tone = card.tone
+            let desiredTone = recipe?.tone ?? card.tone
+            if (1...5).contains(desiredTone) {
+                resolvedCard.tone = desiredTone
             }
             resolvedCard.tag = "LIVE"
             resolvedCard.mode = "deskhub"
             resolvedCard.faceId = normalizedFace
+        } else if let recipe, (normalizedMode == "composite" || normalizedMode == "ondevice") {
+            resolvedCard = evaluateWidgetRecipe(recipe, for: dev, snap: pollSnapshots[deviceId], mode: normalizedMode, faceId: normalizedFace)
         } else if normalizedMode == "ondevice" {
             resolvedCard = synthesizeOnDeviceCard(
                 for: dev,
@@ -791,10 +803,10 @@ final class LiveFleetCoordinator: ObservableObject {
             )
         } else {
             resolvedCard = card
-            resolvedCard.tag = card.tag.isEmpty ? "CUSTOM" : card.tag
-            resolvedCard.ttlSec = max(card.ttlSec, 3600)
-            resolvedCard.mode = "custom"
-            resolvedCard.faceId = "custom"
+            resolvedCard.tag = "LIVE"
+            resolvedCard.ttlSec = max(card.ttlSec, 300)
+            resolvedCard.mode = normalizedMode
+            resolvedCard.faceId = normalizedFace
         }
 
         _ = bumpEpoch(for: deviceId)
@@ -803,6 +815,7 @@ final class LiveFleetCoordinator: ObservableObject {
         var ov = overrides[deviceId] ?? LiveDeviceOverride()
         ov.widgetMode = normalizedMode
         ov.widgetFaceId = normalizedFace
+        ov.widgetRecipe = recipe
         ov.customWidget = resolvedCard
         overrides[deviceId] = ov
         persistConfig()
@@ -837,6 +850,159 @@ final class LiveFleetCoordinator: ObservableObject {
         return (false, "\(dev.name): \(outcome.message)")
     }
 
+    private static func formatCompactUptime(_ seconds: Int?) -> String {
+        guard let s = seconds, s > 0 else { return "--" }
+        let days = s / 86400
+        let hours = (s % 86400) / 3600
+        let mins = (s % 3600) / 60
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(mins)m" }
+        return "\(max(1, mins))m"
+    }
+
+    private func resolveLiveDataPoint(
+        _ pointId: String,
+        for dev: LiveDeviceUIModel,
+        snap: LiveDevicePollSnapshot?
+    ) -> (label: String, value: String, tone: Int, bars: [Int], sourceTitle: String)? {
+        if pointId == "none" || pointId.isEmpty { return nil }
+        let parts = pointId.split(separator: ":").map(String.init)
+        if parts.first == "dh", parts.count >= 3 {
+            let face = parts[1] == "auto" ? (dev.screen == "unraid" ? "array" : "ram") : parts[1]
+            let card = (parts[1] == "auto" ? activeDeskHubCard(for: dev) : nil) ?? deskHubCards[face]
+            guard let card else {
+                return (face.capitalized, "--", 4, [], dev.name)
+            }
+            if parts[2] == "value" {
+                return (card.title, card.value, card.tone, card.bars, card.title)
+            }
+            if parts[2] == "row", parts.count >= 4, let rIdx = Int(parts[3]), card.rows.indices.contains(rIdx) {
+                let pair = card.rows[rIdx]
+                let k = pair.first ?? face.capitalized
+                let v = pair.count > 1 ? pair[1] : "--"
+                return (k, v, card.tone, card.bars, card.title)
+            }
+            return (card.title, card.value, card.tone, card.bars, card.title)
+        }
+
+        let rttBars = snap?.rttHistory ?? dev.rttHistory
+        let mcpBars = snap?.mcpHistory ?? dev.mcpHistory
+        let field = parts.count >= 2 ? parts[1] : pointId
+        switch field {
+        case "res":
+            let r = (snap?.resolutionLabel ?? dev.resolutionLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let val = r.isEmpty ? "No HDMI" : r
+            return ("Video", val, (val != "No HDMI" && val != "—") ? 2 : 4, rttBars, dev.name)
+        case "fps":
+            let f = snap?.fps ?? dev.fps
+            return ("FPS", f.map { "\($0) fps" } ?? "--", 2, rttBars, dev.name)
+        case "usb":
+            let u = snap?.usbState ?? dev.usbState ?? "Unknown"
+            let ready = u.lowercased() == "configured"
+            return ("USB HID", ready ? "HID ready" : u, ready ? 1 : 4, rttBars, dev.name)
+        case "rtt":
+            let rtt = snap?.latencyMs ?? dev.latency ?? 0
+            return ("Tailscale", rtt > 0 ? "\(rtt) ms" : "Direct", rtt >= 80 ? 4 : 2, rttBars, dev.name)
+        case "path":
+            let p = dev.relay ? "Relay \(dev.relayCode ?? "")".trimmingCharacters(in: .whitespaces) : "Direct UDP"
+            return ("Path", p, dev.relay ? 4 : 2, rttBars, dev.name)
+        case "lan":
+            return ("LAN IP", snap?.lanIP ?? dev.lanIP ?? dev.ip, 2, rttBars, dev.name)
+        case "tsip":
+            return ("Tailnet", dev.ip.isEmpty ? "--" : dev.ip, 2, rttBars, dev.name)
+        case "wifi":
+            let wConn = snap?.wifiConnected ?? dev.wifiConnected
+            if wConn {
+                let ssid = snap?.wifiSSID ?? dev.wifiSSID ?? "Wi-Fi"
+                let rssi = (snap?.wifiRSSI ?? dev.wifiRSSI).map { " \($0)dB" } ?? ""
+                return ("Wi-Fi", "\(ssid)\(rssi)", 1, rttBars, dev.name)
+            }
+            let iface = snap?.networkInterface ?? dev.networkInterface ?? "Ethernet"
+            return ("Link", iface, 1, rttBars, dev.name)
+        case "viewers":
+            let v = snap?.streamingViewers ?? dev.streamingViewers ?? 0
+            return ("Streams", "\(v) active", 2, rttBars, dev.name)
+        case "mcp":
+            let c = (snap?.liveAgents ?? dev.liveAgents).count
+            return ("MCP", "\(c) active", c > 0 ? 3 : 1, mcpBars, "\(dev.name) MCP")
+        case "agent":
+            let agents = snap?.liveAgents ?? dev.liveAgents
+            let a = agents.first?.agent ?? snap?.lastAgentName ?? dev.lastAgentName ?? "Idle"
+            return ("Agent", a, agents.isEmpty ? 1 : 3, mcpBars, "\(dev.name) MCP")
+        case "op":
+            let agents = snap?.liveAgents ?? dev.liveAgents
+            let auditOk = (snap?.auditChainIntact ?? dev.auditChainIntact) == true
+            let act = agents.first?.action ?? (auditOk ? "Audit verified" : "Read-only ready")
+            return ("Last op", act, 1, mcpBars, "\(dev.name) MCP")
+        case "role":
+            let role = snap?.tokenRole ?? dev.tokenRole ?? "None"
+            return ("Role", role, role == "None" ? 4 : 1, mcpBars, dev.name)
+        case "audit":
+            let intact = snap?.auditChainIntact ?? dev.auditChainIntact
+            let avail = snap?.auditCardAvailable ?? dev.auditCardAvailable
+            let val = intact == true ? "Verified" : (avail ? "Unverified" : "No SD")
+            return ("Audit SD", val, intact == true ? 1 : 2, mcpBars, dev.name)
+        case "uptime":
+            return ("Uptime", Self.formatCompactUptime(snap?.uptimeSeconds ?? dev.uptimeSeconds), 1, rttBars, dev.name)
+        case "fw":
+            return ("Firmware", snap?.firmware ?? dev.firmware ?? "--", 2, [], dev.name)
+        default:
+            return nil
+        }
+    }
+
+    private func evaluateWidgetRecipe(
+        _ recipe: DeskWidgetRecipe,
+        for dev: LiveDeviceUIModel,
+        snap: LiveDevicePollSnapshot?,
+        mode: String,
+        faceId: String
+    ) -> DeskCardWidget {
+        let primary = resolveLiveDataPoint(recipe.primaryPoint, for: dev, snap: snap)
+            ?? resolveLiveDataPoint("kvm:res", for: dev, snap: snap)
+            ?? (dev.name, "--", 2, [], dev.name)
+
+        let trimmedTitle = recipe.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmedTitle.isEmpty ? primary.sourceTitle : String(trimmedTitle.prefix(24))
+        let tone = (1...5).contains(recipe.tone) ? recipe.tone : primary.tone
+
+        let bars: [Int]
+        if recipe.sparkSource == "none" {
+            bars = []
+        } else if recipe.sparkSource == "auto" || recipe.sparkSource.isEmpty {
+            bars = primary.bars
+        } else if recipe.sparkSource.hasPrefix("dh:") {
+            let face = String(recipe.sparkSource.dropFirst(3))
+            bars = deskHubCards[face]?.bars ?? primary.bars
+        } else if recipe.sparkSource == "kvm:rtt" {
+            bars = snap?.rttHistory ?? dev.rttHistory
+        } else if recipe.sparkSource == "kvm:mcp" {
+            bars = snap?.mcpHistory ?? dev.mcpHistory
+        } else {
+            bars = primary.bars
+        }
+
+        let builtRows: [[String]] = recipe.rows.prefix(3).compactMap { binding in
+            guard let resolved = resolveLiveDataPoint(binding.point, for: dev, snap: snap) else { return nil }
+            let customLbl = binding.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = customLbl.isEmpty ? resolved.label : customLbl
+            return [String(key.prefix(12)), String(resolved.value.prefix(16))]
+        }
+
+        return DeskCardWidget(
+            title: title,
+            tag: "LIVE",
+            value: String(primary.value.prefix(18)),
+            tone: tone,
+            bars: Array(bars.suffix(16)),
+            rows: builtRows,
+            ttlSec: 120,
+            ageSec: 0,
+            mode: mode,
+            faceId: faceId
+        )
+    }
+
     private func activeDeskHubCard(for dev: LiveDeviceUIModel) -> DeskCardWidget? {
         if !dev.ip.isEmpty, let byIP = deskHubActiveByTarget["http://\(dev.ip.lowercased())"] ?? deskHubActiveByTarget[dev.ip.lowercased()] {
             return byIP
@@ -865,13 +1031,13 @@ final class LiveFleetCoordinator: ObservableObject {
             let defaultTone = count > 0 ? 3 : 1
             let tone = (toneOverride != nil && (1...5).contains(toneOverride!)) ? toneOverride! : defaultTone
             let valText = count == 0 ? "0 active" : "\(count) active"
-            let level = min(100, max(12, count * 32 + 16))
+            let mcpBars = snap?.mcpHistory ?? dev.mcpHistory
             return DeskCardWidget(
                 title: trimmedTitle.isEmpty ? "\(dev.name) MCP" : trimmedTitle,
                 tag: "LIVE",
                 value: valText,
                 tone: tone,
-                bars: [18, 22, 18, 26, 30, 24, 28, 36, 40, 34, 42, 48, 44, 52, 58, level],
+                bars: mcpBars,
                 rows: [
                     ["Agent", String(actor.prefix(16))],
                     ["Last op", String(action.prefix(16))],
@@ -890,17 +1056,17 @@ final class LiveFleetCoordinator: ObservableObject {
         let usb = usbRaw.lowercased() == "configured" ? "HID ready" : usbRaw
         let rtt = snap?.latencyMs ?? dev.latency ?? 0
         let rttStr = rtt > 0 ? "\(rtt) ms" : "Direct"
-        let pathStr = dev.relay ? "Relay \(dev.relayCode ?? "")".trimmingCharacters(in: .whitespaces) : "Direct WireGuard"
+        let pathStr = dev.relay ? "Relay \(dev.relayCode ?? "")".trimmingCharacters(in: .whitespaces) : "Direct UDP"
         let linkOk = res != "No HDMI" && res != "—"
         let defaultTone = linkOk ? 2 : 4
         let tone = (toneOverride != nil && (1...5).contains(toneOverride!)) ? toneOverride! : defaultTone
-        let barVal = rtt > 0 ? max(15, min(95, 100 - min(80, rtt))) : 78
+        let rttBars = snap?.rttHistory ?? dev.rttHistory
         return DeskCardWidget(
             title: trimmedTitle.isEmpty ? dev.name : trimmedTitle,
             tag: "LIVE",
             value: String(res.prefix(18)),
             tone: tone,
-            bars: [68, 72, 70, 74, 75, 73, 76, 78, 74, 77, 79, 76, 80, 78, 82, barVal],
+            bars: rttBars,
             rows: [
                 ["USB HID", String(usb.prefix(16))],
                 ["Tailscale", String(rttStr.prefix(16))],
@@ -1463,6 +1629,8 @@ final class LiveFleetCoordinator: ObservableObject {
                 self.tailscaleError = error.localizedDescription
                 summary.tailscaleError = error.localizedDescription
             }
+        }
+        if onlyDeviceId == nil || deskHubCards.isEmpty {
             await refreshDeskHubTelemetry()
         }
         rebuildProjectedModels()
@@ -1526,15 +1694,37 @@ final class LiveFleetCoordinator: ObservableObject {
                     merged.screenshotHeight = prev.screenshotHeight
                     merged.screenshotCapturedAt = prev.screenshotCapturedAt
                 }
+                if let rtt = merged.latencyMs, rtt > 0 {
+                    var hist = rttHistoryByDevice[out.id] ?? []
+                    hist.append(max(12, min(100, 100 - min(85, rtt))))
+                    if hist.count > 16 { hist = Array(hist.suffix(16)) }
+                    rttHistoryByDevice[out.id] = hist
+                }
+                var mcpHist = mcpHistoryByDevice[out.id] ?? []
+                mcpHist.append(min(100, max(12, merged.liveAgents.count * 32 + 12)))
+                if mcpHist.count > 16 { mcpHist = Array(mcpHist.suffix(16)) }
+                mcpHistoryByDevice[out.id] = mcpHist
+                merged.rttHistory = rttHistoryByDevice[out.id] ?? []
+                merged.mcpHistory = mcpHist
                 pollSnapshots[out.id] = merged
             }
         }
         for dev in devices {
             var snap = pollSnapshots[dev.id] ?? LiveDevicePollSnapshot()
+            snap.rttHistory = rttHistoryByDevice[dev.id] ?? snap.rttHistory
+            snap.mcpHistory = mcpHistoryByDevice[dev.id] ?? snap.mcpHistory
             let ov = overrides[dev.id]
             let wMode = ov?.widgetMode
             let wFace = ov?.widgetFaceId ?? "auto"
-            if wMode == "custom", let custom = ov?.customWidget {
+            if (wMode == "composite" || wMode == "ondevice"), let recipe = ov?.widgetRecipe {
+                let freshCard = evaluateWidgetRecipe(recipe, for: dev, snap: snap, mode: wMode ?? "composite", faceId: wFace)
+                snap.deskCard = freshCard
+                pollSnapshots[dev.id] = snap
+                if dev.tailscaleOnline, case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
+                    let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+                    _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
+                }
+            } else if wMode == "custom", let custom = ov?.customWidget {
                 snap.deskCard = custom
                 pollSnapshots[dev.id] = snap
             } else if wMode == "ondevice" {
@@ -1555,10 +1745,12 @@ final class LiveFleetCoordinator: ObservableObject {
                 var baseCard = (wFace == "auto") ? activeDeskHubCard(for: dev) : (deskHubCards[wFace] ?? activeDeskHubCard(for: dev))
                 if baseCard == nil { baseCard = ov?.customWidget }
                 if var c = baseCard {
-                    if let customTitle = ov?.customWidget?.title, !customTitle.isEmpty {
+                    let customTitle = (ov?.widgetRecipe?.title ?? ov?.customWidget?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !customTitle.isEmpty {
                         c.title = customTitle
                     }
-                    if let customTone = ov?.customWidget?.tone, (1...5).contains(customTone) {
+                    let customTone = ov?.widgetRecipe?.tone ?? ov?.customWidget?.tone ?? 0
+                    if (1...5).contains(customTone) {
                         c.tone = customTone
                     }
                     c.mode = "deskhub"
