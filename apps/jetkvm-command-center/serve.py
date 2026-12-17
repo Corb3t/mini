@@ -3115,7 +3115,11 @@ class LiveFleetHub:
             "widgetMode": ov.get("widgetMode"),
             "widgetFaceId": ov.get("widgetFaceId"),
             "widgetRecipe": ov.get("widgetRecipe"),
-            "deskCard": snap.get("deskCard") or (ov.get("customWidget") if ov.get("widgetMode") == "custom" else None),
+            "deskCard": snap.get("deskCard") or (
+                ov.get("customWidget")
+                if (ov.get("widgetMode") == "custom" and dev_id not in self._pending_display_activation)
+                else None
+            ),
             "rttHistory": list(snap.get("rttHistory") or self.rtt_history_by_device.get(dev_id) or []),
             "mcpHistory": list(snap.get("mcpHistory") or self.mcp_history_by_device.get(dev_id) or []),
             "netHistory": list(snap.get("netHistory") or self.net_history_by_device.get(dev_id) or []),
@@ -3642,6 +3646,8 @@ class LiveFleetHub:
                     self._pending_display_activation.add(dev_id)
                     if prev_card:
                         snap_upd["deskCard"] = prev_card
+                    else:
+                        snap_upd.pop("deskCard", None)
                 else:
                     self._pending_display_activation.discard(dev_id)
                     snap_upd["deskCard"] = resolved

@@ -1042,6 +1042,7 @@ enum PureLiveProjection {
         hasKeychainToken: Bool,
         snapshot snap: LiveDevicePollSnapshot?,
         lcdPage: Int,
+        isPendingActivation: Bool = false,
         now: Date
     ) -> LiveDeviceUIModel {
         let opRef = ov?.opTokenRef
@@ -1129,12 +1130,12 @@ enum PureLiveProjection {
         let wMode = ov?.widgetMode
         let wFace = ov?.widgetFaceId
         let activeCard: DeskCardWidget?
-        if wMode == "custom", let cw = ov?.customWidget {
+        if !isPendingActivation, wMode == "custom", let cw = ov?.customWidget {
             activeCard = cw
         } else if let sc = snap?.deskCard {
             activeCard = sc
         } else {
-            activeCard = ov?.customWidget
+            activeCard = isPendingActivation ? nil : ov?.customWidget
         }
 
         return LiveDeviceUIModel(

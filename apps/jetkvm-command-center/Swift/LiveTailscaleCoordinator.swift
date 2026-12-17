@@ -947,11 +947,9 @@ final class LiveFleetCoordinator: ObservableObject {
             await notifyDeskHubPin(for: dev, mode: normalizedMode, faceId: normalizedFace, titleOverride: titleOv, toneOverride: toneOv)
             if outcome.deferred {
                 pendingDisplayActivation.insert(deviceId)
-                if let prev = previousCard {
-                    var pendingSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
-                    pendingSnap.deskCard = prev
-                    pollSnapshots[deviceId] = pendingSnap
-                }
+                var pendingSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+                pendingSnap.deskCard = previousCard
+                pollSnapshots[deviceId] = pendingSnap
                 rebuildProjectedModels()
                 return (true, "Queued \"\(resolvedCard.title)\" for \(dev.name) (deferred while KVM is active)")
             }
@@ -2292,6 +2290,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 hasKeychainToken: keychainHasTokenCached(for: item.host),
                 snapshot: snap,
                 lcdPage: lcdPages[item.id] ?? 0,
+                isPendingActivation: pendingDisplayActivation.contains(item.id),
                 now: now
             ))
         }
@@ -2318,6 +2317,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 hasKeychainToken: keychainHasTokenCached(for: m.host),
                 snapshot: snap,
                 lcdPage: lcdPages[m.id] ?? 0,
+                isPendingActivation: pendingDisplayActivation.contains(m.id),
                 now: now
             ))
         }
