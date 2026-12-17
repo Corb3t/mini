@@ -249,6 +249,8 @@ class TokenVault:
         )
         self._lock = threading.Lock()
         self._op_cache: dict[str, str] = {}
+        self._kc_cache: dict[str, str] = {}
+        self._kc_denied: set[str] = set()
 
     def _read_local_vault(self) -> dict[str, str]:
         if not self.tokens_path.is_file():
@@ -294,6 +296,12 @@ class TokenVault:
     def _read_keychain(self, host: str) -> str | None:
         if not self.use_macos_keychain:
             return None
+        key = host.lower()
+        with self._lock:
+            if key in self._kc_cache:
+                return self._kc_cache[key]
+            if key in self._kc_denied:
+                return None
         try:
             proc = subprocess.run(
                 [
@@ -302,7 +310,7 @@ class TokenVault:
                     "-s",
                     KEYCHAIN_SERVICE,
                     "-a",
-                    host.lower(),
+                    key,
                     "-w",
                 ],
                 capture_output=True,
@@ -311,11 +319,18 @@ class TokenVault:
                 check=False,
             )
         except (subprocess.TimeoutExpired, OSError):
+            with self._lock:
+                self._kc_denied.add(key)
             return None
         if proc.returncode == 0:
             token = proc.stdout.strip()
             if token:
+                with self._lock:
+                    self._kc_cache[key] = token
+                    self._kc_denied.discard(key)
                 return token
+        with self._lock:
+            self._kc_denied.add(key)
         return None
 
     def _save_keychain(self, host: str, token: str) -> bool:
@@ -412,22 +427,31 @@ class TokenVault:
         cleaned = token.strip()
         if not cleaned:
             return False, "Empty token"
+        key = host.lower()
+        with self._lock:
+            self._kc_cache.pop(key, None)
+            self._kc_denied.discard(key)
         if self.use_macos_keychain and self._save_keychain(host, cleaned):
+            with self._lock:
+                self._kc_cache[key] = cleaned
             return True, "Keychain"
         with self._lock:
             vault = self._read_local_vault()
-            vault[host.lower()] = cleaned
+            vault[key] = cleaned
             self._write_local_vault(vault)
         return True, "Server Vault"
 
     def clear_secret(self, host: str, op_ref: str | None = None) -> None:
         self._delete_keychain(host)
+        key = host.lower()
         with self._lock:
+            self._kc_cache.pop(key, None)
+            self._kc_denied.discard(key)
             if op_ref:
                 self._op_cache.pop(op_ref, None)
             vault = self._read_local_vault()
-            if host.lower() in vault:
-                del vault[host.lower()]
+            if key in vault:
+                del vault[key]
                 self._write_local_vault(vault)
 
 
@@ -1595,6 +1619,7 @@ class LiveFleetHub:
         self.desk_hub_cards: dict[str, dict] = {}
         self.desk_hub_connected: bool = False
         self.desk_hub_active_by_target: dict[str, dict] = {}
+        self.desk_hub_label_by_url: dict[str, str] = {}
         self.active_desk_hub_url: str | None = None
         self.rtt_history_by_device: dict[str, list[int]] = {}
         self.mcp_history_by_device: dict[str, list[int]] = {}
@@ -2113,10 +2138,23 @@ class LiveFleetHub:
                     if norm:
                         parsed_cards[str(fid)] = norm
                 parsed_targets: dict[str, dict] = {}
+                parsed_labels: dict[str, str] = {}
+                for mt in root.get("mini_targets") or []:
+                    if isinstance(mt, dict) and mt.get("name") and mt.get("url"):
+                        murl = str(mt["url"]).lower().rstrip("/")
+                        mname = str(mt["name"])
+                        parsed_labels[murl] = mname
+                        if murl.startswith("http://"):
+                            parsed_labels[murl[7:]] = mname
                 auto_push = root.get("auto_push") if isinstance(root.get("auto_push"), dict) else {}
                 for lbl, entry in auto_push.items():
                     if not isinstance(entry, dict):
                         continue
+                    turl_raw = str(entry.get("url") or "").lower().rstrip("/")
+                    if turl_raw:
+                        parsed_labels[turl_raw] = str(lbl)
+                        if turl_raw.startswith("http://"):
+                            parsed_labels[turl_raw[7:]] = str(lbl)
                     pinned = str(entry.get("pinned") or "auto")
                     if pinned == "paused":
                         continue
@@ -2127,15 +2165,15 @@ class LiveFleetHub:
                         continue
                     clean_lbl = str(lbl).lower().replace(" ", "").replace("-", "")
                     parsed_targets[clean_lbl] = norm
-                    turl = str(entry.get("url") or "").lower().rstrip("/")
-                    if turl:
-                        parsed_targets[turl] = norm
-                        if turl.startswith("http://"):
-                            parsed_targets[turl[7:]] = norm
+                    if turl_raw:
+                        parsed_targets[turl_raw] = norm
+                        if turl_raw.startswith("http://"):
+                            parsed_targets[turl_raw[7:]] = norm
                 with self._lock:
                     self.active_desk_hub_url = base
                     self.desk_hub_cards = parsed_cards
                     self.desk_hub_active_by_target = parsed_targets
+                    self.desk_hub_label_by_url = parsed_labels
                     self.desk_hub_connected = bool(parsed_cards)
                 return
             except Exception:
@@ -2156,11 +2194,17 @@ class LiveFleetHub:
             return
         ip = str(dev.get("ip") or "").strip()
         target_url = f"http://{ip}" if ip else str(dev.get("baseURL") or "")
+        with self._lock:
+            matched_name = (
+                self.desk_hub_label_by_url.get(target_url.lower().rstrip("/"))
+                or self.desk_hub_label_by_url.get(ip.lower())
+                or str(dev.get("name") or "")
+            )
         pin_face = (face_id or "auto") if mode == "deskhub" else "paused"
         body = json.dumps(
             {
                 "target_url": target_url,
-                "target_name": str(dev.get("name") or ""),
+                "target_name": matched_name,
                 "face_id": pin_face,
                 "title": title_override,
                 "tone": tone_override,
@@ -2180,9 +2224,6 @@ class LiveFleetHub:
                             self.active_desk_hub_url = base
                         self._refresh_desk_hub()
                         return
-            except urllib.error.HTTPError as he:
-                if he.code == 404:
-                    return
             except Exception:
                 continue
 

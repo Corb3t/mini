@@ -374,6 +374,15 @@ enum PureSwiftSelfTests {
               mini?.directAddr == "192.168.1.44:41641" else {
             throw NSError(domain: "SelfTest", code: 9, userInfo: [NSLocalizedDescriptionKey: "Tailscale KVM host pairing mismatch"])
         }
+
+        let readMethods: Set<String> = ["getVideoState", "display_card"]
+        guard PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "jetkvm-desk-hub", token: "antigravity-admin", action: "display_card", isInput: false, ownReadMethods: readMethods),
+              PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "", token: "antigravity-admin", action: "Updated Desk Hub display card", isInput: false, ownReadMethods: readMethods),
+              PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "JetKVMCommandCenter", token: "command-center", action: "getVideoState", isInput: false, ownReadMethods: readMethods),
+              !PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "Claude Code", token: "antigravity-admin", action: "screenshot", isInput: false, ownReadMethods: readMethods),
+              !PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "Codex", token: "antigravity-admin", action: "click", isInput: true, ownReadMethods: readMethods) else {
+            throw NSError(domain: "SelfTest", code: 10, userInfo: [NSLocalizedDescriptionKey: "MCP background actor filter mismatch"])
+        }
         print("Pure Swift service & model checks OK")
     }
 }

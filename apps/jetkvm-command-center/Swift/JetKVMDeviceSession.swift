@@ -233,7 +233,9 @@ actor JetKVMDeviceSession {
             case .success(let actVal):
                 supportsActivityState = true
                 if let aDict = actVal as? [String: Any] {
-                    cachedLastAgentName = aDict["lastAgent"] as? String
+                    if let la = aDict["lastAgent"] as? String, !PureMenuBarRules.isInternalDaemonAgentName(la) {
+                        cachedLastAgentName = la
+                    }
                     cachedLastModelName = aDict["lastModel"] as? String
                     if let sAudit = aDict["storageAudit"] as? [String: Any] {
                         cachedAuditCardAvailable = (sAudit["cardAvailable"] as? Bool) ?? false
@@ -245,7 +247,7 @@ actor JetKVMDeviceSession {
                         "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                         "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
                         "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
-                        "listStorageFiles", "getStorageMount", "screenshot"
+                        "listStorageFiles", "getStorageMount", "screenshot", "display_card"
                     ]
                     let agentsArr = (aDict["agents"] as? [[String: Any]]) ?? []
                     cachedLiveAgents = agentsArr.compactMap { item in
@@ -253,7 +255,13 @@ actor JetKVMDeviceSession {
                         let tok = (item["token"] as? String) ?? ""
                         let action = (item["action"] as? String) ?? ""
                         let isInput = (item["input"] as? Bool) ?? false
-                        if !isInput && (ag == JetKVMLiveTransportAdapter.clientAgentID || (ag.isEmpty && tok.caseInsensitiveCompare("command-center") == .orderedSame && ownReadMethods.contains(action))) {
+                        if PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(
+                            agent: ag,
+                            token: tok,
+                            action: action,
+                            isInput: isInput,
+                            ownReadMethods: ownReadMethods
+                        ) {
                             return nil
                         }
                         let name = !ag.isEmpty ? ag : tok

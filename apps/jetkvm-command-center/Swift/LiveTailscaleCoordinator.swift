@@ -186,12 +186,16 @@ final class LiveFleetCoordinator: ObservableObject {
     private var manualEntries: [ManualLiveDeviceEntry] = []
     private var overrides: [String: LiveDeviceOverride] = [:]
     private var keychainKnownHosts: [String: Bool] = [:]
+    private var resolvedKeychainTokens: [String: String] = [:]
+    private var keychainDeniedHosts: Set<String> = []
+    private var hasAttemptedInteractiveKeychainRead: Bool = false
     private var resolvedOpTokens: [String: CachedOpSecret] = [:]
     private var pollSnapshots: [String: LiveDevicePollSnapshot] = [:]
     private var mutationEpoch: [String: UInt64] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
+    private var deskHubTargetLabelByURL: [String: String] = [:]
     private var activeDeskHubURL: URL?
     private var rttHistoryByDevice: [String: [Int]] = [:]
     private var mcpHistoryByDevice: [String: [Int]] = [:]
@@ -411,6 +415,8 @@ final class LiveFleetCoordinator: ObservableObject {
 
         if let tok = tokenInput, !tok.isEmpty {
             let hostKey = current.host.lowercased()
+            resolvedKeychainTokens.removeValue(forKey: hostKey)
+            keychainDeniedHosts.remove(hostKey)
             if tok.hasPrefix("op://") {
                 ov.opTokenRef = tok
                 KeychainTokenStore.deleteToken(for: current.host)
@@ -428,6 +434,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 resolvedOpTokens.removeValue(forKey: hostKey)
                 if KeychainTokenStore.saveToken(tok, for: current.host) {
                     keychainKnownHosts[hostKey] = true
+                    resolvedKeychainTokens[hostKey] = tok
                     statusNote = "API token saved to macOS Keychain for \(displayLabel)"
                 } else {
                     tokenOK = false
@@ -452,6 +459,8 @@ final class LiveFleetCoordinator: ObservableObject {
         let hostKey = current.host.lowercased()
         KeychainTokenStore.deleteToken(for: current.host)
         keychainKnownHosts[hostKey] = false
+        resolvedKeychainTokens.removeValue(forKey: hostKey)
+        keychainDeniedHosts.remove(hostKey)
         resolvedOpTokens.removeValue(forKey: hostKey)
         var ov = overrides[deviceId] ?? LiveDeviceOverride()
         ov.opTokenRef = nil
@@ -1158,8 +1167,26 @@ final class LiveFleetCoordinator: ObservableObject {
                     }
                 }
                 var parsedTargets: [String: DeskCardWidget] = [:]
+                var parsedLabels: [String: String] = [:]
+                if let miniTargets = root["mini_targets"] as? [[String: Any]] {
+                    for mt in miniTargets {
+                        if let name = mt["name"] as? String, !name.isEmpty,
+                           let tUrl = (mt["url"] as? String)?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")), !tUrl.isEmpty {
+                            parsedLabels[tUrl] = name
+                            if tUrl.hasPrefix("http://") {
+                                parsedLabels[String(tUrl.dropFirst(7))] = name
+                            }
+                        }
+                    }
+                }
                 if let autoPush = root["auto_push"] as? [String: [String: Any]] {
                     for (label, entry) in autoPush {
+                        if let tUrl = (entry["url"] as? String)?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")), !tUrl.isEmpty {
+                            parsedLabels[tUrl] = label
+                            if tUrl.hasPrefix("http://") {
+                                parsedLabels[String(tUrl.dropFirst(7))] = label
+                            }
+                        }
                         let pinned = (entry["pinned"] as? String) ?? "auto"
                         if pinned == "paused" { continue }
                         let face = (entry["face"] as? String) ?? pinned
@@ -1181,6 +1208,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 self.activeDeskHubURL = base
                 self.deskHubCards = parsedCards
                 self.deskHubActiveByTarget = parsedTargets
+                self.deskHubTargetLabelByURL = parsedLabels
                 self.deskHubConnected = !parsedCards.isEmpty
                 return
             } catch {
@@ -1200,10 +1228,13 @@ final class LiveFleetCoordinator: ObservableObject {
         let bases = candidateDeskHubBaseURLs()
         guard !bases.isEmpty else { return }
         let targetURL = !dev.ip.isEmpty ? "http://\(dev.ip)" : dev.baseURL
+        let matchedName = deskHubTargetLabelByURL[targetURL.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))]
+            ?? deskHubTargetLabelByURL[dev.ip.lowercased()]
+            ?? dev.name
         let pinFace = (mode == "deskhub") ? (faceId.isEmpty ? "auto" : faceId) : "paused"
         let payload: [String: Any] = [
             "target_url": targetURL,
-            "target_name": dev.name,
+            "target_name": matchedName,
             "face_id": pinFace,
             "title": titleOverride,
             "tone": toneOverride
@@ -1221,7 +1252,7 @@ final class LiveFleetCoordinator: ObservableObject {
             req.httpBody = body
             if let (_, resp) = try? await session.data(for: req),
                let http = resp as? HTTPURLResponse,
-               (200...299).contains(http.statusCode) || http.statusCode == 404 {
+               (200...299).contains(http.statusCode) {
                 self.activeDeskHubURL = base
                 await refreshDeskHubTelemetry()
                 return
@@ -1548,6 +1579,9 @@ final class LiveFleetCoordinator: ObservableObject {
 
     @discardableResult
     func refreshNow(onlyDeviceId: String? = nil, includeScreenshots: Bool = true, forceMetadata: Bool = false, forceFresh: Bool = false) async -> LiveRefreshSummary {
+        if forceFresh {
+            keychainDeniedHosts.removeAll()
+        }
         var forceAfterWait = forceFresh
         if let devId = onlyDeviceId {
             while let existing = inFlightDeviceRefreshes[devId] {
@@ -1775,7 +1809,7 @@ final class LiveFleetCoordinator: ObservableObject {
         return created
     }
 
-    private func activeToken(for host: String, deviceId: String) async -> Result<String, TokenResolveError> {
+    private func activeToken(for host: String, deviceId: String, allowKeychainUI: Bool = false) async -> Result<String, TokenResolveError> {
         let hostKey = host.lowercased()
         if let opRef = overrides[deviceId]?.opTokenRef, !opRef.isEmpty {
             if let cached = resolvedOpTokens[hostKey], cached.expiresAt > Date() {
@@ -1790,16 +1824,34 @@ final class LiveFleetCoordinator: ObservableObject {
                 return .failure(.failed(err.localizedDescription))
             }
         }
-        if let kc = KeychainTokenStore.readToken(for: host) {
+        if let cachedKC = resolvedKeychainTokens[hostKey] {
+            keychainKnownHosts[hostKey] = true
+            return .success(cachedKC)
+        }
+        if keychainDeniedHosts.contains(hostKey) && !allowKeychainUI {
+            return .failure(.failed("Keychain access locked or denied — click Refresh or update token in Settings"))
+        }
+        let permitUI = allowKeychainUI || !hasAttemptedInteractiveKeychainRead
+        switch KeychainTokenStore.readTokenOutcome(for: host, allowInteraction: permitUI) {
+        case .found(let kc):
+            resolvedKeychainTokens[hostKey] = kc
+            keychainDeniedHosts.remove(hostKey)
             keychainKnownHosts[hostKey] = true
             return .success(kc)
+        case .notFound:
+            if !permitUI && KeychainTokenStore.hasToken(for: host) {
+                keychainDeniedHosts.insert(hostKey)
+                keychainKnownHosts[hostKey] = true
+                return .failure(.failed("Keychain access locked — click Refresh to unlock"))
+            }
+            keychainKnownHosts[hostKey] = false
+            return .failure(.notConfigured)
+        case .denied:
+            hasAttemptedInteractiveKeychainRead = true
+            keychainDeniedHosts.insert(hostKey)
+            keychainKnownHosts[hostKey] = true
+            return .failure(.failed("Keychain access denied — click Refresh or paste an op:// reference in Settings"))
         }
-        let hadKeychainEntry = KeychainTokenStore.hasToken(for: host)
-        keychainKnownHosts[hostKey] = hadKeychainEntry
-        if hadKeychainEntry {
-            return .failure(.failed("macOS Keychain item for \(host) could not be read — replace token in Settings"))
-        }
-        return .failure(.notConfigured)
     }
 
     private func rebuildProjectedModels() {

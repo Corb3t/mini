@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 enum SubprocessRunner {
@@ -96,6 +97,12 @@ enum SubprocessRunner {
     }
 }
 
+enum KeychainReadOutcome: Sendable {
+    case found(String)
+    case notFound
+    case denied(OSStatus)
+}
+
 enum KeychainTokenStore {
     private static let service = "com.corbet.jetkvm.commandcenter.apitoken"
 
@@ -127,22 +134,40 @@ enum KeychainTokenStore {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
-    static func readToken(for host: String) -> String? {
-        let query: [String: Any] = [
+    static func readTokenOutcome(for host: String, allowInteraction: Bool) -> KeychainReadOutcome {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: host.lowercased(),
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let token = String(data: data, encoding: .utf8),
-              !token.isEmpty else {
-            return nil
+        if !allowInteraction {
+            let ctx = LAContext()
+            ctx.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = ctx
         }
-        return token
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess {
+            guard let data = item as? Data,
+                  let token = String(data: data, encoding: .utf8),
+                  !token.isEmpty else {
+                return .notFound
+            }
+            return .found(token)
+        }
+        if status == errSecItemNotFound {
+            return .notFound
+        }
+        return .denied(status)
+    }
+
+    static func readToken(for host: String) -> String? {
+        if case .found(let tok) = readTokenOutcome(for: host, allowInteraction: true) {
+            return tok
+        }
+        return nil
     }
 
     @discardableResult

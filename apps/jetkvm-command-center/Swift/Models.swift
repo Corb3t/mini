@@ -139,6 +139,33 @@ enum PureMenuBarRules {
             mode: .liveConfigured(endpointCount: total)
         )
     }
+
+    static func isInternalDaemonAgentName(_ name: String) -> Bool {
+        let low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return low == "jetkvmcommandcenter"
+            || low == "command-center"
+            || low == "jetkvm-desk-hub"
+            || low == "desk-hub"
+    }
+
+    static func isBackgroundDisplayOrTelemetryActor(
+        agent: String,
+        token: String,
+        action: String,
+        isInput: Bool,
+        ownReadMethods: Set<String>
+    ) -> Bool {
+        guard !isInput else { return false }
+        if isInternalDaemonAgentName(agent) { return true }
+        let lowAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowAction == "display_card" || lowAction.hasPrefix("updated desk hub") {
+            return true
+        }
+        if agent.isEmpty && token.caseInsensitiveCompare("command-center") == .orderedSame && ownReadMethods.contains(action) {
+            return true
+        }
+        return false
+    }
 }
 
 enum JetKVMHostValidator {
