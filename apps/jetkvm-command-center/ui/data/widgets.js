@@ -1,4 +1,5 @@
 import { formatUptime } from './model.js'
+import { MAC_FACE_META, isMacFaceLayout, normalizeMacFaceId, demoMacTelemetry, normalizeMacTelemetry } from '../mac_faces.js'
 
 export const WIDGET_TONES = [
   { tone: 0, label: 'Auto', hex: 'conic-gradient(#4ade80,#38bdf8,#c084fc,#fbbf24,#f87171,#4ade80)' },
@@ -32,6 +33,11 @@ export const DESK_HUB_FACE_ORDER = [
 ]
 
 export const WIDGET_PRESET_GROUPS = [
+  {
+    label: 'Mac mini · 240×240 Telemetry (Live 2s)',
+    requiresHub: false,
+    items: MAC_FACE_META.map(f => ['macface:' + f.id, f.num + ' ' + f.name + ' · ' + f.summary])
+  },
   {
     label: 'Homelab & Studio (Desk Hub 15s)',
     requiresHub: true,
@@ -485,6 +491,18 @@ export function buildSparklineOptions(d, liveDeskHubCards = {}) {
 
 export function recipeForPreset(d, presetKey, liveDeskHubCards = {}) {
   const [mode, rawFace] = String(presetKey || 'deskhub:auto').split(':')
+  if (mode === 'macface') {
+    const faceId = normalizeMacFaceId(rawFace || 'pulse')
+    const meta = MAC_FACE_META.find(f => f.id === faceId) || MAC_FACE_META[0]
+    return {
+      preset: 'macface:' + faceId,
+      title: meta.name,
+      tone: 1,
+      primaryPoint: 'dh:mac_' + faceId + ':value',
+      sparkSource: 'auto',
+      rows: []
+    }
+  }
   if (mode === 'composite') {
     if (rawFace === 'homelab') {
       return {
@@ -593,6 +611,51 @@ export function recipeForPreset(d, presetKey, liveDeskHubCards = {}) {
 
 export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
   const cards = effectiveHubCards(d, liveDeskHubCards)
+  const [rawMode, rawFace] = String(recipe?.preset || 'composite:custom').split(':')
+  if (rawMode === 'macface' || isMacFaceLayout(rawFace)) {
+    const faceId = normalizeMacFaceId(rawFace || 'pulse')
+    const meta = MAC_FACE_META.find(f => f.id === faceId) || MAC_FACE_META[0]
+    const hubCard = cards['mac_' + faceId] || cards.mac_pulse || (d?.deskCard?.layout && isMacFaceLayout(d.deskCard.layout) ? d.deskCard : null)
+    let telemetry
+    if (!d?.isLive) {
+      telemetry = demoMacTelemetry(0)
+      if (d?.mcp != null) telemetry.agents = Math.max(0, Number(d.mcp) || 0)
+    } else if (hubCard?.telemetry) {
+      const norm = normalizeMacTelemetry(hubCard.telemetry)
+      if (norm) {
+        telemetry = norm
+        if (Array.isArray(d.liveAgents)) {
+          telemetry.agents = Math.max(telemetry.agents, d.liveAgents.length)
+        }
+      } else {
+        telemetry = { missing: true }
+      }
+    } else {
+      telemetry = { missing: true }
+    }
+    const value = telemetry.missing ? 'No data' : Math.round(telemetry.cpu) + '% CPU'
+    const rows = telemetry.missing
+      ? [['Mac mini', 'Offline']]
+      : [
+          ['CPU / RAM', Math.round(telemetry.cpu) + '% · ' + Math.round(telemetry.ram) + '%'],
+          ['Net ↓/↑', telemetry.down.toFixed(1) + ' / ' + telemetry.up.toFixed(1) + ' MB/s'],
+          ['MCP 60s', telemetry.agents + ' ag · ' + telemetry.calls + ' calls']
+        ]
+    return {
+      title: String(recipe?.title || '').trim().slice(0, 24) || meta.name,
+      tag: d?.isLive ? 'LIVE' : 'SIM',
+      value,
+      tone: 1,
+      bars: telemetry.missing ? [] : (telemetry.history?.cpu || []).slice(-16),
+      rows,
+      ttlSec: 45,
+      ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
+      mode: 'macface',
+      faceId,
+      layout: faceId,
+      telemetry
+    }
+  }
   const primary = resolveDataPoint(recipe?.primaryPoint, d, liveDeskHubCards)
     || resolveDataPoint('kvm:res', d, liveDeskHubCards)
     || { label: 'Video', value: '--', tone: 2, bars: [], sourceTitle: d?.name || 'Mini' }

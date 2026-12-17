@@ -150,6 +150,7 @@ static bool s_wifi_setup, s_wifi_setup_stoppable;
 /* Advanced > Tailscale Only is on the page. */
 static bool s_tailscale_only;
 static bool s_access_point;
+static bool s_fullbleed;
 /* The strip as changed() drew it last: for the QR code or not. */
 static bool s_qr_strip;
 
@@ -417,7 +418,8 @@ static void changed(lv_event_t *event)
     lv_obj_set_style_text_color(qr_mark, lv_color_white(), 0);
     lv_obj_set_flag(bottom_dot, LV_OBJ_FLAG_HIDDEN, qr_offer());
     lv_obj_set_flag(qr_mark, LV_OBJ_FLAG_HIDDEN, !qr_offer());
-    if (screen == objects.boot_screen || screen == objects.rebooting_screen) {
+    if (screen == objects.boot_screen || screen == objects.rebooting_screen ||
+        (screen == objects.home_screen && s_fullbleed)) {
         lv_obj_add_flag(strip, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_remove_flag(strip, LV_OBJ_FLAG_HIDDEN);
@@ -768,6 +770,17 @@ void jetkvm_screen_buttons_set_access_point(bool runs)
         return;
     }
     s_access_point = runs;
+    if (strip != NULL) {
+        changed(NULL);
+    }
+}
+
+void jetkvm_screen_buttons_set_fullbleed(bool fullbleed)
+{
+    if (fullbleed == s_fullbleed) {
+        return;
+    }
+    s_fullbleed = fullbleed;
     if (strip != NULL) {
         changed(NULL);
     }

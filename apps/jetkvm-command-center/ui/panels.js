@@ -4,6 +4,7 @@ import { useSignal } from '@preact/signals'
 import { icon } from './icons.js'
 import { Indicator, Snapshot, Actions } from './views.js'
 import { Display } from './displays.js'
+import { MAC_FACE_META, isMacFaceLayout } from './mac_faces.js'
 import {
   age,
   ageSeconds,
@@ -501,6 +502,7 @@ function padRowBindings(rows) {
 }
 
 function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, busyOp, liveCtrl, totalLcdPages, go }) {
+  const isMacHost = d.screen === 'mac' || /mac/i.test(d.name || '') || /mac/i.test(d.os || '')
   const inferInitialRecipe = () => {
     if (d.widgetRecipe && d.widgetRecipe.primaryPoint) {
       return {
@@ -512,10 +514,14 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
         rows: padRowBindings(d.widgetRecipe.rows)
       }
     }
-    const initialPreset = d.widgetMode && d.widgetFaceId && d.widgetMode !== 'custom'
+    const initialPreset = d.deskCard?.layout && isMacFaceLayout(d.deskCard.layout)
+      ? 'macface:' + d.deskCard.layout
+      : d.widgetMode && d.widgetFaceId && d.widgetMode !== 'custom'
       ? d.widgetMode + ':' + d.widgetFaceId
       : d.deskCard?.mode && d.deskCard.mode !== 'custom'
       ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
+      : isMacHost && (!d.isLive || deskHubConnected)
+      ? 'macface:pulse'
       : d.isLive && !deskHubConnected
       ? 'ondevice:link'
       : 'deskhub:auto'
@@ -620,7 +626,9 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const curPage = (d.lcdPage || 0) % totalLcdPages
   const showWidgetPreview = lcdTab.value === 'widget' && curPage === 0
 
-  const syncSummary = curMode === 'deskhub'
+  const syncSummary = curMode === 'macface'
+    ? (d.isLive ? (deskHubConnected ? 'Mac mini · 2s live telemetry' : 'Desk Hub offline · Missing state') : 'Simulated 240×240 telemetry')
+    : curMode === 'deskhub'
     ? (d.isLive ? (deskHubConnected ? 'Desk Hub · 15s live sync' : 'Desk Hub offline') : 'Simulated Desk Hub feed')
     : curMode === 'ondevice'
     ? 'Mini hardware · 15s live sync'
@@ -681,12 +689,38 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
           <label class="widget-field">
             <span class="widget-lbl">Header</span>
             <input type="text" aria-label="Widget header" maxlength="24"
+              disabled=${curMode === 'macface'}
               placeholder=${autoHeader} value=${titleDraft.value}
               onInput=${e => { userTouched.value = true; titleDraft.value = e.currentTarget.value }} />
           </label>
         </div>
 
-        ${!customizeOpen.value ? html`
+        ${(curMode === 'macface' || isMacHost) && html`
+          <div class="macface-chip-grid" role="group" aria-label="Mac mini 240x240 telemetry layouts">
+            ${MAC_FACE_META.map(f => {
+              const active = curMode === 'macface' && curFace === f.id
+              return html`<button type="button" key=${f.id} class=${'macface-chip' + (active ? ' active' : '')}
+                aria-pressed=${active}
+                onClick=${() => applyTemplate('macface:' + f.id)}>
+                <span class="macface-num">${f.num}</span> ${f.name}
+              </button>`
+            })}
+          </div>
+        `}
+
+        ${curMode === 'macface' ? html`
+          <div class="widget-simple-card">
+            <p class="caption widget-simple-lead">${(MAC_FACE_META.find(f => f.id === curFace) || MAC_FACE_META[0]).guide} Bottom physical button cycles all 6 faces on the Mini.</p>
+            <div class="widget-summary-list">
+              ${(draftCard.rows || []).map(([k, v]) => html`
+                <div class="row widget-summary-row" key=${k}>
+                  <span class="caption">${k}</span>
+                  <strong>${v}</strong>
+                </div>
+              `)}
+            </div>
+          </div>
+        ` : !customizeOpen.value ? html`
           <div class="widget-simple-card">
             <p class="caption widget-simple-lead">Live preview updates automatically. Click Push to Mini to show this dashboard on the physical screen.</p>
             <div class="widget-summary-list">

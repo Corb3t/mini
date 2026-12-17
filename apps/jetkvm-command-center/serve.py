@@ -1439,7 +1439,7 @@ class JetKVMDeviceSession:
                 v = str(pair[1]).strip()[:16]
                 if k or v:
                     rows.append([k, v])
-        return {
+        payload = {
             "title": title,
             "tag": tag,
             "value": value,
@@ -1450,6 +1450,36 @@ class JetKVMDeviceSession:
             "age_sec": age_sec,
             "activate": bool(activate),
         }
+        layout = str(card.get("layout") or "").strip().lower()
+        if layout in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic"):
+            payload["layout"] = layout
+            raw_tel = card.get("telemetry")
+            if isinstance(raw_tel, dict):
+                down_v = max(0.0, float(raw_tel.get("down", raw_tel.get("netDown", 0.0)) or 0.0))
+                up_v = max(0.0, float(raw_tel.get("up", raw_tel.get("netUp", 0.0)) or 0.0))
+                tel_out = {
+                    "cpu": max(0.0, min(100.0, float(raw_tel.get("cpu", 0.0) or 0.0))),
+                    "ram": max(0.0, min(100.0, float(raw_tel.get("ram", 0.0) or 0.0))),
+                    "down": down_v,
+                    "up": up_v,
+                    "net": max(0.0, float(raw_tel.get("net", raw_tel.get("netTotal", down_v + up_v)) or 0.0)),
+                    "agents": max(0, int(raw_tel.get("agents", 0) or 0)),
+                    "calls": max(0, int(raw_tel.get("calls", raw_tel.get("mcpCalls", 0)) or 0)),
+                }
+                if "missing" in raw_tel:
+                    tel_out["missing"] = bool(raw_tel.get("missing"))
+                for src_k, dst_k in (("bound", "bound"), ("net_bound", "net_bound"), ("netBound", "net_bound"), ("agent_bound", "agent_bound"), ("agentBound", "agent_bound")):
+                    if src_k in raw_tel and raw_tel.get(src_k) is not None:
+                        tel_out[dst_k] = max(4.0, float(raw_tel.get(src_k) or 5.0))
+                raw_hist = raw_tel.get("history")
+                if isinstance(raw_hist, dict):
+                    aliases = {"down": "netDown", "up": "netUp", "net": "netTotal", "agents": "mcp", "calls": "mcpCalls"}
+                    tel_out["history"] = {
+                        k: [float(v) for v in (raw_hist.get(k) or raw_hist.get(aliases.get(k, ""), []) or [])[-60:]]
+                        for k in ("cpu", "ram", "down", "up", "net", "agents", "calls")
+                    }
+                payload["telemetry"] = tel_out
+        return payload
 
     def push_display_card(self, card: dict, activate: bool, token: str) -> dict:
         with self._lock:
@@ -2088,7 +2118,10 @@ class LiveFleetHub:
         if not isinstance(raw, dict) or not raw.get("title") or raw.get("value") is None:
             return None
         clamped = JetKVMDeviceSession.clamp_desk_card_payload(raw, activate=False)
-        return {
+        layout = clamped.get("layout")
+        eff_mode = "macface" if layout else mode
+        eff_face = layout if layout else face_id
+        out = {
             "title": clamped["title"],
             "tag": clamped["tag"],
             "value": clamped["value"],
@@ -2097,9 +2130,14 @@ class LiveFleetHub:
             "rows": clamped["rows"],
             "ttlSec": clamped["ttl_sec"],
             "ageSec": clamped["age_sec"],
-            "mode": mode,
-            "faceId": face_id,
+            "mode": eff_mode,
+            "faceId": eff_face,
         }
+        if layout:
+            out["layout"] = layout
+            if "telemetry" in clamped:
+                out["telemetry"] = clamped["telemetry"]
+        return out
 
     def _active_desk_hub_card(self, dev: dict) -> dict | None:
         ip = str(dev.get("ip") or "").lower().strip()
@@ -2494,7 +2532,13 @@ class LiveFleetHub:
                 or self.desk_hub_label_by_url.get(ip.lower())
                 or str(dev.get("name") or "")
             )
-        pin_face = (face_id or "auto") if mode == "deskhub" else "paused"
+        if mode == "macface":
+            clean_face = face_id or "pulse"
+            pin_face = clean_face if clean_face.startswith("mac_") else f"mac_{clean_face}"
+        elif mode == "deskhub":
+            pin_face = face_id or "auto"
+        else:
+            pin_face = "paused"
         body = json.dumps(
             {
                 "target_url": target_url,
@@ -3279,9 +3323,9 @@ class LiveFleetHub:
 
         if action_type == "livePushDisplayCard":
             raw_mode = str(body.get("mode") or "custom")
-            norm_mode = raw_mode if raw_mode in ("deskhub", "ondevice", "composite") else "custom"
+            norm_mode = raw_mode if raw_mode in ("deskhub", "ondevice", "composite", "macface") else "custom"
             raw_face = str(body.get("faceId") or "")
-            norm_face = raw_face or ("auto" if norm_mode == "deskhub" else ("link" if norm_mode == "ondevice" else norm_mode))
+            norm_face = raw_face or ("auto" if norm_mode == "deskhub" else ("link" if norm_mode == "ondevice" else ("pulse" if norm_mode == "macface" else norm_mode)))
             in_card = body.get("card") if isinstance(body.get("card"), dict) else {}
             in_recipe = body.get("recipe") if isinstance(body.get("recipe"), dict) else None
 
@@ -3290,7 +3334,25 @@ class LiveFleetHub:
 
             with self._lock:
                 snap_cur = dict(self.poll_snapshots.get(dev_id) or {})
-                if norm_mode == "deskhub":
+                if norm_mode == "macface":
+                    layout_id = norm_face if norm_face in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") else "pulse"
+                    source = self.desk_hub_cards.get(f"mac_{layout_id}") or self.desk_hub_cards.get("mac_pulse")
+                    base_c = dict(source) if source else (self._normalize_card_model(in_card, "macface", layout_id) or {})
+                    base_c.setdefault("title", str(in_card.get("title") or layout_id.replace("_", " ").title())[:24])
+                    base_c.setdefault("value", str(in_card.get("value") or "--")[:18])
+                    base_c.setdefault("tone", 1)
+                    base_c.setdefault("bars", [])
+                    base_c.setdefault("rows", [])
+                    base_c["tag"] = "LIVE"
+                    base_c["ttlSec"] = 45
+                    base_c["ageSec"] = 0
+                    base_c["mode"] = "macface"
+                    base_c["faceId"] = layout_id
+                    base_c["layout"] = layout_id
+                    if "telemetry" not in base_c:
+                        base_c["telemetry"] = in_card.get("telemetry") or {"missing": True, "cpu": 0, "ram": 0, "down": 0, "up": 0, "net": 0, "agents": 0, "calls": 0}
+                    resolved = base_c
+                elif norm_mode == "deskhub":
                     source = (
                         self._active_desk_hub_card(dev)
                         or self.desk_hub_cards.get("array" if dev.get("screen") == "unraid" else "ram")
@@ -4119,6 +4181,29 @@ def run_self_test() -> None:
             assert h_dc["value"] == "1d 1h"
             assert h_dc["rows"] == [["Traffic", "257 KB/s"], ["Jiggler", "Off"], ["Boot", "Power-on"]]
             assert len(h_dc["bars"]) >= 1
+
+            mac_payload = json.dumps(
+                {
+                    "type": "livePushDisplayCard",
+                    "id": d0["id"],
+                    "mode": "macface",
+                    "faceId": "pulse",
+                    "card": {
+                        "title": "Pulse",
+                        "value": "42% CPU",
+                        "layout": "pulse",
+                        "telemetry": {"cpu": 42, "ram": 68, "down": 12.4, "up": 2.8, "agents": 2, "calls": 22},
+                    },
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=mac_payload, headers={"Content-Type": "application/json"})
+            m_resp = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert m_resp["ok"] is True
+            m_dc = m_resp["fleet"]["devices"][0]["deskCard"]
+            assert m_dc["layout"] == "pulse"
+            assert m_dc["telemetry"]["cpu"] == 42.0
+            assert m_dc["telemetry"]["down"] == 12.4
+            assert m_dc["telemetry"]["calls"] == 22
             conn.close()
         finally:
             web_srv.shutdown()

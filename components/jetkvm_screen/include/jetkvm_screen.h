@@ -310,6 +310,11 @@ typedef struct {
 
 void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card);
 
+#include "jetkvm_screen_mac_faces.h"
+
+void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *telemetry);
+bool jetkvm_screen_mac_face_fullbleed_active(void);
+
 #ifdef __cplusplus
 }
 #endif

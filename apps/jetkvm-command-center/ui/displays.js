@@ -2,6 +2,7 @@ import { html } from 'htm/preact'
 import { useId } from 'preact/hooks'
 import { connected, online, isAuthFault } from './data/model.js'
 import { deskToneHex } from './data/widgets.js'
+import { isMacFaceLayout, renderMacFaceInnerSvg, demoMacTelemetry } from './mac_faces.js'
 
 export function sessionCount(d, t) {
   if (d.isLive) {
@@ -190,11 +191,16 @@ function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
   </g>`
 }
 
-function LiveMiniDisplay({ d, prefix, previewCard = null, demoCount = null }) {
+function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = null }) {
   const rotLabel = d.displayRotation || '270'
   const edge = pillarEdge(rotLabel)
   const page = previewCard ? 0 : (d.lcdPage || 0) % 4
   const activeCard = previewCard || (page === 0 ? d.deskCard : null)
+  const isMacFace = page === 0 && activeCard && isMacFaceLayout(activeCard.layout)
+  const macExpired = isMacFace && (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
+  const macTel = isMacFace
+    ? (macExpired ? { missing: true } : (activeCard.telemetry || (!d.isLive ? demoMacTelemetry(t) : { missing: true })))
+    : null
   const authPending = d.isLive ? (!d.tokenConfigured || isAuthFault(d)) : false
   const isWifiBoard = d.sku === 'jetkvm-mini-wireless' || !!d.wifiConnected || !!d.wifiHotspotActive
   const isEthernetBoard = d.sku === 'jetkvm-mini-ethernet'
@@ -243,8 +249,10 @@ function LiveMiniDisplay({ d, prefix, previewCard = null, demoCount = null }) {
     ? 'Not connected'
     : 'Admin token req.'
 
-  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? demoCount ?? 0} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'}
-    role="img" aria-label=${activeCard
+  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? demoCount ?? 0} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'} data-layout=${isMacFace ? activeCard.layout : ''}
+    role="img" aria-label=${isMacFace
+      ? ('JetKVM Mini 240x240 telemetry face, ' + (activeCard.title || activeCard.layout) + ', ' + (activeCard.value || ''))
+      : activeCard
       ? ('JetKVM Mini physical display widget, ' + activeCard.title + ', ' + activeCard.value)
       : ('JetKVM Mini physical display, ' + address + ', ' + headerRight + ', USB ' + usbText + ', HDMI ' + hdmiText)}>
     <defs>
@@ -267,7 +275,9 @@ function LiveMiniDisplay({ d, prefix, previewCard = null, demoCount = null }) {
     <rect x="25" y="25" width="326" height="326" rx="18" fill=${'url(#' + prefix + 'shine)'} stroke="#3c3d42" />
 
     <g aria-hidden="true" clip-path=${'url(#' + prefix + 'glassClip)'} opacity=${blOff ? '.42' : '1'} font-family="-apple-system,BlinkMacSystemFont,'Inter',system-ui,sans-serif">
-      ${page === 0 && activeCard && html`<g transform=${'translate(' + padX + ' ' + padY + ')'}>
+      ${isMacFace && html`<g transform="translate(38 38) scale(1.2666667)" dangerouslySetInnerHTML=${{ __html: renderMacFaceInnerSvg(activeCard.layout, macTel, t) }} />`}
+
+      ${page === 0 && activeCard && !isMacFace && html`<g transform=${'translate(' + padX + ' ' + padY + ')'}>
         <${DeskHubCardFace} card=${activeCard} contentW=${contentW} headerRight=${headerRight} telemetryPending=${telemetryPending} />
       </g>`}
 
@@ -346,7 +356,7 @@ function LiveMiniDisplay({ d, prefix, previewCard = null, demoCount = null }) {
         </g>`)}
       </g>`}
 
-      <${ButtonPillar} edge=${edge} isHome=${page === 0} showQr=${!!d.wifiHotspotActive} />
+      ${!isMacFace && html`<${ButtonPillar} edge=${edge} isHome=${page === 0} showQr=${!!d.wifiHotspotActive} />`}
     </g>
 
     ${blOff && html`<g aria-hidden="true" transform="translate(190 190)">
@@ -440,17 +450,17 @@ function LiveStandardDisplay({ d, prefix }) {
   </svg>`
 }
 
-export function Display({ d, t, previewCard = null }) {
+export function Display({ d, t = 0, previewCard = null }) {
   const prefix = 'glass' + useId().replace(/[^A-Za-z0-9]/g, '')
   if (d.isLive) {
     return d.model === 'JetKVM Mini'
-      ? html`<${LiveMiniDisplay} d=${d} prefix=${prefix} previewCard=${previewCard} />`
+      ? html`<${LiveMiniDisplay} d=${d} prefix=${prefix} t=${t} previewCard=${previewCard} />`
       : html`<${LiveStandardDisplay} d=${d} prefix=${prefix} />`
   }
 
   const mini = d.model === 'JetKVM Mini'
   if (mini && (previewCard || ((d.lcdPage || 0) % 3 === 0 && d.deskCard))) {
-    return html`<${LiveMiniDisplay} d=${d} prefix=${prefix} previewCard=${previewCard} demoCount=${sessionCount(d, t)} />`
+    return html`<${LiveMiniDisplay} d=${d} prefix=${prefix} t=${t} previewCard=${previewCard} demoCount=${sessionCount(d, t)} />`
   }
   const green = '#7ee5b0'
   const amber = '#ffbd63'

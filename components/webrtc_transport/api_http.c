@@ -1006,6 +1006,101 @@ static void run_display_card(api_job_t *job, api_call_t *call)
         return;
     }
 
+    const cJSON *layout_item = cJSON_GetObjectItemCaseSensitive(root, "layout");
+    const uint8_t mac_layout = cJSON_IsString(layout_item) && layout_item->valuestring != NULL
+        ? jetkvm_mac_face_from_name(layout_item->valuestring)
+        : JETKVM_MAC_FACE_NONE;
+    if (mac_layout != JETKVM_MAC_FACE_NONE) {
+        const cJSON *src = cJSON_GetObjectItemCaseSensitive(root, "telemetry");
+        if (!cJSON_IsObject(src)) {
+            src = root;
+        }
+        jetkvm_screen_mac_telemetry_t mt = { 0 };
+        mt.layout = mac_layout;
+        const cJSON *miss = cJSON_GetObjectItemCaseSensitive(src, "missing");
+        mt.missing = cJSON_IsBool(miss) && cJSON_IsTrue(miss);
+        const cJSON *tag_it = cJSON_GetObjectItemCaseSensitive(root, "tag");
+        mt.use_local_mcp = !(cJSON_IsString(tag_it) && tag_it->valuestring != NULL &&
+                             strcmp(tag_it->valuestring, "SIM") == 0);
+        const cJSON *ttl_it = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
+        mt.ttl_sec = (cJSON_IsNumber(ttl_it) && ttl_it->valueint >= 5 && ttl_it->valueint <= 3600)
+            ? (uint16_t)ttl_it->valueint : 30U;
+        const cJSON *act_it = cJSON_GetObjectItemCaseSensitive(root, "activate");
+        mt.activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
+        const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(src, "cpu");
+        if (cJSON_IsNumber(cpu_it)) {
+            int v = cpu_it->valueint;
+            mt.cpu = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
+        }
+        const cJSON *ram_it = cJSON_GetObjectItemCaseSensitive(src, "ram");
+        if (cJSON_IsNumber(ram_it)) {
+            int v = ram_it->valueint;
+            mt.ram = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
+        }
+        const cJSON *dn_it = cJSON_GetObjectItemCaseSensitive(src, "down");
+        if (cJSON_IsNumber(dn_it) && dn_it->valuedouble > 0.0) {
+            double t10 = dn_it->valuedouble * 10.0 + 0.5;
+            mt.down_tenths = (uint16_t)(t10 > 65000.0 ? 65000.0 : t10);
+        }
+        const cJSON *up_it = cJSON_GetObjectItemCaseSensitive(src, "up");
+        if (cJSON_IsNumber(up_it) && up_it->valuedouble > 0.0) {
+            double t10 = up_it->valuedouble * 10.0 + 0.5;
+            mt.up_tenths = (uint16_t)(t10 > 65000.0 ? 65000.0 : t10);
+        }
+        const cJSON *ag_it = cJSON_GetObjectItemCaseSensitive(src, "agents");
+        if (cJSON_IsNumber(ag_it) && ag_it->valueint > 0) {
+            mt.agents = (uint8_t)(ag_it->valueint > 99 ? 99 : ag_it->valueint);
+        }
+        const cJSON *ca_it = cJSON_GetObjectItemCaseSensitive(src, "calls");
+        if (cJSON_IsNumber(ca_it) && ca_it->valueint > 0) {
+            mt.calls = (uint16_t)(ca_it->valueint > 9999 ? 9999 : ca_it->valueint);
+        }
+        const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
+        if (cJSON_IsObject(hist)) {
+            const cJSON *hc = cJSON_GetObjectItemCaseSensitive(hist, "cpu");
+            const cJSON *hr = cJSON_GetObjectItemCaseSensitive(hist, "ram");
+            const cJSON *hd = cJSON_GetObjectItemCaseSensitive(hist, "down");
+            const cJSON *hu = cJSON_GetObjectItemCaseSensitive(hist, "up");
+            const cJSON *ha = cJSON_GetObjectItemCaseSensitive(hist, "agents");
+            const cJSON *hl = cJSON_GetObjectItemCaseSensitive(hist, "calls");
+            int n = cJSON_IsArray(hc) ? cJSON_GetArraySize(hc) : 0;
+            if (n > (int)JETKVM_MAC_HIST_LEN) n = (int)JETKVM_MAC_HIST_LEN;
+            mt.hist_count = (uint8_t)(n > 0 ? n : 0);
+            for (int i = 0; i < n; ++i) {
+                const cJSON *x;
+                x = cJSON_IsArray(hc) ? cJSON_GetArrayItem(hc, i) : NULL;
+                int cv = cJSON_IsNumber(x) ? x->valueint : mt.cpu;
+                mt.hist_cpu[i] = (uint8_t)(cv < 0 ? 0 : (cv > 100 ? 100 : cv));
+                x = cJSON_IsArray(hr) ? cJSON_GetArrayItem(hr, i) : NULL;
+                int rv = cJSON_IsNumber(x) ? x->valueint : mt.ram;
+                mt.hist_ram[i] = (uint8_t)(rv < 0 ? 0 : (rv > 100 ? 100 : rv));
+                x = cJSON_IsArray(hd) ? cJSON_GetArrayItem(hd, i) : NULL;
+                double dv = (cJSON_IsNumber(x) && x->valuedouble > 0.0) ? x->valuedouble * 10.0 + 0.5 : 0.0;
+                mt.hist_down_tenths[i] = (uint16_t)(dv > 65000.0 ? 65000.0 : dv);
+                x = cJSON_IsArray(hu) ? cJSON_GetArrayItem(hu, i) : NULL;
+                double uv = (cJSON_IsNumber(x) && x->valuedouble > 0.0) ? x->valuedouble * 10.0 + 0.5 : 0.0;
+                mt.hist_up_tenths[i] = (uint16_t)(uv > 65000.0 ? 65000.0 : uv);
+                x = cJSON_IsArray(ha) ? cJSON_GetArrayItem(ha, i) : NULL;
+                int av = cJSON_IsNumber(x) ? x->valueint : mt.agents;
+                mt.hist_agents[i] = (uint8_t)(av < 0 ? 0 : (av > 99 ? 99 : av));
+                x = cJSON_IsArray(hl) ? cJSON_GetArrayItem(hl, i) : NULL;
+                int lv = cJSON_IsNumber(x) ? x->valueint : 0;
+                mt.hist_calls[i] = (uint8_t)(lv < 0 ? 0 : (lv > 255 ? 255 : lv));
+            }
+        }
+        cJSON_Delete(root);
+        jetkvm_screen_set_mac_telemetry(&mt);
+        static const char ok_mac[] = "{\"ok\":true,\"view\":\"mac_face\"}";
+        (void)httpd_resp_set_status(job->req, "200 OK");
+        (void)httpd_resp_set_type(job->req, "application/json");
+        (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+        (void)httpd_resp_send(job->req, ok_mac, (ssize_t)(sizeof(ok_mac) - 1U));
+        api_add_resp_bytes(call, sizeof(ok_mac) - 1U);
+        api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
+                              "Updated Mac telemetry display face");
+        return;
+    }
+
     jetkvm_screen_desk_card_t card = { 0 };
     copy_json_str(root, "title", card.title, sizeof(card.title));
     copy_json_str(root, "tag", card.tag, sizeof(card.tag));
