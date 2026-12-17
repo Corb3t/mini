@@ -1796,17 +1796,17 @@ static void sync_mac_face_on_view_enter(void)
     int64_t mac_updated = 0;
     bool dirty = false;
     desk_lock();
-    dirty = s_mac_card_dirty;
+    dirty = s_mac_dirty;
     if (dirty) {
         s_mac_snapshot = s_mac_card;
-        s_mac_card_dirty = false;
+        s_mac_dirty = false;
     }
     mac_updated = s_mac_updated_sec;
     desk_unlock();
     if (!jetkvm_screen_mac_face_fullbleed_active()) {
         return;
     }
-    if (s_mac_face_pixels == NULL || !screen_home_lit_and_visible()) {
+    if (s_mac_face_img == NULL || !screen_home_lit_and_visible()) {
         s_mac_render_deferred = true;
         return;
     }
