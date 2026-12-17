@@ -33,6 +33,7 @@
 #include "jetkvm_screen_regulatory.h"
 #include "jetkvm_screen_access_point.h"
 #include "jetkvm_screen_activity.h"
+#include "jetkvm_screen_deck.h"
 #include "jetkvm_screen_usb_debugging.h"
 #include "jetkvm_screen_tailscale_only.h"
 #include "jetkvm_board_config.h"
@@ -1731,15 +1732,231 @@ static void screen_task(void *argument)
     }
 }
 
+static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *snap)
+{
+    if (obj == NULL || snap == NULL) {
+        return false;
+    }
+    uint8_t active_v = snap->active_slot < snap->count ?
+                           snap->order[snap->active_slot] :
+                           JETKVM_DECK_VIEW_OVERVIEW;
+    if (!cJSON_AddNumberToObject(obj, "revision", (double)snap->revision) ||
+        !cJSON_AddBoolToObject(obj, "customized", snap->customized) ||
+        !cJSON_AddNumberToObject(obj, "activeSlot", (double)snap->active_slot) ||
+        !cJSON_AddStringToObject(obj, "activeView", jetkvm_deck_view_slug(active_v))) {
+        return false;
+    }
+    cJSON *views = cJSON_AddArrayToObject(obj, "views");
+    cJSON *fams = cJSON_AddArrayToObject(obj, "enabledFamilies");
+    cJSON *opts = cJSON_AddObjectToObject(obj, "options");
+    if (views == NULL || fams == NULL || opts == NULL) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < snap->count; ++i) {
+        cJSON *s = cJSON_CreateString(jetkvm_deck_view_slug(snap->order[i]));
+        if (s == NULL || !cJSON_AddItemToArray(views, s)) {
+            cJSON_Delete(s);
+            return false;
+        }
+    }
+    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_UNRAID) != 0U) {
+        cJSON *s = cJSON_CreateString("unraid");
+        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
+    }
+    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_MAC) != 0U) {
+        cJSON *s = cJSON_CreateString("mac");
+        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
+    }
+    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_BAMBU) != 0U) {
+        cJSON *s = cJSON_CreateString("bambu");
+        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
+    }
+    return cJSON_AddStringToObject(opts, "portBar",
+                                   jetkvm_deck_port_bar_mode_name(snap->port_bar_mode)) != NULL &&
+           cJSON_AddNumberToObject(opts, "autoCycleSec", (double)snap->auto_cycle_sec) != NULL &&
+           cJSON_AddStringToObject(opts, "traceScale",
+                                   jetkvm_deck_trace_scale_mode_name(snap->trace_scale_mode)) != NULL &&
+           cJSON_AddStringToObject(opts, "contrast",
+                                   jetkvm_deck_contrast_mode_name(snap->contrast_mode)) != NULL;
+}
+
+static bool deck_rpc_get_json(void *result_cjson, void *ctx)
+{
+    (void)ctx;
+    jetkvm_screen_deck_snapshot_t snap;
+    jetkvm_screen_deck_get_snapshot(&snap);
+    return deck_fill_cjson((cJSON *)result_cjson, &snap);
+}
+
+static const char *deck_rpc_set_json(const void *params_cjson, void *result_cjson,
+                                     bool *invalid_params, bool *conflict, void *ctx)
+{
+    (void)ctx;
+    const cJSON *params = (const cJSON *)params_cjson;
+    if (!cJSON_IsObject(params)) {
+        *invalid_params = true;
+        return "params must be a JSON object";
+    }
+    jetkvm_screen_deck_update_t upd;
+    memset(&upd, 0, sizeof(upd));
+    bool touched = false;
+
+    const cJSON *reset_it = cJSON_GetObjectItemCaseSensitive(params, "reset");
+    if (reset_it != NULL) {
+        if (!cJSON_IsBool(reset_it)) {
+            *invalid_params = true;
+            return "reset must be a boolean";
+        }
+        upd.reset_defaults = cJSON_IsTrue(reset_it);
+        touched = touched || upd.reset_defaults;
+    }
+    const cJSON *force_it = cJSON_GetObjectItemCaseSensitive(params, "force");
+    if (force_it != NULL) {
+        if (!cJSON_IsBool(force_it)) {
+            *invalid_params = true;
+            return "force must be a boolean";
+        }
+        upd.force = cJSON_IsTrue(force_it);
+    }
+    const cJSON *exp_it = cJSON_GetObjectItemCaseSensitive(params, "expectedRevision");
+    if (exp_it != NULL) {
+        if (!cJSON_IsNumber(exp_it) || exp_it->valuedouble < 0.0 ||
+            exp_it->valuedouble > 4294967295.0 ||
+            (double)(uint32_t)exp_it->valuedouble != exp_it->valuedouble) {
+            *invalid_params = true;
+            return "expectedRevision must be an unsigned 32-bit integer";
+        }
+        upd.has_expected_revision = true;
+        upd.expected_revision = (uint32_t)exp_it->valuedouble;
+    }
+    const cJSON *views_it = cJSON_GetObjectItemCaseSensitive(params, "views");
+    if (views_it != NULL) {
+        if (!cJSON_IsArray(views_it)) {
+            *invalid_params = true;
+            return "views must be an array of view slugs";
+        }
+        int n = cJSON_GetArraySize(views_it);
+        if (n < 1 || n > (int)JETKVM_DECK_MAX_VIEWS) {
+            *invalid_params = true;
+            return "views must contain between 1 and 22 view slugs";
+        }
+        upd.has_views = true;
+        upd.count = (uint8_t)n;
+        int idx = 0;
+        for (const cJSON *item = views_it->child; item != NULL; item = item->next, ++idx) {
+            if (!cJSON_IsString(item) || item->valuestring == NULL) {
+                *invalid_params = true;
+                return "each entry in views must be a string slug";
+            }
+            uint8_t vid = jetkvm_deck_view_from_slug(item->valuestring);
+            if (vid == JETKVM_DECK_VIEW_INVALID) {
+                *invalid_params = true;
+                return "unknown view slug in views";
+            }
+            upd.views[idx] = vid;
+        }
+        touched = true;
+    }
+    const cJSON *act_it = cJSON_GetObjectItemCaseSensitive(params, "activeView");
+    if (act_it != NULL) {
+        if (!cJSON_IsString(act_it) || act_it->valuestring == NULL) {
+            *invalid_params = true;
+            return "activeView must be a string slug";
+        }
+        uint8_t vid = jetkvm_deck_view_from_slug(act_it->valuestring);
+        if (vid == JETKVM_DECK_VIEW_INVALID) {
+            *invalid_params = true;
+            return "unknown activeView slug";
+        }
+        upd.has_active_view = true;
+        upd.active_view = vid;
+        touched = true;
+    }
+    const cJSON *opts_it = cJSON_GetObjectItemCaseSensitive(params, "options");
+    if (opts_it != NULL) {
+        if (!cJSON_IsObject(opts_it)) {
+            *invalid_params = true;
+            return "options must be a JSON object";
+        }
+        const cJSON *pb = cJSON_GetObjectItemCaseSensitive(opts_it, "portBar");
+        if (pb != NULL) {
+            if (!cJSON_IsString(pb) ||
+                !jetkvm_deck_port_bar_mode_parse(pb->valuestring, &upd.port_bar_mode)) {
+                *invalid_params = true;
+                return "options.portBar must be always, auto or hidden";
+            }
+            upd.has_port_bar_mode = true;
+            touched = true;
+        }
+        const cJSON *ac = cJSON_GetObjectItemCaseSensitive(opts_it, "autoCycleSec");
+        if (ac != NULL) {
+            if (!cJSON_IsNumber(ac) || (double)ac->valueint != ac->valuedouble ||
+                (ac->valueint != 0 && ac->valueint != 10 && ac->valueint != 30 && ac->valueint != 60)) {
+                *invalid_params = true;
+                return "options.autoCycleSec must be 0, 10, 30 or 60";
+            }
+            upd.has_auto_cycle_sec = true;
+            upd.auto_cycle_sec = (uint8_t)ac->valueint;
+            touched = true;
+        }
+        const cJSON *ts = cJSON_GetObjectItemCaseSensitive(opts_it, "traceScale");
+        if (ts != NULL) {
+            if (!cJSON_IsString(ts) ||
+                !jetkvm_deck_trace_scale_mode_parse(ts->valuestring, &upd.trace_scale_mode)) {
+                *invalid_params = true;
+                return "options.traceScale must be 60s or peak";
+            }
+            upd.has_trace_scale_mode = true;
+            touched = true;
+        }
+        const cJSON *ct = cJSON_GetObjectItemCaseSensitive(opts_it, "contrast");
+        if (ct != NULL) {
+            if (!cJSON_IsString(ct) ||
+                !jetkvm_deck_contrast_mode_parse(ct->valuestring, &upd.contrast_mode)) {
+                *invalid_params = true;
+                return "options.contrast must be standard, high or night";
+            }
+            upd.has_contrast_mode = true;
+            touched = true;
+        }
+    }
+    if (!touched) {
+        *invalid_params = true;
+        return "provide at least one of views, activeView, options or reset";
+    }
+    jetkvm_screen_deck_snapshot_t snap;
+    const char *err = jetkvm_screen_deck_apply_update(&upd, conflict, &snap);
+    if (err != NULL) {
+        if (!*conflict) {
+            *invalid_params = true;
+        }
+        return err;
+    }
+    if (!deck_fill_cjson((cJSON *)result_cjson, &snap)) {
+        return "Out of memory building deck response";
+    }
+    return NULL;
+}
+
 esp_err_t jetkvm_screen_start(void)
 {
     const local_display_driver_t driver = {
         .rotation = screen_display_rotation, .brightness = screen_display_brightness,
         .active = screen_display_active,
     };
+    bool restore = !jetkvm_factory_reset_pending();
     esp_err_t settings_error = local_display_settings_init(
-        270, &driver, !jetkvm_factory_reset_pending());
+        270, &driver, restore);
     if (settings_error != ESP_OK) return settings_error;
+    if (s_task == NULL) {
+        jetkvm_screen_deck_nvs_load(restore);
+        const jetkvm_display_deck_context_t deck_ctx = {
+            .get_json = deck_rpc_get_json,
+            .set_json = deck_rpc_set_json,
+            .ctx = NULL,
+        };
+        jetkvm_control_set_default_display_deck_context(&deck_ctx);
+    }
     if (s_task != NULL) {
         if (xTaskNotify(s_task, SCREEN_NOTIFY_START, eSetBits) != pdPASS) {
             return ESP_FAIL;

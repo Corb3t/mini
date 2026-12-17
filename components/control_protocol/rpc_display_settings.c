@@ -760,6 +760,58 @@ bool rpc_get_display_schedule_timezones(const jetkvm_control_context_t *context,
     return true;
 }
 
+bool rpc_get_display_deck(const jetkvm_control_context_t *context,
+    const cJSON *params, rpc_dispatch_result_t *dispatch)
+{
+    (void)context;
+    if (!require_no_rpc_params(params, dispatch)) return true;
+    const jetkvm_display_deck_context_t *deck = &s_default_display_deck;
+    if (!deck->get_json) {
+        return display_result(dispatch, "Local display deck unavailable");
+    }
+    cJSON *result = cJSON_CreateObject();
+    if (!result) return false;
+    if (!deck->get_json(result, deck->ctx)) {
+        cJSON_Delete(result);
+        return false;
+    }
+    dispatch->result = result;
+    return true;
+}
+
+bool rpc_set_display_deck(const jetkvm_control_context_t *context,
+    const cJSON *params, rpc_dispatch_result_t *dispatch)
+{
+    (void)context;
+    if (!cJSON_IsObject(params)) {
+        dispatch->error_code = -32602;
+        dispatch->error_message = "Invalid params";
+        dispatch->error_data = "params must be a JSON object";
+        return true;
+    }
+    const cJSON *inner = cJSON_GetObjectItemCaseSensitive(params, "params");
+    const cJSON *value = cJSON_IsObject(inner) ? inner : params;
+    const jetkvm_display_deck_context_t *deck = &s_default_display_deck;
+    if (!deck->set_json) {
+        return display_result(dispatch, "Local display deck unavailable");
+    }
+    cJSON *result = cJSON_CreateObject();
+    if (!result) return false;
+    bool invalid_params = false;
+    bool conflict = false;
+    const char *error = deck->set_json(value, result, &invalid_params, &conflict, deck->ctx);
+    if (error != NULL) {
+        cJSON_Delete(result);
+        dispatch->error_code = invalid_params ? -32602 : (conflict ? -32009 : -32603);
+        dispatch->error_message = invalid_params ? "Invalid params" :
+                                  (conflict ? "Deck revision conflict" : "Internal error");
+        dispatch->error_data = error;
+        return true;
+    }
+    dispatch->result = result;
+    return true;
+}
+
 const jetkvm_force_1080p60_context_t *force_1080p60_context(
     const jetkvm_control_context_t *context)
 {

@@ -25,7 +25,7 @@ static const char *const s_view_methods[] = {
     "getLocalVersion", "getUsbEmulationState", "getVirtualMediaState",
     "getStorageSpace", "listStorageFiles", "getStorageDownloadState",
     "getKeyboardLayout", "getKeyboardTargetSystem", "getDeviceHealth",
-    "getActivityState",
+    "getActivityState", "getDisplayDeck",
 };
 
 static const char *const s_input_methods[] = {
@@ -38,7 +38,7 @@ static const char *const s_control_methods[] = {
     "mountBuiltinInstaller", "unmountImage", "setJigglerState",
     "sendWOLMagicPacket", "checkMountUrl", "mountWithHTTP",
     "mountWithStorage", "startStorageDownload", "cancelStorageDownload",
-    "getWakeOnLanDevices", "getKeyboardMacros",
+    "getWakeOnLanDevices", "getKeyboardMacros", "setDisplayDeck",
 };
 
 /* setUsbDebuggingState opens the USB Serial/JTAG port, which reads and

@@ -535,11 +535,11 @@ static void render_unraid_array_bay(uint16_t *fb, const jetkvm_screen_mac_teleme
         int y = 64 + i * 20;
         const jetkvm_unraid_disk_t *dk = &u->disks[i];
         jetkvm_fd_fill_rrect(fb, 12.0f, (float)y, 216.0f, 17.0f, 4.0f, 0x2b2d33U, 1.0f);
-        char lbl[8];
+        char lbl[16];
         if (dk->label[0]) {
             (void)snprintf(lbl, sizeof(lbl), "%.4s", dk->label);
         } else {
-            (void)snprintf(lbl, sizeof(lbl), "D%d", i + 1);
+            (void)snprintf(lbl, sizeof(lbl), "D%u", (unsigned)(i + 1));
         }
         jetkvm_fd_text(fb, &ui_font_font_book16, 17, y + 13, lbl, JETKVM_FD_WHITE, 0, -1);
         jetkvm_fd_meter(fb, 54.0f, (float)(y + 4), 116.0f, 9.0f, dk->pct,

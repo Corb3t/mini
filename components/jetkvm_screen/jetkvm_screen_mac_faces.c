@@ -14,6 +14,7 @@
 #define BAR_H ((int)JETKVM_PORT_BAR_HEIGHT)
 
 static int s_clip_h = H;
+static bool s_trace_peak_mode = false;
 
 #define COL_WHITE 0xf6f9fcU
 #define COL_MUTE  0xa1b1bfU
@@ -521,10 +522,27 @@ static void draw_meter(uint16_t *fb, float x, float y, float w, float h,
     }
 }
 
+static float effective_trace_max(const float *vals, int count, float max_v)
+{
+    if (!s_trace_peak_mode || vals == NULL || count <= 0) {
+        return max_v;
+    }
+    float peak = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        if (vals[i] > peak) {
+            peak = vals[i];
+        }
+    }
+    float floor_v = max_v < 1.0f ? max_v : 1.0f;
+    float zoomed = peak * 1.08f;
+    return zoomed > floor_v ? (zoomed < max_v ? zoomed : max_v) : floor_v;
+}
+
 static void draw_bars(uint16_t *fb, const float *vals, int count,
                       float x, float y, float w, float h, uint32_t color,
                       float max_v, float gap, bool flip, float r)
 {
+    max_v = effective_trace_max(vals, count, max_v);
     if (count <= 0 || max_v <= 0.0f) {
         return;
     }
@@ -542,6 +560,7 @@ static void draw_trace(uint16_t *fb, const float *vals, int count,
                        float x, float y, float w, float h, float max_v,
                        uint32_t color, float sw, bool area, bool steps, bool end_dot)
 {
+    max_v = effective_trace_max(vals, count, max_v);
     if (count < 2 || max_v <= 0.0f) {
         return;
     }
@@ -1349,6 +1368,90 @@ void jetkvm_fd_icon(uint16_t *fb, jetkvm_fd_icon_t kind, float x, float y,
 #undef HL
 }
 
+static const char *face_short_header(const jetkvm_screen_mac_telemetry_t *t)
+{
+    if (jetkvm_is_unraid_face(t->layout)) {
+        if (t->unraid.host[0] != '\0') {
+            return t->unraid.host;
+        }
+        return "UNRAID";
+    }
+    if (jetkvm_is_bambu_face(t->layout)) {
+        if (t->bambu.job[0] != '\0') {
+            return t->bambu.job;
+        }
+        return "BAMBU X2D";
+    }
+    switch (t->layout) {
+    case JETKVM_MAC_FACE_TWIN_DIALS: return "MAC DIALS";
+    case JETKVM_MAC_FACE_CHANNELS: return "CHANNELS";
+    case JETKVM_MAC_FACE_TRAFFIC: return "TRAFFIC";
+    case JETKVM_MAC_FACE_AGENT_WATCH: return "MCP WATCH";
+    case JETKVM_MAC_FACE_MOSAIC: return "MAC MOSAIC";
+    default: return "MAC PULSE";
+    }
+}
+
+static void render_minimal_top_bar(uint16_t *fb_rgb565,
+                                   const jetkvm_screen_mac_telemetry_t *t,
+                                   uint8_t issue)
+{
+    uint16_t bg = fb_rgb565[BAR_H * W + 12];
+    for (int y = 0; y < BAR_H; ++y) {
+        uint16_t *row = fb_rgb565 + y * W;
+        for (int x = 0; x < W; ++x) {
+            row[x] = bg;
+        }
+    }
+    uint32_t dot_col = issue == JETKVM_LINK_ISSUE_OFFLINE ? COL_BAR_NO :
+                       issue == JETKVM_LINK_ISSUE_STALE ? 0xfbbf24U : COL_BAR_OK;
+    const char *st = issue == JETKVM_LINK_ISSUE_OFFLINE ? "OFF" :
+                     issue == JETKVM_LINK_ISSUE_STALE ? "STALE" : "LIVE";
+    int st_w = measure_lv_text(&ui_font_font_book16, st, 0);
+    int max_hdr_w = W - 44 - st_w;
+    char hdr[28];
+    (void)snprintf(hdr, sizeof(hdr), "%s", face_short_header(t));
+    size_t hlen = strlen(hdr);
+    while (hlen > 2U && measure_lv_text(&ui_font_font_book16, hdr, 0) > max_hdr_w) {
+        --hlen;
+        while (hlen > 2U && (((unsigned char)hdr[hlen - 1U] & 0xC0U) == 0x80U)) {
+            --hlen;
+        }
+        hdr[hlen - 2U] = '.';
+        hdr[hlen - 1U] = '.';
+        hdr[hlen] = '\0';
+    }
+    draw_text_lv(fb_rgb565, &ui_font_font_book16, 14, 23, hdr, COL_MUTE, 0, 0);
+    draw_text_lv(fb_rgb565, &ui_font_font_book16, W - 14, 23, st, dot_col, 2, 0);
+    draw_dot_aa(fb_rgb565, (float)(W - 22 - st_w), 17.5f, 3.2f, dot_col);
+}
+
+static void apply_fb_contrast(uint16_t *fb_rgb565, int total_px, uint8_t mode)
+{
+    if (mode == 0U || fb_rgb565 == NULL) {
+        return;
+    }
+    for (int i = 0; i < total_px; ++i) {
+        uint16_t px = fb_rgb565[i];
+        unsigned r = (px >> 11U) & 0x1FU;
+        unsigned g = (px >> 5U) & 0x3FU;
+        unsigned b = px & 0x1FU;
+        if (mode == 1U) {
+            r = r < 6U ? (r >> 1U) : (r + ((r * 7U) >> 5U));
+            g = g < 12U ? (g >> 1U) : (g + ((g * 7U) >> 5U));
+            b = b < 6U ? (b >> 1U) : (b + ((b * 7U) >> 5U));
+            if (r > 31U) r = 31U;
+            if (g > 63U) g = 63U;
+            if (b > 31U) b = 31U;
+        } else if (mode == 2U) {
+            r = (r * 5U) >> 3U;
+            g = (g * 4U) >> 3U;
+            b = (b * 3U) >> 3U;
+        }
+        fb_rgb565[i] = (uint16_t)((r << 11U) | (g << 5U) | b);
+    }
+}
+
 void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
                                    const jetkvm_screen_mac_telemetry_t *t)
 {
@@ -1356,6 +1459,7 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
         return;
     }
     s_clip_h = H;
+    s_trace_peak_mode = (t->trace_scale_mode == 1U);
     if (jetkvm_is_bambu_face(t->layout) || jetkvm_is_unraid_face(t->layout)) {
         jetkvm_screen_homelab_face_render(fb_rgb565, t);
     } else {
@@ -1392,6 +1496,7 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
             break;
         }
     }
+    s_trace_peak_mode = false;
 
     int8_t hdmi_s = t->port_status_set ? t->hdmi_state : -1;
     int8_t usb_s = t->port_status_set ? t->usb_state : -1;
@@ -1400,5 +1505,17 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
     if (issue == JETKVM_LINK_ISSUE_NONE && t->missing) {
         issue = JETKVM_LINK_ISSUE_OFFLINE;
     }
-    jetkvm_screen_port_bar_render(fb_rgb565, H, hdmi_s, usb_s, sess, issue);
+    bool show_port_bar = true;
+    if (t->port_bar_mode == 2U) {
+        show_port_bar = false;
+    } else if (t->port_bar_mode == 1U) {
+        show_port_bar = (issue != JETKVM_LINK_ISSUE_NONE) ||
+                        (hdmi_s == 0) || (usb_s == 0) || (sess > 0);
+    }
+    if (show_port_bar) {
+        jetkvm_screen_port_bar_render(fb_rgb565, H, hdmi_s, usb_s, sess, issue);
+    } else {
+        render_minimal_top_bar(fb_rgb565, t, issue);
+    }
+    apply_fb_contrast(fb_rgb565, W * H, t->contrast_mode);
 }

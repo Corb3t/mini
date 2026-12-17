@@ -44,7 +44,7 @@ static lv_obj_t icon_top, icon_bottom, dot_top, dot_bottom, track_obj, fill_obj;
 static lv_obj_t *top_icon = &icon_top, *bottom_icon = &icon_bottom, *top_dot = &dot_top,
     *bottom_dot = &dot_bottom, *track = &track_obj, *fill = &fill_obj;
 static lv_obj_t mark_obj, *qr_mark = &mark_obj;
-static bool access_point, qr_open;
+static bool access_point, qr_open, deck_open;
 static lv_obj_t *items[5];
 static lv_obj_t *hold_accept;
 static unsigned selection, item_count;
@@ -58,7 +58,7 @@ static struct { jetkvm_screen_button_t state; } s_buttons[2];
 static lv_obj_t *active_screen;
 /* The backlight level that the timers have left: lit, dimmed or dark. */
 static enum { LIT, DIMMED, DARK } backlight;
-static int wakes, menu_opens, view_cycles, back_loads, events, rpcs;
+static int wakes, menu_opens, view_cycles, deck_holds, deck_taps, back_loads, events, rpcs;
 static uint32_t held;
 
 static bool local_display_state(local_display_state_t *state)
@@ -70,8 +70,13 @@ static lv_obj_t *lv_screen_active(void) { return active_screen; }
 static bool wifi_setup_page(void) { return false; }
 static bool wifi_setup_hold(void) { return false; }
 static bool qr_view(void) { return qr_open; }
-static bool home(void) { return active_screen == &home_screen && !qr_open; }
+static bool deck_view(void) { return deck_open; }
+static bool home(void) { return active_screen == &home_screen && !qr_open && !deck_open; }
 static bool qr_offer(void) { return access_point && home(); }
+static bool deck_hold_eligible(void) { return pressed == BUTTON_BOTTOM && (deck_view() || (home() && !qr_offer())); }
+static void deck_hold_strip_show(bool holding) { (void)holding; }
+static void deck_hold_act(void) { deck_holds++; deck_open = !deck_open; }
+static bool deck_tap_act(int side) { deck_taps++; if (side == BUTTON_TOP) deck_open = false; return true; }
 static void jetkvm_screen_access_point_qr_show(bool shown) { qr_open = shown; }
 static void changed(void *event) { (void)event; }
 static void focus(void) {}
@@ -123,7 +128,7 @@ static void show(lv_obj_t *screen, lv_obj_t *first, lv_obj_t *second)
     hold_accept = NULL;
 }
 
-static void reset_counts(void) { wakes = menu_opens = view_cycles = back_loads = events = rpcs = 0; }
+static void reset_counts(void) { wakes = menu_opens = view_cycles = deck_holds = deck_taps = back_loads = events = rpcs = 0; }
 
 int main(void)
 {
@@ -255,6 +260,22 @@ int main(void)
     held = 0;
     buttons_release();
     assert(rpcs == 0 && events == 0 && selection == 1);
+
+    active_screen = &home_screen;
+    item_count = 0;
+    hold_accept = NULL;
+    deck_open = false;
+    reset_counts();
+    backlight = DARK;
+    press(BUTTON_BOTTOM, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100);
+    assert(wakes == 1 && !deck_open && deck_holds == 0 && view_cycles == 0);
+    backlight = DIMMED;
+    press(BUTTON_BOTTOM, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100);
+    assert(wakes == 2 && deck_open && deck_holds == 1 && view_cycles == 0);
+    press(BUTTON_BOTTOM, 50);
+    assert(deck_open && deck_taps == 1 && view_cycles == 0);
+    press(BUTTON_TOP, 50);
+    assert(!deck_open && deck_taps == 2 && menu_opens == 0);
 
     puts("Button press on a dark display or the HDMI preview only wakes it; on a dimmed display it wakes and acts: PASS");
     return 0;
