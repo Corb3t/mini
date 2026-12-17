@@ -211,8 +211,10 @@ final class LiveFleetCoordinator: ObservableObject {
     private var inFlightRefreshTask: InFlightFleetRefresh?
     private var inFlightDeviceRefreshes: [String: InFlightDeviceRefresh] = [:]
     private var popoverVisible = false
+    private var hasRegisteredPopoverWindow = false
     private var trackedWindows: [WeakWindowBox] = []
     private var occlusionObserver: NSObjectProtocol?
+    private var keyWindowObserver: NSObjectProtocol?
     private var screenSleepObserver: NSObjectProtocol?
 
     private init() {
@@ -229,7 +231,23 @@ final class LiveFleetCoordinator: ObservableObject {
                 self.broadcastVisibility(nowVisible)
                 guard self.isLiveModeActive, !self.isPollingPaused else { return }
                 if self.trackedWindows.contains(where: { $0.window === win && $0.isActivelyVisible }) {
-                    _ = await self.refreshNow(includeScreenshots: true, forceMetadata: false)
+                    _ = await self.refreshNow(includeScreenshots: true, forceMetadata: false, forceFresh: true)
+                }
+            }
+        }
+        keyWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let win = note.object as? NSWindow else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let nowVisible = self.hasActivelyVisibleSurface()
+                self.broadcastVisibility(nowVisible)
+                guard self.isLiveModeActive, !self.isPollingPaused else { return }
+                if self.trackedWindows.contains(where: { $0.window === win }) {
+                    _ = await self.refreshNow(includeScreenshots: true, forceMetadata: false, forceFresh: true)
                 }
             }
         }
@@ -244,7 +262,10 @@ final class LiveFleetCoordinator: ObservableObject {
         }
     }
 
-    func registerCommandCenterWindow(_ window: NSWindow) {
+    func registerCommandCenterWindow(_ window: NSWindow, isPopover: Bool = false) {
+        if isPopover {
+            hasRegisteredPopoverWindow = true
+        }
         trackedWindows.removeAll(where: { $0.window == nil || $0.window === window })
         trackedWindows.append(WeakWindowBox(window: window))
         broadcastVisibility(hasActivelyVisibleSurface())
@@ -261,12 +282,15 @@ final class LiveFleetCoordinator: ObservableObject {
         let active = hasActivelyVisibleSurface()
         broadcastVisibility(active)
         if visible && isLiveModeActive && !isPollingPaused {
-            Task { _ = await refreshNow(includeScreenshots: true, forceMetadata: false) }
+            Task { _ = await refreshNow(includeScreenshots: true, forceMetadata: false, forceFresh: true) }
         }
     }
 
     func hasActivelyVisibleSurface() -> Bool {
         trackedWindows.removeAll(where: { $0.window == nil })
+        if hasRegisteredPopoverWindow {
+            return trackedWindows.contains(where: \.isActivelyVisible)
+        }
         return popoverVisible || trackedWindows.contains(where: \.isActivelyVisible)
     }
 
@@ -1036,16 +1060,19 @@ final class LiveFleetCoordinator: ObservableObject {
     }
 
     @discardableResult
-    func refreshNow(onlyDeviceId: String? = nil, includeScreenshots: Bool = true, forceMetadata: Bool = false) async -> LiveRefreshSummary {
+    func refreshNow(onlyDeviceId: String? = nil, includeScreenshots: Bool = true, forceMetadata: Bool = false, forceFresh: Bool = false) async -> LiveRefreshSummary {
+        var forceAfterWait = forceFresh
         if let devId = onlyDeviceId {
             while let existing = inFlightDeviceRefreshes[devId] {
                 let res = await existing.task.value
                 if inFlightDeviceRefreshes[devId]?.runID == existing.runID {
                     inFlightDeviceRefreshes.removeValue(forKey: devId)
                 }
-                let needsUpgrade = (includeScreenshots && !existing.includeScreenshots)
+                let needsUpgrade = forceAfterWait
+                    || (includeScreenshots && !existing.includeScreenshots)
                     || (forceMetadata && !existing.forceMetadata)
                     || ((mutationEpoch[devId] ?? 0) != existing.startEpoch)
+                forceAfterWait = false
                 if !needsUpgrade {
                     return res
                 }
@@ -1075,9 +1102,11 @@ final class LiveFleetCoordinator: ObservableObject {
                 inFlightRefreshTask = nil
             }
             let currentSum = mutationEpoch.values.reduce(0, &+)
-            let needsUpgrade = (includeScreenshots && !existing.includeScreenshots)
+            let needsUpgrade = forceAfterWait
+                || (includeScreenshots && !existing.includeScreenshots)
                 || (forceMetadata && !existing.forceMetadata)
                 || (currentSum != existing.startEpochSum)
+            forceAfterWait = false
             if !needsUpgrade {
                 return summary
             }
