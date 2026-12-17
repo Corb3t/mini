@@ -199,6 +199,7 @@ final class LiveFleetCoordinator: ObservableObject {
     private var activeDeskHubURL: URL?
     private var rttHistoryByDevice: [String: [Int]] = [:]
     private var mcpHistoryByDevice: [String: [Int]] = [:]
+    private var netHistoryByDevice: [String: [Int]] = [:]
     private struct InFlightDeviceRefresh {
         let runID: UUID
         let task: Task<LiveRefreshSummary, Never>
@@ -887,6 +888,33 @@ final class LiveFleetCoordinator: ObservableObject {
         return "\(max(1, mins))m"
     }
 
+    private static func formatRateBps(_ bps: Int?) -> String {
+        guard let raw = bps, raw > 0 else { return "0 B/s" }
+        if raw < 1024 { return "\(raw) B/s" }
+        if raw < 1024 * 1024 {
+            let kb = Double(raw) / 1024.0
+            return kb < 10.0 ? String(format: "%.1f KB/s", kb) : "\(Int(kb.rounded())) KB/s"
+        }
+        let mbps = (Double(raw) * 8.0) / 1_000_000.0
+        return mbps < 10.0 ? String(format: "%.1f Mbps", mbps) : "\(Int(mbps.rounded())) Mbps"
+    }
+
+    private static func formatResetReason(_ raw: String?) -> String {
+        let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.isEmpty { return "Normal" }
+        if s.contains("power") { return "Power-on" }
+        if s.contains("sw") || s.contains("soft") { return "Software" }
+        if s.contains("wdt") || s.contains("watch") { return "Watchdog" }
+        if s.contains("brown") { return "Brownout" }
+        if s.contains("panic") { return "Panic" }
+        return String(s.prefix(14))
+    }
+
+    private static func throughputBarHeight(bps: Int) -> Int {
+        if bps <= 0 { return 10 }
+        return min(100, max(14, Int((log10(Double(max(100, bps))) - 2.0) * 18.0) + 14))
+    }
+
     private func resolveLiveDataPoint(
         _ pointId: String,
         for dev: LiveDeviceUIModel,
@@ -900,11 +928,15 @@ final class LiveFleetCoordinator: ObservableObject {
             guard let card else {
                 return (face.capitalized, "--", 4, [], dev.name)
             }
+            if parts[2] == "tag", let tagVal = card.statusTag, !tagVal.isEmpty {
+                return (face == "spools" ? "AMS RH" : "Status", tagVal, card.tone, card.bars, card.title)
+            }
             if parts[2] == "value" {
                 return (card.title, card.value, card.tone, card.bars, card.title)
             }
-            if parts[2] == "row", parts.count >= 4, let rIdx = Int(parts[3]), card.rows.indices.contains(rIdx) {
-                let pair = card.rows[rIdx]
+            let rowSource = (card.allRows?.isEmpty == false) ? card.allRows! : card.rows
+            if parts[2] == "row", parts.count >= 4, let rIdx = Int(parts[3]), rowSource.indices.contains(rIdx) {
+                let pair = rowSource[rIdx]
                 let k = pair.first ?? face.capitalized
                 let v = pair.count > 1 ? pair[1] : "--"
                 return (k, v, card.tone, card.bars, card.title)
@@ -914,6 +946,9 @@ final class LiveFleetCoordinator: ObservableObject {
 
         let rttBars = snap?.rttHistory ?? dev.rttHistory
         let mcpBars = snap?.mcpHistory ?? dev.mcpHistory
+        let netBars = snap?.netHistory ?? dev.netHistory
+        let txBps = snap?.netTxBps ?? dev.netTxBps ?? 0
+        let rxBps = snap?.netRxBps ?? dev.netRxBps ?? 0
         let field = parts.count >= 2 ? parts[1] : pointId
         switch field {
         case "res":
@@ -933,6 +968,32 @@ final class LiveFleetCoordinator: ObservableObject {
         case "path":
             let p = dev.relay ? "Relay \(dev.relayCode ?? "")".trimmingCharacters(in: .whitespaces) : "Direct UDP"
             return ("Path", p, dev.relay ? 4 : 2, rttBars, dev.name)
+        case "net":
+            return ("Traffic", Self.formatRateBps(txBps + rxBps), 2, netBars, dev.name)
+        case "tx":
+            return ("TX Rate", Self.formatRateBps(txBps), 2, netBars, dev.name)
+        case "rx":
+            return ("RX Rate", Self.formatRateBps(rxBps), 2, netBars, dev.name)
+        case "jiggler":
+            let on = snap?.jigglerEnabled ?? dev.jigglerEnabled
+            return ("Jiggler", on ? "Active" : "Off", on ? 1 : 2, rttBars, dev.name)
+        case "os":
+            let conn = snap?.osServicesConnected ?? dev.osServicesConnected
+            let ver = snap?.osServicesVersion ?? dev.osServicesVersion ?? "On"
+            return ("OS Svc", conn ? String("v\(ver)".prefix(16)) : "Off", conn ? 1 : 2, rttBars, dev.name)
+        case "media":
+            let items = snap?.media ?? dev.media
+            if let m = items.first(where: { $0.mounted }) {
+                return ("Media", String(m.filename.prefix(16)), 3, [], dev.name)
+            }
+            return ("Media", items.isEmpty ? "None" : "\(items.count) on SD", 2, [], dev.name)
+        case "display":
+            let bl = snap?.backlightBrightness ?? dev.backlightBrightness ?? 35
+            let rot = snap?.displayRotation ?? dev.displayRotation ?? "270"
+            let blStr = bl == 0 ? "Off" : "BL \(bl)"
+            return ("Display", "\(blStr) · \(rot)°", 2, [], dev.name)
+        case "reset":
+            return ("Boot", Self.formatResetReason(snap?.resetReason ?? dev.resetReason), 1, [], dev.name)
         case "lan":
             return ("LAN IP", snap?.lanIP ?? dev.lanIP ?? dev.ip, 2, rttBars, dev.name)
         case "tsip":
@@ -1003,6 +1064,8 @@ final class LiveFleetCoordinator: ObservableObject {
             bars = deskHubCards[face]?.bars ?? primary.bars
         } else if recipe.sparkSource == "kvm:rtt" {
             bars = snap?.rttHistory ?? dev.rttHistory
+        } else if recipe.sparkSource == "kvm:net" {
+            bars = snap?.netHistory ?? dev.netHistory
         } else if recipe.sparkSource == "kvm:mcp" {
             bars = snap?.mcpHistory ?? dev.mcpHistory
         } else {
@@ -1049,6 +1112,32 @@ final class LiveFleetCoordinator: ObservableObject {
         toneOverride: Int?
     ) -> DeskCardWidget {
         let trimmedTitle = (titleOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if faceId == "health" {
+            let up = Self.formatCompactUptime(snap?.uptimeSeconds ?? dev.uptimeSeconds)
+            let txBps = snap?.netTxBps ?? dev.netTxBps ?? 0
+            let rxBps = snap?.netRxBps ?? dev.netRxBps ?? 0
+            let netStr = Self.formatRateBps(txBps + rxBps)
+            let linkPt = resolveLiveDataPoint("kvm:wifi", for: dev, snap: snap)
+            let auditPt = resolveLiveDataPoint("kvm:audit", for: dev, snap: snap)
+            let netBars = snap?.netHistory ?? dev.netHistory
+            let tone = (toneOverride != nil && (1...5).contains(toneOverride!)) ? toneOverride! : 1
+            return DeskCardWidget(
+                title: trimmedTitle.isEmpty ? "\(dev.name) Health" : trimmedTitle,
+                tag: "LIVE",
+                value: String(up.prefix(18)),
+                tone: tone,
+                bars: netBars,
+                rows: [
+                    ["Traffic", String(netStr.prefix(16))],
+                    [linkPt?.label ?? "Link", String((linkPt?.value ?? "Ethernet").prefix(16))],
+                    [auditPt?.label ?? "Audit SD", String((auditPt?.value ?? "No SD").prefix(16))]
+                ],
+                ttlSec: 120,
+                ageSec: 0,
+                mode: "ondevice",
+                faceId: "health"
+            )
+        }
         if faceId == "mcp" {
             let agents = snap?.liveAgents ?? dev.liveAgents
             let count = agents.count
@@ -1177,9 +1266,23 @@ final class LiveFleetCoordinator: ObservableObject {
                     continue
                 }
                 var parsedCards: [String: DeskCardWidget] = [:]
+                let liveFacesObj = root["live_faces"] as? [String: [String: Any]] ?? [:]
                 if let cardsObj = root["cards"] as? [String: [String: Any]] {
                     for (fid, cDict) in cardsObj {
-                        if let w = Self.parseDeskCardDict(cDict, mode: "deskhub", faceId: fid) {
+                        if var w = Self.parseDeskCardDict(cDict, mode: "deskhub", faceId: fid) {
+                            if let lf = liveFacesObj[fid] {
+                                if let fArr = lf["fields"] as? [[Any]] {
+                                    let extended: [[String]] = fArr.prefix(6).compactMap { pair in
+                                        guard pair.count >= 2 else { return nil }
+                                        return ["\(pair[0])", "\(pair[1])"]
+                                    }
+                                    if !extended.isEmpty { w.allRows = extended }
+                                }
+                                if let rawTag = (lf["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   !rawTag.isEmpty, rawTag.uppercased() != "LIVE", rawTag.uppercased() != "SIM" {
+                                    w.statusTag = rawTag
+                                }
+                            }
                             parsedCards[fid] = w
                         }
                     }
@@ -1559,6 +1662,14 @@ final class LiveFleetCoordinator: ObservableObject {
         return NSWorkspace.shared.open(sshURL)
     }
 
+    private func hasCommandCenterDrivenWidgets() -> Bool {
+        devices.contains { dev in
+            guard dev.tailscaleOnline else { return false }
+            let mode = overrides[dev.id]?.widgetMode
+            return mode == "ondevice" || mode == "composite"
+        }
+    }
+
     private func ensurePollLoopRunning() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
@@ -1570,6 +1681,8 @@ final class LiveFleetCoordinator: ObservableObject {
                 tick += 1
                 if self.hasActivelyVisibleSurface() && !self.isPollingPaused {
                     _ = await self.refreshNow(includeScreenshots: true, forceMetadata: tick % 14 == 0)
+                } else if !self.isPollingPaused && self.hasCommandCenterDrivenWidgets() && tick % 6 == 0 {
+                    _ = await self.refreshNow(includeScreenshots: false, forceMetadata: tick % 24 == 0)
                 } else if tick % 4 == 0 {
                     await self.refreshTailscaleOnly()
                 }
@@ -1756,8 +1869,14 @@ final class LiveFleetCoordinator: ObservableObject {
                 mcpHist.append(min(100, max(12, merged.liveAgents.count * 32 + 12)))
                 if mcpHist.count > 16 { mcpHist = Array(mcpHist.suffix(16)) }
                 mcpHistoryByDevice[out.id] = mcpHist
+                let totalBps = max(0, (merged.netTxBps ?? 0) + (merged.netRxBps ?? 0))
+                var netHist = netHistoryByDevice[out.id] ?? []
+                netHist.append(Self.throughputBarHeight(bps: totalBps))
+                if netHist.count > 16 { netHist = Array(netHist.suffix(16)) }
+                netHistoryByDevice[out.id] = netHist
                 merged.rttHistory = rttHistoryByDevice[out.id] ?? []
                 merged.mcpHistory = mcpHist
+                merged.netHistory = netHist
                 pollSnapshots[out.id] = merged
             }
         }
@@ -1765,6 +1884,7 @@ final class LiveFleetCoordinator: ObservableObject {
             var snap = pollSnapshots[dev.id] ?? LiveDevicePollSnapshot()
             snap.rttHistory = rttHistoryByDevice[dev.id] ?? snap.rttHistory
             snap.mcpHistory = mcpHistoryByDevice[dev.id] ?? snap.mcpHistory
+            snap.netHistory = netHistoryByDevice[dev.id] ?? snap.netHistory
             let ov = overrides[dev.id]
             let wMode = ov?.widgetMode
             let wFace = ov?.widgetFaceId ?? "auto"

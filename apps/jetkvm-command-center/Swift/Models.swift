@@ -141,11 +141,16 @@ enum PureMenuBarRules {
     }
 
     static func isInternalDaemonAgentName(_ name: String) -> Bool {
-        let low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return low == "jetkvmcommandcenter"
-            || low == "command-center"
-            || low == "jetkvm-desk-hub"
-            || low == "desk-hub"
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let base = trimmed.split(whereSeparator: { $0 == "/" || $0 == " " }).first.map(String.init) ?? trimmed
+        let norm = base.lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+        return norm == "jetkvmcommandcenter"
+            || norm == "commandcenter"
+            || norm == "jetkvmdeskhub"
+            || norm == "deskhub"
     }
 
     static func isBackgroundDisplayOrTelemetryActor(
@@ -159,6 +164,9 @@ enum PureMenuBarRules {
         if isInternalDaemonAgentName(agent) { return true }
         let lowAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowAction == "display_card" || lowAction.hasPrefix("updated desk hub") {
+            return true
+        }
+        if ownReadMethods.contains(action) && (isInternalDaemonAgentName(agent) || isInternalDaemonAgentName(token)) {
             return true
         }
         if agent.isEmpty && token.caseInsensitiveCompare("command-center") == .orderedSame && ownReadMethods.contains(action) {
@@ -406,6 +414,8 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
     var ageSec: Int
     var mode: String?
     var faceId: String?
+    var allRows: [[String]]?
+    var statusTag: String?
 
     func clampedWirePayload(activate: Bool) -> [String: Any] {
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
@@ -572,6 +582,9 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var auditCardAvailable: Bool = false
     var auditChainIntact: Bool?
     var auditVerifiedLines: Int?
+    var auditFileBytes: Int?
+    var netTxBps: Int?
+    var netRxBps: Int?
     var auditEvents: [LiveAuditEvent] = []
     var wolDevices: [LiveWOLDevice] = []
     var tokenRole: String?
@@ -587,6 +600,7 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var deskCard: DeskCardWidget?
     var rttHistory: [Int] = []
     var mcpHistory: [Int] = []
+    var netHistory: [Int] = []
     var screenshotDataURL: String?
     var screenshotWidth: Int?
     var screenshotHeight: Int?
@@ -643,6 +657,9 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var auditCardAvailable: Bool
     var auditChainIntact: Bool?
     var auditVerifiedLines: Int?
+    var auditFileBytes: Int?
+    var netTxBps: Int?
+    var netRxBps: Int?
     var wolDevices: [LiveWOLDevice]
     var host: String
     var baseURL: String
@@ -678,6 +695,7 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var deskCard: DeskCardWidget?
     var rttHistory: [Int]
     var mcpHistory: [Int]
+    var netHistory: [Int]
     var media: [LiveMediaItem]
     var ladder: [LiveLadderTier]
     var isLive: Bool
@@ -844,6 +862,9 @@ enum PureLiveProjection {
             auditCardAvailable: snap?.auditCardAvailable ?? false,
             auditChainIntact: snap?.auditChainIntact,
             auditVerifiedLines: snap?.auditVerifiedLines,
+            auditFileBytes: snap?.auditFileBytes,
+            netTxBps: snap?.netTxBps,
+            netRxBps: snap?.netRxBps,
             wolDevices: snap?.wolDevices ?? [],
             host: host,
             baseURL: baseURL,
@@ -879,6 +900,7 @@ enum PureLiveProjection {
             deskCard: activeCard,
             rttHistory: snap?.rttHistory ?? [],
             mcpHistory: snap?.mcpHistory ?? [],
+            netHistory: snap?.netHistory ?? [],
             media: snap?.media ?? [],
             ladder: ladder,
             isLive: true

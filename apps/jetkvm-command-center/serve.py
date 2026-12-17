@@ -11,6 +11,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -54,6 +55,78 @@ def _extract_token_or_op_ref(raw: str) -> str:
         return trimmed
     m = re.search(r"\bjk_[A-Za-z0-9_-]{8,}\b", trimmed)
     return m.group(0) if m else trimmed
+
+
+_OWN_READ_METHODS = {
+    "getDeviceHealth", "getActivityState", "getAuditLedger", "getVideoState",
+    "getUSBState", "getKeyDownState", "getKeyboardLedState", "getLocalVersion",
+    "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
+    "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
+    "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
+    "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+    "listStorageFiles", "getStorageMount", "screenshot", "display_card",
+}
+
+
+def _is_internal_daemon_agent(name: str) -> bool:
+    trimmed = str(name or "").strip()
+    if not trimmed:
+        return False
+    base = re.split(r"[/\s]", trimmed, maxsplit=1)[0]
+    norm = base.lower().replace("-", "").replace("_", "")
+    return norm in ("jetkvmcommandcenter", "commandcenter", "jetkvmdeskhub", "deskhub")
+
+
+def _is_background_actor(agent: str, token: str, action: str, is_input: bool) -> bool:
+    if is_input:
+        return False
+    if _is_internal_daemon_agent(agent):
+        return True
+    low_act = str(action or "").strip().lower()
+    if low_act == "display_card" or low_act.startswith("updated desk hub"):
+        return True
+    if action in _OWN_READ_METHODS and (_is_internal_daemon_agent(agent) or _is_internal_daemon_agent(token)):
+        return True
+    return False
+
+
+def _format_rate_bps(bps: object) -> str:
+    try:
+        raw = int(bps or 0)
+    except Exception:
+        raw = 0
+    if raw <= 0:
+        return "0 B/s"
+    if raw < 1024:
+        return f"{raw} B/s"
+    if raw < 1024 * 1024:
+        kb = raw / 1024.0
+        return f"{kb:.1f} KB/s" if kb < 10.0 else f"{int(round(kb))} KB/s"
+    mbps = (raw * 8.0) / 1_000_000.0
+    return f"{mbps:.1f} Mbps" if mbps < 10.0 else f"{int(round(mbps))} Mbps"
+
+
+def _format_reset_reason(raw: object) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return "Normal"
+    if "power" in s:
+        return "Power-on"
+    if "sw" in s or "soft" in s:
+        return "Software"
+    if "wdt" in s or "watch" in s:
+        return "Watchdog"
+    if "brown" in s:
+        return "Brownout"
+    if "panic" in s:
+        return "Panic"
+    return s[:14]
+
+
+def _throughput_bar_height(bps: int) -> int:
+    if bps <= 0:
+        return 10
+    return min(100, max(14, int((math.log10(max(100, bps)) - 2.0) * 18.0) + 14))
 
 
 def format_bytes(size: int) -> str:
@@ -702,6 +775,19 @@ class JetKVMDeviceSession:
         self._os_video_enabled_setting = False
         self._os_capture_display: str | None = None
         self._media: list[dict] = []
+        self._uptime_seconds: int | None = None
+        self._reset_reason: str | None = None
+        self._live_agents: list[dict] = []
+        self._last_agent_name: str | None = None
+        self._last_model_name: str | None = None
+        self._audit_card_available = False
+        self._audit_chain_intact: bool | None = None
+        self._audit_verified_lines: int | None = None
+        self._audit_file_bytes: int | None = None
+        self._net_tx_bps: int | None = None
+        self._net_rx_bps: int | None = None
+        self._supports_device_health: bool | None = None
+        self._supports_activity_state: bool | None = None
         self._last_meta_refresh = 0.0
 
     def invalidate_static_cache(self) -> None:
@@ -740,6 +826,19 @@ class JetKVMDeviceSession:
         self._os_video_enabled_setting = False
         self._os_capture_display = None
         self._media = []
+        self._uptime_seconds = None
+        self._reset_reason = None
+        self._live_agents = []
+        self._last_agent_name = None
+        self._last_model_name = None
+        self._audit_card_available = False
+        self._audit_chain_intact = None
+        self._audit_verified_lines = None
+        self._audit_file_bytes = None
+        self._net_tx_bps = None
+        self._net_rx_bps = None
+        self._supports_device_health = None
+        self._supports_activity_state = None
         self._last_meta_refresh = 0.0
 
     def _http_request(
@@ -751,7 +850,11 @@ class JetKVMDeviceSession:
         timeout: float = 11.0,
     ) -> tuple[int, dict[str, str], bytes, str | None]:
         url = f"{self.base_url}{path}"
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "JetKVMCommandCenter/2.2 (WebUI)",
+            "X-JetKVM-Agent": "jetkvm-command-center",
+        }
         body_bytes = None
         if json_body is not None:
             headers["Content-Type"] = "application/json"
@@ -964,6 +1067,73 @@ class JetKVMDeviceSession:
             if ok_usb and isinstance(usb_val, str):
                 snap["usbState"] = usb_val
 
+            if self._supports_device_health is not False:
+                ok_h, h_val, h_err = self._call_rpc_unlocked("getDeviceHealth", token)
+                if ok_h and isinstance(h_val, dict):
+                    self._supports_device_health = True
+                    up = h_val.get("uptimeSeconds")
+                    self._uptime_seconds = int(up) if isinstance(up, (int, float)) else None
+                    rr = h_val.get("resetReason")
+                    self._reset_reason = str(rr) if isinstance(rr, str) else None
+                    rssi = h_val.get("wifiRssi")
+                    if isinstance(rssi, (int, float)):
+                        self._wifi_rssi = int(rssi)
+                        self._wifi_connected = True
+                elif h_err and h_err.get("rpcCode") == -32601:
+                    self._supports_device_health = False
+
+            if self._supports_activity_state is not False:
+                ok_act, act_val, act_err = self._call_rpc_unlocked("getActivityState", token, {"lite": True})
+                if ok_act and isinstance(act_val, dict):
+                    self._supports_activity_state = True
+                    la = act_val.get("lastAgent")
+                    if isinstance(la, str) and la:
+                        if _is_internal_daemon_agent(la):
+                            self._last_agent_name = None
+                            self._last_model_name = None
+                        else:
+                            self._last_agent_name = la
+                            lm = act_val.get("lastModel")
+                            self._last_model_name = str(lm) if isinstance(lm, str) else None
+                    net = act_val.get("network")
+                    if isinstance(net, dict):
+                        tx = net.get("txBps")
+                        rx = net.get("rxBps")
+                        self._net_tx_bps = int(tx) if isinstance(tx, (int, float)) else None
+                        self._net_rx_bps = int(rx) if isinstance(rx, (int, float)) else None
+                    sa = act_val.get("storageAudit")
+                    if isinstance(sa, dict):
+                        self._audit_card_available = bool(sa.get("cardAvailable", False))
+                        fb = sa.get("fileBytes")
+                        self._audit_file_bytes = int(fb) if isinstance(fb, (int, float)) else None
+                    parsed_agents: list[dict] = []
+                    for item in act_val.get("agents") or []:
+                        if not isinstance(item, dict):
+                            continue
+                        ag = str(item.get("agent") or "")
+                        tok_n = str(item.get("token") or "")
+                        act_n = str(item.get("action") or "")
+                        is_inp = bool(item.get("input", False))
+                        if _is_background_actor(ag, tok_n, act_n, is_inp):
+                            continue
+                        name = ag or tok_n
+                        if not name:
+                            continue
+                        parsed_agents.append(
+                            {
+                                "agent": name,
+                                "model": str(item.get("model") or ""),
+                                "role": str(item.get("role") or "View"),
+                                "action": act_n,
+                                "inFlight": bool(item.get("inFlight", False)),
+                                "isInput": is_inp,
+                            }
+                        )
+                    self._live_agents = parsed_agents
+                elif act_err and act_err.get("rpcCode") == -32601:
+                    self._supports_activity_state = False
+                    self._live_agents = []
+
             now = time.monotonic()
             if force_metadata or self._role is None or (now - self._last_meta_refresh) > 15.0:
                 if self._role is None:
@@ -971,7 +1141,11 @@ class JetKVMDeviceSession:
                 if force_metadata or self._firmware is None:
                     ok_v, ver_val, _ = self._call_rpc_unlocked("getLocalVersion", token)
                     if ok_v and isinstance(ver_val, dict):
-                        self._firmware = ver_val.get("appVersion") or ver_val.get("systemVersion")
+                        fw = ver_val.get("appVersion") or ver_val.get("systemVersion")
+                        if fw != self._firmware:
+                            self._supports_device_health = None
+                            self._supports_activity_state = None
+                        self._firmware = fw
                         self._sku = ver_val.get("sku")
                 if self._device_id is None:
                     ok_id, id_val, _ = self._call_rpc_unlocked("getDeviceID", token)
@@ -1049,6 +1223,17 @@ class JetKVMDeviceSession:
                     if ok_os and isinstance(os_val, dict):
                         self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
                         self._os_capture_display = os_val.get("capture_display")
+                    if self._supports_activity_state is True:
+                        ok_led, led_val, _ = self._call_rpc_unlocked("getAuditLedger", token, {"limit": 10})
+                        if ok_led and isinstance(led_val, dict):
+                            chain = led_val.get("chain")
+                            if isinstance(chain, dict):
+                                if isinstance(chain.get("chainIntact"), bool):
+                                    self._audit_chain_intact = chain["chainIntact"]
+                                vl = chain.get("verifiedLines")
+                                self._audit_verified_lines = int(vl) if isinstance(vl, (int, float)) else None
+                                if isinstance(chain.get("cardAvailable"), bool):
+                                    self._audit_card_available = chain["cardAvailable"]
                 self._media = self._fetch_storage_media_unlocked(token)
                 self._last_meta_refresh = now
 
@@ -1140,6 +1325,17 @@ class JetKVMDeviceSession:
         snap["osServicesVideoEnabledSetting"] = self._os_video_enabled_setting
         snap["osServicesCaptureDisplay"] = self._os_capture_display
         snap["media"] = list(self._media)
+        snap["uptimeSeconds"] = self._uptime_seconds
+        snap["resetReason"] = self._reset_reason
+        snap["liveAgents"] = list(self._live_agents)
+        snap["lastAgentName"] = self._last_agent_name
+        snap["lastModelName"] = self._last_model_name
+        snap["auditCardAvailable"] = self._audit_card_available
+        snap["auditChainIntact"] = self._audit_chain_intact
+        snap["auditVerifiedLines"] = self._audit_verified_lines
+        snap["auditFileBytes"] = self._audit_file_bytes
+        snap["netTxBps"] = self._net_tx_bps
+        snap["netRxBps"] = self._net_rx_bps
         return snap
 
     def press_shortcut(self, keys: str, token: str) -> dict:
@@ -1631,6 +1827,7 @@ class LiveFleetHub:
         self.active_desk_hub_url: str | None = None
         self.rtt_history_by_device: dict[str, list[int]] = {}
         self.mcp_history_by_device: dict[str, list[int]] = {}
+        self.net_history_by_device: dict[str, list[int]] = {}
         self.devices: list[dict] = []
         self.polling_paused = False
 
@@ -1937,9 +2134,17 @@ class LiveFleetHub:
             card = (self._active_desk_hub_card(dev) if parts[1] == "auto" else None) or self.desk_hub_cards.get(face)
             if not card:
                 return {"label": face.capitalize(), "value": "--", "tone": 4, "bars": [], "sourceTitle": str(dev.get("name") or "Mini")}
+            if parts[2] == "tag" and card.get("statusTag"):
+                return {
+                    "label": "AMS RH" if face == "spools" else "Status",
+                    "value": str(card["statusTag"]),
+                    "tone": int(card.get("tone", 2)),
+                    "bars": list(card.get("bars") or []),
+                    "sourceTitle": str(card.get("title") or dev.get("name") or "Mini"),
+                }
             if parts[2] == "row" and len(parts) >= 4 and parts[3].isdigit():
                 ridx = int(parts[3])
-                rows = card.get("rows") or []
+                rows = card.get("allRows") or card.get("rows") or []
                 if 0 <= ridx < len(rows) and len(rows[ridx]) >= 2:
                     return {
                         "label": str(rows[ridx][0]),
@@ -1958,6 +2163,9 @@ class LiveFleetHub:
 
         rtt_bars = list(snap.get("rttHistory") or dev.get("rttHistory") or [])
         mcp_bars = list(snap.get("mcpHistory") or dev.get("mcpHistory") or [])
+        net_bars = list(snap.get("netHistory") or dev.get("netHistory") or [])
+        tx_bps = int(snap.get("netTxBps") if snap.get("netTxBps") is not None else (dev.get("netTxBps") or 0))
+        rx_bps = int(snap.get("netRxBps") if snap.get("netRxBps") is not None else (dev.get("netRxBps") or 0))
         field = parts[1] if len(parts) >= 2 else pid
         dev_name = str(dev.get("name") or "JetKVM Mini")
         if field == "res":
@@ -1971,11 +2179,37 @@ class LiveFleetHub:
             ready = u.lower() == "configured"
             return {"label": "USB HID", "value": "HID ready" if ready else u, "tone": 1 if ready else 4, "bars": rtt_bars, "sourceTitle": dev_name}
         if field == "rtt":
-            rtt = int(snap.get("latency") or dev.get("latency") or 0)
+            rtt = int(snap.get("latencyMs") or snap.get("latency") or dev.get("latency") or 0)
             return {"label": "Tailscale", "value": f"{rtt} ms" if rtt > 0 else "Direct", "tone": 4 if rtt >= 80 else 2, "bars": rtt_bars, "sourceTitle": dev_name}
         if field == "path":
             path = f"Relay {dev['relayCode']}".strip() if dev.get("relay") and dev.get("relayCode") else "Direct UDP"
             return {"label": "Path", "value": path, "tone": 4 if dev.get("relay") else 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "net":
+            return {"label": "Traffic", "value": _format_rate_bps(tx_bps + rx_bps), "tone": 2, "bars": net_bars, "sourceTitle": dev_name}
+        if field == "tx":
+            return {"label": "TX Rate", "value": _format_rate_bps(tx_bps), "tone": 2, "bars": net_bars, "sourceTitle": dev_name}
+        if field == "rx":
+            return {"label": "RX Rate", "value": _format_rate_bps(rx_bps), "tone": 2, "bars": net_bars, "sourceTitle": dev_name}
+        if field == "jiggler":
+            on = bool(snap.get("jigglerEnabled") if "jigglerEnabled" in snap else dev.get("jigglerEnabled"))
+            return {"label": "Jiggler", "value": "Active" if on else "Off", "tone": 1 if on else 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "os":
+            conn = bool(snap.get("osServicesConnected") if "osServicesConnected" in snap else dev.get("osServicesConnected"))
+            ver = str(snap.get("osServicesVersion") or dev.get("osServicesVersion") or "On")
+            return {"label": "OS Svc", "value": f"v{ver}"[:16] if conn else "Off", "tone": 1 if conn else 2, "bars": rtt_bars, "sourceTitle": dev_name}
+        if field == "media":
+            items = snap.get("media") if "media" in snap else (dev.get("media") or [])
+            mounted = next((m for m in items if isinstance(m, dict) and m.get("mounted")), None)
+            if mounted:
+                return {"label": "Media", "value": str(mounted.get("filename") or "Mounted")[:16], "tone": 3, "bars": [], "sourceTitle": dev_name}
+            return {"label": "Media", "value": f"{len(items)} on SD" if items else "None", "tone": 2, "bars": [], "sourceTitle": dev_name}
+        if field == "display":
+            bl = int(snap.get("backlightBrightness") if snap.get("backlightBrightness") is not None else (dev.get("backlightBrightness") if dev.get("backlightBrightness") is not None else 35))
+            rot = str(snap.get("displayRotation") or dev.get("displayRotation") or "270")
+            bl_str = "Off" if bl == 0 else f"BL {bl}"
+            return {"label": "Display", "value": f"{bl_str} · {rot}°", "tone": 2, "bars": [], "sourceTitle": dev_name}
+        if field == "reset":
+            return {"label": "Boot", "value": _format_reset_reason(snap.get("resetReason") or dev.get("resetReason")), "tone": 1, "bars": [], "sourceTitle": dev_name}
         if field == "lan":
             return {"label": "LAN IP", "value": str(snap.get("lanIP") or dev.get("lanIP") or dev.get("ip") or "--"), "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
         if field == "tsip":
@@ -2044,6 +2278,8 @@ class LiveFleetHub:
             bars = list((self.desk_hub_cards.get(face) or {}).get("bars") or primary["bars"])
         elif spark == "kvm:rtt":
             bars = list(snap.get("rttHistory") or dev.get("rttHistory") or [])
+        elif spark == "kvm:net":
+            bars = list(snap.get("netHistory") or dev.get("netHistory") or [])
         elif spark == "kvm:mcp":
             bars = list(snap.get("mcpHistory") or dev.get("mcpHistory") or [])
         else:
@@ -2081,6 +2317,34 @@ class LiveFleetHub:
         tone_override: int | None = None,
     ) -> dict:
         title_ov = (title_override or "").strip()[:24]
+        if face_id == "health":
+            up = LiveFleetHub._format_compact_uptime(snap.get("uptimeSeconds") if snap.get("uptimeSeconds") is not None else dev.get("uptimeSeconds"))
+            tx_bps = int(snap.get("netTxBps") if snap.get("netTxBps") is not None else (dev.get("netTxBps") or 0))
+            rx_bps = int(snap.get("netRxBps") if snap.get("netRxBps") is not None else (dev.get("netRxBps") or 0))
+            net_str = _format_rate_bps(tx_bps + rx_bps)
+            if snap.get("wifiConnected") or dev.get("wifiConnected"):
+                ssid = str(snap.get("wifiSSID") or dev.get("wifiSSID") or "Wi-Fi")
+                rssi = snap.get("wifiRSSI") if snap.get("wifiRSSI") is not None else dev.get("wifiRSSI")
+                link_lbl, link_val = "Wi-Fi", f"{ssid} {rssi}dB" if rssi is not None else ssid
+            else:
+                link_lbl, link_val = "Link", str(snap.get("networkInterface") or dev.get("networkInterface") or "Ethernet")
+            intact = snap.get("auditChainIntact") if "auditChainIntact" in snap else dev.get("auditChainIntact")
+            avail = bool(snap.get("auditCardAvailable") or dev.get("auditCardAvailable"))
+            audit_val = "Verified" if intact is True else ("Unverified" if avail else "No SD")
+            tone = tone_override if (tone_override and 1 <= tone_override <= 5) else 1
+            net_bars = list(snap.get("netHistory") or dev.get("netHistory") or [])
+            return {
+                "title": title_ov or f"{dev.get('name', 'Mini')} Health"[:24],
+                "tag": "LIVE",
+                "value": up[:18],
+                "tone": tone,
+                "bars": net_bars[-16:],
+                "rows": [["Traffic", net_str[:16]], [link_lbl, link_val[:16]], ["Audit SD", audit_val[:16]]],
+                "ttlSec": 120,
+                "ageSec": 0,
+                "mode": "ondevice",
+                "faceId": "health",
+            }
         if face_id == "mcp":
             agents = snap.get("liveAgents") or dev.get("liveAgents") or []
             count = len(agents) if isinstance(agents, list) else 0
@@ -2106,7 +2370,7 @@ class LiveFleetHub:
         res = str(snap.get("resolutionLabel") or dev.get("resolutionLabel") or "No HDMI")[:18]
         usb_raw = str(snap.get("usbState") or dev.get("usbState") or "Unknown")
         usb = "HID ready" if usb_raw.lower() == "configured" else usb_raw[:16]
-        rtt = int(snap.get("latency") or dev.get("latency") or 0)
+        rtt = int(snap.get("latencyMs") or snap.get("latency") or dev.get("latency") or 0)
         rtt_str = f"{rtt} ms" if rtt > 0 else "Direct"
         path_str = f"Relay {dev['relayCode']}" if dev.get("relay") and dev.get("relayCode") else "Direct UDP"
         link_ok = res not in ("No HDMI", "—", "")
@@ -2140,10 +2404,25 @@ class LiveFleetHub:
                 if not isinstance(root, dict):
                     continue
                 cards_raw = root.get("cards") if isinstance(root.get("cards"), dict) else {}
+                live_faces_raw = root.get("live_faces") if isinstance(root.get("live_faces"), dict) else {}
                 parsed_cards: dict[str, dict] = {}
                 for fid, cdict in cards_raw.items():
                     norm = self._normalize_card_model(cdict, mode="deskhub", face_id=str(fid))
                     if norm:
+                        lf = live_faces_raw.get(str(fid))
+                        if isinstance(lf, dict):
+                            fields = lf.get("fields")
+                            if isinstance(fields, list):
+                                ext_rows = [
+                                    [str(p[0]), str(p[1])]
+                                    for p in fields[:6]
+                                    if isinstance(p, (list, tuple)) and len(p) >= 2
+                                ]
+                                if ext_rows:
+                                    norm["allRows"] = ext_rows
+                            raw_tag = str(lf.get("tag") or "").strip()
+                            if raw_tag and raw_tag.upper() not in ("LIVE", "SIM"):
+                                norm["statusTag"] = raw_tag
                         parsed_cards[str(fid)] = norm
                 parsed_targets: dict[str, dict] = {}
                 parsed_labels: dict[str, str] = {}
@@ -2294,7 +2573,7 @@ class LiveFleetHub:
                             if snap.get("screenshotDataURL") is None and prev:
                                 snap["screenshotDataURL"] = prev.get("screenshotDataURL")
                                 snap["screenshotCapturedAt"] = prev.get("screenshotCapturedAt")
-                            rtt_val = int(snap.get("latency") or 0)
+                            rtt_val = int(snap.get("latencyMs") or snap.get("latency") or 0)
                             if rtt_val > 0:
                                 rhist = list(self.rtt_history_by_device.get(dev_id) or [])
                                 rhist.append(max(12, min(100, 100 - min(85, rtt_val))))
@@ -2303,8 +2582,13 @@ class LiveFleetHub:
                             mhist = list(self.mcp_history_by_device.get(dev_id) or [])
                             mhist.append(min(100, max(12, (len(agents_list) if isinstance(agents_list, list) else 0) * 32 + 12)))
                             self.mcp_history_by_device[dev_id] = mhist[-16:]
+                            total_bps = max(0, int(snap.get("netTxBps") or 0) + int(snap.get("netRxBps") or 0))
+                            nhist = list(self.net_history_by_device.get(dev_id) or [])
+                            nhist.append(_throughput_bar_height(total_bps))
+                            self.net_history_by_device[dev_id] = nhist[-16:]
                             snap["rttHistory"] = list(self.rtt_history_by_device.get(dev_id) or [])
                             snap["mcpHistory"] = list(self.mcp_history_by_device.get(dev_id) or [])
+                            snap["netHistory"] = list(self.net_history_by_device.get(dev_id) or [])
                             self.poll_snapshots[dev_id] = snap
 
             ondevice_pushes: list[tuple[JetKVMDeviceSession, dict, str]] = []
@@ -2314,6 +2598,7 @@ class LiveFleetHub:
                     snap = dict(self.poll_snapshots.get(did) or {})
                     snap["rttHistory"] = list(self.rtt_history_by_device.get(did) or snap.get("rttHistory") or [])
                     snap["mcpHistory"] = list(self.mcp_history_by_device.get(did) or snap.get("mcpHistory") or [])
+                    snap["netHistory"] = list(self.net_history_by_device.get(did) or snap.get("netHistory") or [])
                     ov = self.overrides.get(did) or {}
                     wmode = ov.get("widgetMode")
                     wface = str(ov.get("widgetFaceId") or "auto")
@@ -2601,6 +2886,17 @@ class LiveFleetHub:
             "usbDebuggingActive": bool(snap.get("usbDebuggingActive", False)),
             "tailscaleOnlyEnabled": bool(snap.get("tailscaleOnlyEnabled", False)),
             "jigglerEnabled": bool(snap.get("jigglerEnabled", False)),
+            "uptimeSeconds": snap.get("uptimeSeconds"),
+            "resetReason": snap.get("resetReason"),
+            "liveAgents": snap.get("liveAgents") or [],
+            "lastAgentName": snap.get("lastAgentName"),
+            "lastModelName": snap.get("lastModelName"),
+            "auditCardAvailable": bool(snap.get("auditCardAvailable", False)),
+            "auditChainIntact": snap.get("auditChainIntact"),
+            "auditVerifiedLines": snap.get("auditVerifiedLines"),
+            "auditFileBytes": snap.get("auditFileBytes"),
+            "netTxBps": snap.get("netTxBps"),
+            "netRxBps": snap.get("netRxBps"),
             "wolDevices": snap.get("wolDevices") or [],
             "host": host,
             "baseURL": base_url,
@@ -2635,6 +2931,7 @@ class LiveFleetHub:
             "deskCard": snap.get("deskCard") or (ov.get("customWidget") if ov.get("widgetMode") == "custom" else None),
             "rttHistory": list(snap.get("rttHistory") or self.rtt_history_by_device.get(dev_id) or []),
             "mcpHistory": list(snap.get("mcpHistory") or self.mcp_history_by_device.get(dev_id) or []),
+            "netHistory": list(snap.get("netHistory") or self.net_history_by_device.get(dev_id) or []),
             "media": snap.get("media") or [],
             "ladder": ladder,
             "isLive": True,
@@ -3538,6 +3835,17 @@ def run_self_test() -> None:
                         "osServices": {"connected": True, "video": False, "sender": {"version": "0.5.25", "displays": ["1", "3"]}},
                     },
                     "getUSBState": "configured",
+                    "getDeviceHealth": {"uptimeSeconds": 90061, "resetReason": "power_on", "wifiRssi": -51},
+                    "getActivityState": {
+                        "viewer": {"connected": True, "source": "tailscale", "peer": "100.64.0.1", "connectedMs": 12000},
+                        "network": {"txBps": 245000, "rxBps": 18000},
+                        "storageAudit": {"cardAvailable": True, "enabled": True, "fileBytes": 4096},
+                        "lastAgent": "jetkvm-command-center",
+                        "agents": [
+                            {"agent": "jetkvm-command-center", "model": "", "role": "Admin", "action": "getDeviceHealth", "input": False, "inFlight": False}
+                        ],
+                    },
+                    "getAuditLedger": {"chain": {"cardAvailable": True, "chainIntact": True, "verifiedLines": 12}, "events": []},
                     "getLocalVersion": {"appVersion": "0.5.25", "sku": "jetkvm-mini-wireless"},
                     "getDeviceID": "mini-01",
                     "getKeyboardLayout": "en-US",
@@ -3771,6 +4079,38 @@ def run_self_test() -> None:
             save_snippet_obj = json.loads(save_snippet_raw)
             assert save_snippet_obj["ok"] is True and "Admin access verified" in save_snippet_obj["notice"]
             assert save_snippet_obj["fleet"]["devices"][0]["tokenRole"] == "Admin"
+            assert save_snippet_obj["fleet"]["devices"][0]["liveAgents"] == [], "internal daemon agent leaked into liveAgents"
+            assert save_snippet_obj["fleet"]["devices"][0]["uptimeSeconds"] == 90061
+            assert save_snippet_obj["fleet"]["devices"][0]["netTxBps"] == 245000
+
+            health_card_payload = json.dumps(
+                {
+                    "type": "livePushDisplayCard",
+                    "id": d0["id"],
+                    "mode": "composite",
+                    "faceId": "custom",
+                    "recipe": {
+                        "preset": "composite:custom",
+                        "title": "Health Live",
+                        "tone": 0,
+                        "primaryPoint": "kvm:uptime",
+                        "sparkSource": "kvm:net",
+                        "rows": [
+                            {"point": "kvm:net", "label": ""},
+                            {"point": "kvm:jiggler", "label": ""},
+                            {"point": "kvm:reset", "label": ""},
+                        ],
+                    },
+                    "card": {},
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=health_card_payload, headers={"Content-Type": "application/json"})
+            h_resp = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert h_resp["ok"] is True
+            h_dc = h_resp["fleet"]["devices"][0]["deskCard"]
+            assert h_dc["value"] == "1d 1h"
+            assert h_dc["rows"] == [["Traffic", "257 KB/s"], ["Jiggler", "Off"], ["Boot", "Power-on"]]
+            assert len(h_dc["bars"]) >= 1
             conn.close()
         finally:
             web_srv.shutdown()

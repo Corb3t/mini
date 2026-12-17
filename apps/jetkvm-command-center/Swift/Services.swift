@@ -375,8 +375,12 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 9, userInfo: [NSLocalizedDescriptionKey: "Tailscale KVM host pairing mismatch"])
         }
 
-        let readMethods: Set<String> = ["getVideoState", "display_card"]
-        guard PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "jetkvm-desk-hub", token: "antigravity-admin", action: "display_card", isInput: false, ownReadMethods: readMethods),
+        let readMethods: Set<String> = ["getVideoState", "display_card", "getDeviceHealth"]
+        guard PureMenuBarRules.isInternalDaemonAgentName("jetkvm-command-center"),
+              PureMenuBarRules.isInternalDaemonAgentName("JetKVMCommandCenter/2.2 (macOS)"),
+              PureMenuBarRules.isInternalDaemonAgentName("jetkvm-desk-hub"),
+              PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "jetkvm-command-center", token: "", action: "getDeviceHealth", isInput: false, ownReadMethods: readMethods),
+              PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "jetkvm-desk-hub", token: "antigravity-admin", action: "display_card", isInput: false, ownReadMethods: readMethods),
               PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "", token: "antigravity-admin", action: "Updated Desk Hub display card", isInput: false, ownReadMethods: readMethods),
               PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "JetKVMCommandCenter", token: "command-center", action: "getVideoState", isInput: false, ownReadMethods: readMethods),
               !PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "Claude Code", token: "antigravity-admin", action: "screenshot", isInput: false, ownReadMethods: readMethods),

@@ -600,7 +600,9 @@ enum VerificationGate {
             devices: LiveFleetCoordinator.shared.devices,
             suffix: LiveFleetCoordinator.shared.tailnetSuffix,
             tailscaleError: LiveFleetCoordinator.shared.tailscaleError,
-            auditEvents: LiveFleetCoordinator.shared.liveAuditEvents
+            auditEvents: LiveFleetCoordinator.shared.liveAuditEvents,
+            deskHubCards: LiveFleetCoordinator.shared.deskHubCards,
+            deskHubConnected: LiveFleetCoordinator.shared.deskHubConnected
         )
 
         for d in LiveFleetCoordinator.shared.devices {

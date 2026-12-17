@@ -45,6 +45,7 @@ export const WIDGET_PRESET_GROUPS = [
     requiresHub: false,
     items: [
       ['ondevice:link', 'This Mini · Video & USB Link'],
+      ['ondevice:health', 'This Mini · System Health & Traffic'],
       ['ondevice:mcp', 'This Mini · MCP & Audit Guard']
     ]
   },
@@ -52,7 +53,10 @@ export const WIDGET_PRESET_GROUPS = [
     label: 'Composite (Mix Live Data Points)',
     requiresHub: false,
     items: [
-      ['composite:custom', 'Composite (Live Mix)']
+      ['composite:homelab', 'Homelab Pulse (NAS + Docker + KVM)', true],
+      ['composite:macdesk', 'Mac Studio Desk (RAM + Swap + KVM)', true],
+      ['composite:maker', '3D Print Bench (Job + Nozzle + AMS)', true],
+      ['composite:custom', 'Custom Composite (Pick Any Points)', false]
     ]
   }
 ]
@@ -65,6 +69,7 @@ const DEMO_DESK_CARDS = {
     tone: 1,
     bars: [81, 81, 81, 81, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82, 82],
     rows: [['Array', '89.7/109.1 TB'], ['SSD', '553/952 GB'], ['State', 'STARTED']],
+    allRows: [['Array', '89.7/109.1 TB'], ['SSD', '553/952 GB'], ['State', 'STARTED'], ['Bad', '0'], ['Hot', '36C']],
     ttlSec: 900
   },
   dock: {
@@ -74,15 +79,18 @@ const DEMO_DESK_CARDS = {
     tone: 2,
     bars: [56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56],
     rows: [['Stopped', '36'], ['CPU', '17.8%'], ['Memory', '18.1/31.3 GB']],
+    allRows: [['Stopped', '36'], ['CPU', '17.8%'], ['Memory', '18.1/31.3 GB'], ['Uptime', '9d 18h']],
     ttlSec: 300
   },
   ram: {
     title: 'Mac mini',
     tag: 'SIM',
+    statusTag: 'macOS',
     value: '12.0 GB',
     tone: 3,
     bars: [74, 75, 75, 74, 75, 76, 75, 75, 76, 75, 75, 74, 75, 75, 75, 75],
     rows: [['CPU', '35%'], ['Battery', 'AC'], ['RAM', '16 GB']],
+    allRows: [['CPU', '35%'], ['Battery', 'AC'], ['RAM', '16 GB'], ['Press', 'Normal'], ['Swap', '444M']],
     ttlSec: 60
   },
   ssd: {
@@ -106,10 +114,12 @@ const DEMO_DESK_CARDS = {
   print: {
     title: 'Mother Mary',
     tag: 'SIM',
+    statusTag: 'RUNNING',
     value: '68%',
     tone: 1,
     bars: [12, 18, 24, 30, 35, 40, 44, 48, 52, 55, 58, 61, 63, 65, 67, 68],
     rows: [['State', 'RUNNING'], ['Layer', '184/270'], ['Left', '41m']],
+    allRows: [['State', 'RUNNING'], ['Layer', '184/270'], ['Left', '41m'], ['Nozzle', '220C'], ['Bed', '60C']],
     ttlSec: 60
   },
   nozzle: {
@@ -119,15 +129,18 @@ const DEMO_DESK_CARDS = {
     tone: 4,
     bars: [42, 55, 68, 79, 86, 88, 88, 88, 88, 88, 88, 88, 88, 88, 88, 88],
     rows: [['Nozzle', '220C'], ['Bed', '60C'], ['Chamber', '37C']],
+    allRows: [['Nozzle', '220C'], ['Bed', '60C'], ['Chamber', '37C'], ['State', 'RUNNING']],
     ttlSec: 60
   },
   spools: {
     title: 'AMS 2 Pro',
     tag: 'SIM',
+    statusTag: 'RH 15%',
     value: '83%',
     tone: 1,
     bars: [84, 84, 84, 84, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83],
     rows: [['A1 PLA', '100%'], ['A2 PLA', '100%'], ['A3 PLA', '100%']],
+    allRows: [['A1 PLA', '100%'], ['A2 PLA', '100%'], ['A3 PLA', '100%'], ['A4 PLA', '83%']],
     ttlSec: 300
   },
   site: {
@@ -208,12 +221,38 @@ export function inferAutoHubFace(d, liveDeskHubCards = {}) {
   return firstKey || preferred
 }
 
+export function formatRateBps(bps) {
+  const n = Number(bps || 0)
+  if (!Number.isFinite(n) || n <= 0) return '0 B/s'
+  if (n < 1024) return Math.round(n) + ' B/s'
+  if (n < 1024 * 1024) {
+    const kb = n / 1024
+    return (kb < 10 ? kb.toFixed(1) : Math.round(kb)) + ' KB/s'
+  }
+  const mbps = (n * 8) / 1_000_000
+  return (mbps < 10 ? mbps.toFixed(1) : Math.round(mbps)) + ' Mbps'
+}
+
+function formatResetReason(raw) {
+  const s = String(raw || '').trim().toLowerCase()
+  if (!s) return 'Normal'
+  if (s.includes('power')) return 'Power-on'
+  if (s.includes('sw') || s.includes('soft')) return 'Software'
+  if (s.includes('wdt') || s.includes('watch')) return 'Watchdog'
+  if (s.includes('brown')) return 'Brownout'
+  if (s.includes('panic')) return 'Panic'
+  return s.slice(0, 14)
+}
+
 const KVM_POINT_SPECS = [
   ['kvm:res', 'Video Resolution'],
   ['kvm:fps', 'Video Frame Rate'],
   ['kvm:usb', 'USB HID State'],
   ['kvm:rtt', 'Tailscale RTT'],
   ['kvm:path', 'WireGuard Path'],
+  ['kvm:net', 'Mini Traffic (TX+RX)'],
+  ['kvm:tx', 'Mini TX Rate'],
+  ['kvm:rx', 'Mini RX Rate'],
   ['kvm:lan', 'LAN IPv4'],
   ['kvm:tsip', 'Tailscale IP'],
   ['kvm:wifi', 'Wi-Fi / Link'],
@@ -223,6 +262,11 @@ const KVM_POINT_SPECS = [
   ['kvm:op', 'Last MCP Operation'],
   ['kvm:role', 'API Token Role'],
   ['kvm:audit', 'MicroSD Audit Ledger'],
+  ['kvm:jiggler', 'Mouse Jiggler'],
+  ['kvm:os', 'OS Services USB'],
+  ['kvm:media', 'Virtual Media'],
+  ['kvm:display', 'LCD Backlight & Rot'],
+  ['kvm:reset', 'Last Boot Reason'],
   ['kvm:uptime', 'Firmware Uptime'],
   ['kvm:fw', 'Firmware Version']
 ]
@@ -238,9 +282,19 @@ export function resolveDataPoint(pointId, d, liveDeskHubCards = {}) {
     if (!card) {
       return { label: face, value: '--', tone: 4, bars: [], sourceTitle: d.name || 'Mini' }
     }
+    if (parts[2] === 'tag' && card.statusTag) {
+      return {
+        label: face === 'spools' ? 'AMS RH' : 'Status',
+        value: String(card.statusTag),
+        tone: Number(card.tone || 2),
+        bars: Array.isArray(card.bars) ? card.bars : [],
+        sourceTitle: String(card.title || d.name)
+      }
+    }
     if (parts[2] === 'row' && parts.length >= 4) {
       const idx = Number(parts[3])
-      const pair = card.rows?.[idx]
+      const sourceRows = Array.isArray(card.allRows) && card.allRows.length ? card.allRows : card.rows
+      const pair = sourceRows?.[idx]
       if (Array.isArray(pair) && pair.length >= 2) {
         return {
           label: String(pair[0]),
@@ -267,8 +321,13 @@ export function resolveDataPoint(pointId, d, liveDeskHubCards = {}) {
   const mcpBars = d.isLive
     ? (Array.isArray(d.mcpHistory) ? d.mcpHistory : [])
     : [16, 16, 16, 44, 44, 16, 16, 44, 16, 16, 16, 44]
+  const netBars = d.isLive
+    ? (Array.isArray(d.netHistory) ? d.netHistory : [])
+    : [22, 28, 35, 42, 38, 48, 44, 52, 46, 40, 44, 50]
   const liveAgents = Array.isArray(d.liveAgents) ? d.liveAgents : []
   const mcpCount = d.isLive ? liveAgents.length : Number(d.mcp || (d.agent ? 1 : 0))
+  const txBps = d.isLive ? (d.netTxBps ?? 0) : Math.round((d.bitrateMbps || 3.2) * 125000)
+  const rxBps = d.isLive ? (d.netRxBps ?? 0) : 14200
 
   switch (field) {
     case 'res': {
@@ -291,6 +350,27 @@ export function resolveDataPoint(pointId, d, liveDeskHubCards = {}) {
       const p = d.relay ? ('Relay ' + (d.relayCode || '')).trim() : 'Direct UDP'
       return { label: 'Path', value: p, tone: d.relay ? 4 : 2, bars: rttBars, sourceTitle: d.name }
     }
+    case 'net':
+      return { label: 'Traffic', value: formatRateBps(txBps + rxBps), tone: 2, bars: netBars, sourceTitle: d.name }
+    case 'tx':
+      return { label: 'TX Rate', value: formatRateBps(txBps), tone: 2, bars: netBars, sourceTitle: d.name }
+    case 'rx':
+      return { label: 'RX Rate', value: formatRateBps(rxBps), tone: 2, bars: netBars, sourceTitle: d.name }
+    case 'jiggler':
+      return { label: 'Jiggler', value: d.jigglerEnabled ? 'Active' : 'Off', tone: d.jigglerEnabled ? 1 : 2, bars: rttBars, sourceTitle: d.name }
+    case 'os':
+      return { label: 'OS Svc', value: d.osServicesConnected ? ('v' + (d.osServicesVersion || 'On')).slice(0, 16) : 'Off', tone: d.osServicesConnected ? 1 : 2, bars: rttBars, sourceTitle: d.name }
+    case 'media': {
+      const mounted = (d.media || []).find(m => m.mounted)
+      const val = mounted ? String(mounted.filename || 'Mounted').slice(0, 16) : ((d.media || []).length ? d.media.length + ' on SD' : 'None')
+      return { label: 'Media', value: val, tone: mounted ? 3 : 2, bars: [], sourceTitle: d.name }
+    }
+    case 'display': {
+      const bl = d.backlightBrightness === 0 ? 'Off' : 'BL ' + (d.backlightBrightness ?? 35)
+      return { label: 'Display', value: bl + ' · ' + (d.displayRotation || '270') + '°', tone: 2, bars: [], sourceTitle: d.name }
+    }
+    case 'reset':
+      return { label: 'Boot', value: formatResetReason(d.resetReason), tone: 1, bars: [], sourceTitle: d.name }
     case 'lan':
       return { label: 'LAN IP', value: String(d.lanIP || d.ip || '--'), tone: 2, bars: rttBars, sourceTitle: d.name }
     case 'tsip':
@@ -356,7 +436,10 @@ export function buildDataPointOptionGroups(d, liveDeskHubCards = {}, includeNone
       if (!c) continue
       const srcName = c.title || fid
       hubOpts.push(['dh:' + fid + ':value', srcName + ' · Primary (' + c.value + ')'])
-      const rows = Array.isArray(c.rows) ? c.rows : []
+      if (c.statusTag) {
+        hubOpts.push(['dh:' + fid + ':tag', srcName + ' · ' + (fid === 'spools' ? 'Humidity' : 'Tag') + ' (' + c.statusTag + ')'])
+      }
+      const rows = Array.isArray(c.allRows) && c.allRows.length ? c.allRows : (Array.isArray(c.rows) ? c.rows : [])
       rows.forEach((pair, idx) => {
         if (Array.isArray(pair) && pair.length >= 2 && (pair[0] || pair[1])) {
           hubOpts.push(['dh:' + fid + ':row:' + idx, srcName + ' · ' + pair[0] + ' (' + pair[1] + ')'])
@@ -394,6 +477,7 @@ export function buildSparklineOptions(d, liveDeskHubCards = {}) {
     }
   }
   opts.push(['kvm:rtt', (d?.name || 'Mini') + ' · RTT'])
+  opts.push(['kvm:net', (d?.name || 'Mini') + ' · Traffic'])
   opts.push(['kvm:mcp', (d?.name || 'Mini') + ' · MCP'])
   opts.push(['none', 'Off (No chart)'])
   return opts
@@ -401,7 +485,65 @@ export function buildSparklineOptions(d, liveDeskHubCards = {}) {
 
 export function recipeForPreset(d, presetKey, liveDeskHubCards = {}) {
   const [mode, rawFace] = String(presetKey || 'deskhub:auto').split(':')
+  if (mode === 'composite') {
+    if (rawFace === 'homelab') {
+      return {
+        preset: 'composite:homelab',
+        title: 'Homelab Pulse',
+        tone: 0,
+        primaryPoint: 'dh:array:value',
+        sparkSource: 'dh:array',
+        rows: [
+          { point: 'dh:dock:value', label: 'Docker' },
+          { point: 'dh:array:row:4', label: 'Hot Disk' },
+          { point: 'kvm:rtt', label: 'KVM RTT' }
+        ]
+      }
+    }
+    if (rawFace === 'macdesk') {
+      return {
+        preset: 'composite:macdesk',
+        title: 'Mac Studio Desk',
+        tone: 0,
+        primaryPoint: 'dh:ram:value',
+        sparkSource: 'dh:ram',
+        rows: [
+          { point: 'dh:ram:row:0', label: 'CPU' },
+          { point: 'dh:ram:row:4', label: 'Swap' },
+          { point: 'kvm:rtt', label: 'KVM RTT' }
+        ]
+      }
+    }
+    if (rawFace === 'maker') {
+      return {
+        preset: 'composite:maker',
+        title: '3D Print Bench',
+        tone: 0,
+        primaryPoint: 'dh:print:value',
+        sparkSource: 'dh:nozzle',
+        rows: [
+          { point: 'dh:nozzle:row:0', label: 'Nozzle' },
+          { point: 'dh:spools:tag', label: 'AMS RH' },
+          { point: 'dh:spools:value', label: 'Spools' }
+        ]
+      }
+    }
+  }
   if (mode === 'ondevice') {
+    if (rawFace === 'health') {
+      return {
+        preset: 'ondevice:health',
+        title: '',
+        tone: 0,
+        primaryPoint: 'kvm:uptime',
+        sparkSource: 'kvm:net',
+        rows: [
+          { point: 'kvm:net', label: '' },
+          { point: 'kvm:wifi', label: '' },
+          { point: 'kvm:audit', label: '' }
+        ]
+      }
+    }
     if (rawFace === 'mcp') {
       return {
         preset: 'ondevice:mcp',
@@ -471,6 +613,8 @@ export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
     bars = Array.isArray(cards[f]?.bars) ? [...cards[f].bars] : [...(primary.bars || [])]
   } else if (spark === 'kvm:rtt') {
     bars = resolveDataPoint('kvm:rtt', d, liveDeskHubCards)?.bars || []
+  } else if (spark === 'kvm:net') {
+    bars = resolveDataPoint('kvm:net', d, liveDeskHubCards)?.bars || []
   } else if (spark === 'kvm:mcp') {
     bars = resolveDataPoint('kvm:mcp', d, liveDeskHubCards)?.bars || []
   } else {

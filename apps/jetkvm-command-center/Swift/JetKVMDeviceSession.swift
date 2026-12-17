@@ -58,6 +58,9 @@ actor JetKVMDeviceSession {
     private var cachedAuditCardAvailable: Bool = false
     private var cachedAuditChainIntact: Bool?
     private var cachedAuditVerifiedLines: Int?
+    private var cachedAuditFileBytes: Int?
+    private var cachedNetTxBps: Int?
+    private var cachedNetRxBps: Int?
     private var cachedAuditEvents: [LiveAuditEvent] = []
     private var cachedWOLDevices: [LiveWOLDevice] = []
     private var cachedOsVideoEnabledSetting: Bool = false
@@ -154,6 +157,9 @@ actor JetKVMDeviceSession {
         cachedAuditCardAvailable = false
         cachedAuditChainIntact = nil
         cachedAuditVerifiedLines = nil
+        cachedAuditFileBytes = nil
+        cachedNetTxBps = nil
+        cachedNetRxBps = nil
         cachedAuditEvents = []
         cachedWOLDevices = []
         cachedOsVideoEnabledSetting = false
@@ -233,12 +239,24 @@ actor JetKVMDeviceSession {
             case .success(let actVal):
                 supportsActivityState = true
                 if let aDict = actVal as? [String: Any] {
-                    if let la = aDict["lastAgent"] as? String, !PureMenuBarRules.isInternalDaemonAgentName(la) {
-                        cachedLastAgentName = la
+                    if let la = aDict["lastAgent"] as? String {
+                        if PureMenuBarRules.isInternalDaemonAgentName(la) {
+                            cachedLastAgentName = nil
+                            cachedLastModelName = nil
+                        } else {
+                            cachedLastAgentName = la
+                            cachedLastModelName = aDict["lastModel"] as? String
+                        }
+                    } else {
+                        cachedLastModelName = aDict["lastModel"] as? String
                     }
-                    cachedLastModelName = aDict["lastModel"] as? String
+                    if let net = aDict["network"] as? [String: Any] {
+                        cachedNetTxBps = (net["txBps"] as? NSNumber)?.intValue
+                        cachedNetRxBps = (net["rxBps"] as? NSNumber)?.intValue
+                    }
                     if let sAudit = aDict["storageAudit"] as? [String: Any] {
                         cachedAuditCardAvailable = (sAudit["cardAvailable"] as? Bool) ?? false
+                        cachedAuditFileBytes = (sAudit["fileBytes"] as? NSNumber)?.intValue
                     }
                     let ownReadMethods: Set<String> = [
                         "getDeviceHealth", "getActivityState", "getAuditLedger", "getVideoState",
@@ -325,15 +343,34 @@ actor JetKVMDeviceSession {
                         }
                     }
                     if let evArr = lDict["events"] as? [[String: Any]] {
+                        let ownReadMethods: Set<String> = [
+                            "getDeviceHealth", "getActivityState", "getAuditLedger", "getVideoState",
+                            "getUSBState", "getKeyDownState", "getKeyboardLedState", "getLocalVersion",
+                            "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
+                            "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
+                            "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
+                            "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+                            "listStorageFiles", "getStorageMount", "screenshot", "display_card"
+                        ]
                         cachedAuditEvents = evArr.compactMap { ev in
                             let seq = (ev["seq"] as? NSNumber)?.intValue ?? 0
                             let actorType = (ev["actorType"] as? String) ?? "agent"
                             let ag = (ev["agent"] as? String) ?? ""
                             let tok = (ev["token"] as? String) ?? ""
                             let peer = (ev["peer"] as? String) ?? ""
+                            let action = (ev["action"] as? String) ?? ((ev["tool"] as? String) ?? "")
+                            let isInput = (ev["input"] as? Bool) ?? false
+                            if PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(
+                                agent: ag,
+                                token: tok,
+                                action: action,
+                                isInput: isInput,
+                                ownReadMethods: ownReadMethods
+                            ) {
+                                return nil
+                            }
                             let actor = !ag.isEmpty ? ag : (!tok.isEmpty ? tok : (!peer.isEmpty ? peer : actorType.capitalized))
                             let model = (ev["model"] as? String) ?? ""
-                            let action = (ev["action"] as? String) ?? ((ev["tool"] as? String) ?? "")
                             let outcome = (ev["outcome"] as? String) ?? "ok"
                             let ageMs = (ev["ageMs"] as? NSNumber)?.doubleValue ?? 0
                             let unixSec = (ev["unixSec"] as? NSNumber)?.doubleValue ?? 0
@@ -574,6 +611,9 @@ actor JetKVMDeviceSession {
         snap.auditCardAvailable = cachedAuditCardAvailable
         snap.auditChainIntact = cachedAuditChainIntact
         snap.auditVerifiedLines = cachedAuditVerifiedLines
+        snap.auditFileBytes = cachedAuditFileBytes
+        snap.netTxBps = cachedNetTxBps
+        snap.netRxBps = cachedNetRxBps
         snap.auditEvents = cachedAuditEvents
         snap.wolDevices = cachedWOLDevices
         snap.osServicesVideoEnabledSetting = cachedOsVideoEnabledSetting

@@ -115,6 +115,14 @@ function PhysicalButtons({ edge }) {
   return html`<path d="M364 135h6v36h-6m0 77h6v36h-6" stroke="#8e9095" fill="#25272a" />`
 }
 
+function fmtCardAge(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0))
+  if (s < 60) return s + 's'
+  if (s < 3600) return Math.floor(s / 60) + 'm'
+  if (s < 86400) return Math.floor(s / 3600) + 'h'
+  return Math.floor(s / 86400) + 'd'
+}
+
 // Matches components/jetkvm_screen/jetkvm_screen_activity.c View 4/4 Desk Hub layout on 240x240 ST7789.
 function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
   const tone = Math.max(1, Math.min(5, Number(card.tone || 2)))
@@ -122,8 +130,16 @@ function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
   const titleText = String(card.title || 'Desk Hub').slice(0, 24)
   const valText = String(card.value ?? '--').slice(0, 18)
   const tagUpper = String(card.tag || 'LIVE').toUpperCase()
-  const stateLabel = tagUpper === 'SIM' ? 'Sim' : tagUpper === 'CUSTOM' ? 'Pinned' : 'Live'
-  const stateFill = tagUpper === 'SIM' ? '#c084fc' : '#4ade80'
+  const ttlSec = Math.max(5, Number(card.ttlSec ?? card.ttl_sec ?? 120))
+  const ageSec = Math.max(0, Number(card.ageSec ?? card.age_sec ?? 0))
+  const expired = ageSec > ttlSec
+  const alertTone = tone >= 4
+  const stateLabel = tagUpper === 'SIM'
+    ? (expired ? 'Sim ' + fmtCardAge(ageSec) : 'Sim')
+    : tagUpper === 'CUSTOM'
+    ? (expired ? fmtCardAge(ageSec) : 'Pinned')
+    : (expired ? fmtCardAge(ageSec) : ageSec >= 60 ? fmtCardAge(ageSec) : 'Live')
+  const stateFill = expired ? '#94a3b8' : (tagUpper === 'SIM' ? '#c084fc' : '#4ade80')
   const bars = Array.isArray(card.bars) ? card.bars.slice(-16) : []
   const rows = Array.isArray(card.rows) ? card.rows.slice(0, 3) : []
   const slotW = (contentW - 14) / 16
@@ -145,17 +161,22 @@ function DeskHubCardFace({ card, contentW, headerRight, telemetryPending }) {
     <text x=${contentW} y="81" font-size="15.5" font-weight="600" fill=${stateFill} text-anchor="end">${stateLabel}</text>
 
     <rect x="0" y="95" width=${contentW} height="42" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1.3" />
-    ${bars.length > 0
-      ? bars.map((rawPct, idx) => {
-          const pct = Math.max(0, Math.min(100, Number(rawPct) || 0))
-          const bh = Math.max(3, Math.round(3 + (pct * 28) / 100))
-          const bx = (7 + (startSlot + idx) * slotW + (slotW - barW) / 2).toFixed(1)
-          const by = 131 - bh
-          const isLatest = idx === bars.length - 1
-          const fill = isLatest && tone < 4 ? '#4ade80' : toneHex
-          return html`<rect key=${idx} x=${bx} y=${by} width=${barW} height=${bh} rx="2" fill=${fill} opacity=${isLatest ? '1' : '.82'} />`
-        })
-      : html`<line x1="10" y1="116" x2=${contentW - 10} y2="116" stroke="#1e293b" stroke-width="1.4" stroke-dasharray="4 4" />`}
+    ${Array.from({ length: 16 }, (_, slotIdx) => {
+      const bx = (7 + slotIdx * slotW + (slotW - barW) / 2).toFixed(1)
+      const dataIdx = slotIdx - startSlot
+      const filled = bars.length > 0 && dataIdx >= 0 && dataIdx < bars.length
+      if (!filled) {
+        return html`<rect key=${slotIdx} x=${bx} y="128" width=${barW} height="3" rx="1.5" fill="#1e293b" />`
+      }
+      const pct = Math.max(0, Math.min(100, Number(bars[dataIdx]) || 0))
+      const bh = Math.max(3, Math.round(3 + (pct * 28) / 100))
+      const by = 131 - bh
+      const isLatest = dataIdx === bars.length - 1
+      const fill = expired && !alertTone
+        ? (isLatest ? '#64748b' : '#475569')
+        : (isLatest && !alertTone ? '#4ade80' : toneHex)
+      return html`<rect key=${slotIdx} x=${bx} y=${by} width=${barW} height=${bh} rx="2" fill=${fill} opacity=${isLatest ? '1' : '.84'} />`
+    })}
 
     ${rows.map((pair, idx) => {
       const k = String(pair?.[0] ?? '').slice(0, 12)
