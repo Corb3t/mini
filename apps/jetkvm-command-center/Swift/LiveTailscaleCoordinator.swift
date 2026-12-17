@@ -791,13 +791,44 @@ final class LiveFleetCoordinator: ObservableObject {
             await refreshDeskHubTelemetry()
         }
 
-        let normalizedMode = (mode == "deskhub" || mode == "ondevice" || mode == "composite") ? mode : "custom"
+        let normalizedMode = (mode == "deskhub" || mode == "ondevice" || mode == "composite" || mode == "macface") ? mode : "custom"
         let normalizedFace = faceId.isEmpty
-            ? (normalizedMode == "deskhub" ? "auto" : (normalizedMode == "ondevice" ? "link" : normalizedMode))
+            ? (normalizedMode == "deskhub" ? "auto" : (normalizedMode == "ondevice" ? "link" : (normalizedMode == "macface" ? "pulse" : normalizedMode)))
             : faceId
 
         var resolvedCard: DeskCardWidget
-        if normalizedMode == "deskhub" {
+        if normalizedMode == "macface" {
+            let layoutId = DeskCardWidget.macFaceLayouts.contains(normalizedFace) ? normalizedFace : "pulse"
+            let hubSource = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"]
+            resolvedCard = hubSource ?? card
+            resolvedCard.layout = layoutId
+            resolvedCard.mode = "macface"
+            resolvedCard.faceId = layoutId
+            resolvedCard.tag = "LIVE"
+            resolvedCard.ttlSec = 45
+            if var tel = resolvedCard.telemetry, tel.missing != true {
+                let activeAgents = pollSnapshots[deviceId]?.liveAgents.count ?? 0
+                if activeAgents > tel.agents {
+                    tel.agents = activeAgents
+                    resolvedCard.telemetry = tel
+                }
+            } else if resolvedCard.telemetry == nil {
+                resolvedCard.telemetry = MacDisplayTelemetry(
+                    missing: true,
+                    cpu: 0,
+                    ram: 0,
+                    down: 0,
+                    up: 0,
+                    net: 0,
+                    agents: 0,
+                    calls: 0,
+                    bound: 5,
+                    netBound: 5,
+                    agentBound: 4,
+                    history: nil
+                )
+            }
+        } else if normalizedMode == "deskhub" {
             let source: DeskCardWidget?
             if normalizedFace == "auto" {
                 source = activeDeskHubCard(for: dev) ?? deskHubCards[dev.screen == "unraid" ? "array" : "ram"] ?? deskHubCards["ram"] ?? deskHubCards["array"]
@@ -1231,6 +1262,18 @@ final class LiveFleetCoordinator: ObservableObject {
             guard pair.count >= 2 else { return nil }
             return ["\(pair[0])", "\(pair[1])"]
         }
+        let rawLayout = (dict["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let layout = (rawLayout?.isEmpty == false) ? rawLayout : nil
+        let telemetry = MacDisplayTelemetry.parse(dict["telemetry"] as? [String: Any])
+        let effMode: String?
+        let effFaceId: String?
+        if let layout, DeskCardWidget.macFaceLayouts.contains(layout) {
+            effMode = "macface"
+            effFaceId = layout
+        } else {
+            effMode = mode
+            effFaceId = faceId
+        }
         return DeskCardWidget(
             title: title,
             tag: tag,
@@ -1240,8 +1283,10 @@ final class LiveFleetCoordinator: ObservableObject {
             rows: rows,
             ttlSec: ttl,
             ageSec: age,
-            mode: mode,
-            faceId: faceId
+            mode: effMode,
+            faceId: effFaceId,
+            layout: layout,
+            telemetry: telemetry
         )
     }
 
@@ -1349,7 +1394,15 @@ final class LiveFleetCoordinator: ObservableObject {
         let matchedName = deskHubTargetLabelByURL[targetURL.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))]
             ?? deskHubTargetLabelByURL[dev.ip.lowercased()]
             ?? dev.name
-        let pinFace = (mode == "deskhub") ? (faceId.isEmpty ? "auto" : faceId) : "paused"
+        let pinFace: String
+        if mode == "macface" {
+            let clean = faceId.isEmpty ? "pulse" : faceId
+            pinFace = clean.hasPrefix("mac_") ? clean : "mac_\(clean)"
+        } else if mode == "deskhub" {
+            pinFace = faceId.isEmpty ? "auto" : faceId
+        } else {
+            pinFace = "paused"
+        }
         let payload: [String: Any] = [
             "target_url": targetURL,
             "target_name": matchedName,
@@ -1916,6 +1969,20 @@ final class LiveFleetCoordinator: ObservableObject {
                 if dev.tailscaleOnline, case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
+                }
+            } else if wMode == "macface" {
+                let layoutId = DeskCardWidget.macFaceLayouts.contains(wFace) ? wFace : "pulse"
+                let baseCard = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"] ?? ov?.customWidget
+                if var c = baseCard {
+                    c.layout = layoutId
+                    c.mode = "macface"
+                    c.faceId = layoutId
+                    if var tel = c.telemetry, tel.missing != true, snap.liveAgents.count > tel.agents {
+                        tel.agents = snap.liveAgents.count
+                        c.telemetry = tel
+                    }
+                    snap.deskCard = c
+                    pollSnapshots[dev.id] = snap
                 }
             } else if wMode == "deskhub" {
                 var baseCard = (wFace == "auto") ? activeDeskHubCard(for: dev) : (deskHubCards[wFace] ?? activeDeskHubCard(for: dev))

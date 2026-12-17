@@ -403,6 +403,108 @@ struct JetKVMMDNSTxtRecord: Equatable, Sendable {
     }
 }
 
+struct MacDisplayHistory: Codable, Equatable, Sendable {
+    var cpu: [Double]
+    var ram: [Double]
+    var down: [Double]
+    var up: [Double]
+    var net: [Double]
+    var agents: [Double]
+    var calls: [Double]
+
+    static func parse(_ raw: [String: Any]?) -> MacDisplayHistory? {
+        guard let raw else { return nil }
+        func doubles(_ key: String, fallback: String? = nil) -> [Double] {
+            let arr = (raw[key] as? [NSNumber]) ?? (fallback.flatMap { raw[$0] as? [NSNumber] }) ?? []
+            return arr.suffix(60).map(\.doubleValue)
+        }
+        return MacDisplayHistory(
+            cpu: doubles("cpu"),
+            ram: doubles("ram"),
+            down: doubles("down", fallback: "netDown"),
+            up: doubles("up", fallback: "netUp"),
+            net: doubles("net", fallback: "netTotal"),
+            agents: doubles("agents", fallback: "mcp"),
+            calls: doubles("calls", fallback: "mcpCalls")
+        )
+    }
+
+    func wireDict() -> [String: Any] {
+        [
+            "cpu": Array(cpu.suffix(60)),
+            "ram": Array(ram.suffix(60)),
+            "down": Array(down.suffix(60)),
+            "up": Array(up.suffix(60)),
+            "net": Array(net.suffix(60)),
+            "agents": Array(agents.suffix(60)),
+            "calls": Array(calls.suffix(60))
+        ]
+    }
+}
+
+struct MacDisplayTelemetry: Codable, Equatable, Sendable {
+    var missing: Bool?
+    var cpu: Double
+    var ram: Double
+    var down: Double
+    var up: Double
+    var net: Double?
+    var agents: Int
+    var calls: Int
+    var bound: Double?
+    var netBound: Double?
+    var agentBound: Double?
+    var history: MacDisplayHistory?
+
+    static func parse(_ raw: [String: Any]?) -> MacDisplayTelemetry? {
+        guard let raw else { return nil }
+        let missing = raw["missing"] as? Bool
+        let cpu = (raw["cpu"] as? NSNumber)?.doubleValue ?? 0
+        let ram = (raw["ram"] as? NSNumber)?.doubleValue ?? 0
+        let down = ((raw["down"] ?? raw["netDown"]) as? NSNumber)?.doubleValue ?? 0
+        let up = ((raw["up"] ?? raw["netUp"]) as? NSNumber)?.doubleValue ?? 0
+        let net = ((raw["net"] ?? raw["netTotal"]) as? NSNumber)?.doubleValue
+        let agents = (raw["agents"] as? NSNumber)?.intValue ?? 0
+        let calls = ((raw["calls"] ?? raw["mcpCalls"]) as? NSNumber)?.intValue ?? 0
+        let bound = (raw["bound"] as? NSNumber)?.doubleValue
+        let netBound = ((raw["net_bound"] ?? raw["netBound"]) as? NSNumber)?.doubleValue
+        let agentBound = ((raw["agent_bound"] ?? raw["agentBound"]) as? NSNumber)?.doubleValue
+        let history = MacDisplayHistory.parse(raw["history"] as? [String: Any])
+        return MacDisplayTelemetry(
+            missing: missing,
+            cpu: cpu,
+            ram: ram,
+            down: down,
+            up: up,
+            net: net,
+            agents: agents,
+            calls: calls,
+            bound: bound,
+            netBound: netBound,
+            agentBound: agentBound,
+            history: history
+        )
+    }
+
+    func wireDict() -> [String: Any] {
+        var out: [String: Any] = [
+            "cpu": max(0, min(100, cpu)),
+            "ram": max(0, min(100, ram)),
+            "down": max(0, down),
+            "up": max(0, up),
+            "agents": max(0, agents),
+            "calls": max(0, calls)
+        ]
+        if let missing { out["missing"] = missing }
+        if let net { out["net"] = max(0, net) }
+        if let bound { out["bound"] = max(5, bound) }
+        if let netBound { out["net_bound"] = max(5, netBound) }
+        if let agentBound { out["agent_bound"] = max(4, agentBound) }
+        if let history { out["history"] = history.wireDict() }
+        return out
+    }
+}
+
 struct DeskCardWidget: Codable, Equatable, Sendable {
     var title: String
     var tag: String
@@ -416,6 +518,12 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
     var faceId: String?
     var allRows: [[String]]?
     var statusTag: String?
+    var layout: String? = nil
+    var telemetry: MacDisplayTelemetry? = nil
+
+    static let macFaceLayouts: Set<String> = [
+        "pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic"
+    ]
 
     func clampedWirePayload(activate: Bool) -> [String: Any] {
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
@@ -432,7 +540,7 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
             if k.isEmpty && v.isEmpty { return nil }
             return [k, v]
         }
-        return [
+        var payload: [String: Any] = [
             "title": cleanTitle.isEmpty ? "Desk Hub" : cleanTitle,
             "tag": cleanTag,
             "value": cleanValue.isEmpty ? "--" : cleanValue,
@@ -443,6 +551,13 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
             "age_sec": cleanAge,
             "activate": activate
         ]
+        if let layout = layout?.trimmingCharacters(in: .whitespacesAndNewlines), !layout.isEmpty {
+            payload["layout"] = layout
+            if let telemetry {
+                payload["telemetry"] = telemetry.wireDict()
+            }
+        }
+        return payload
     }
 }
 

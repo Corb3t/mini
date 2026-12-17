@@ -30,6 +30,7 @@ add_library(jetkvm_ui STATIC
     "${COMPONENT_DIR}/jetkvm_screen_regulatory.c"
     "${COMPONENT_DIR}/jetkvm_screen_access_point.c"
     "${COMPONENT_DIR}/jetkvm_screen_activity.c"
+    "${COMPONENT_DIR}/jetkvm_screen_mac_faces.c"
     "${COMPONENT_DIR}/regulatory.c"
     "${UI_DIR}/actions.c"
     "${UI_DIR}/images.c"
@@ -58,6 +59,8 @@ add_library(jetkvm_ui STATIC
     "${COMPONENT_DIR}/assets/activity_icons.c"
     "${COMPONENT_DIR}/assets/font_home_address_small.c"
     "${COMPONENT_DIR}/assets/font_bold20.c"
+    "${COMPONENT_DIR}/assets/font_display_bold34.c"
+    "${COMPONENT_DIR}/assets/font_display_bold46.c"
     "${UI_DIR}/images/ui_image_usb.c"
     "${UI_DIR}/images/ui_image_x_icon.c"
 )
@@ -76,6 +79,8 @@ target_compile_definitions(jetkvm_ui PUBLIC CONFIG_JETKVM_SCREEN_BUTTONS=1)
 # (ui/fonts/regenerate.sh).
 set_source_files_properties("${COMPONENT_DIR}/assets/font_home_address_small.c"
     "${COMPONENT_DIR}/assets/activity_icons.c"
+    "${COMPONENT_DIR}/assets/font_display_bold34.c"
+    "${COMPONENT_DIR}/assets/font_display_bold46.c"
     PROPERTIES COMPILE_DEFINITIONS LV_LVGL_H_INCLUDE_SIMPLE=1)
 
 set(JETKVM_BOARD_VARIANT "wifi" CACHE STRING "Board UI variant")

@@ -47,6 +47,7 @@ void jetkvm_screen_buttons_set_tailscale_only(bool shown);
  * the home screen, the strip reads QR beside that button, and the top button
  * closes the code. */
 void jetkvm_screen_buttons_set_access_point(bool runs);
+void jetkvm_screen_buttons_set_fullbleed(bool fullbleed);
 
 #else
 
@@ -81,6 +82,11 @@ static inline void jetkvm_screen_buttons_set_tailscale_only(bool shown)
 static inline void jetkvm_screen_buttons_set_access_point(bool runs)
 {
     (void)runs;
+}
+
+static inline void jetkvm_screen_buttons_set_fullbleed(bool fullbleed)
+{
+    (void)fullbleed;
 }
 
 #endif

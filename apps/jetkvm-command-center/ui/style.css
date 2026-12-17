@@ -296,6 +296,10 @@ dialog.lcd .compact-bar{margin-bottom:9px}
 .widget-rows-grid{display:flex;flex-direction:column;gap:4px}
 .widget-kv-row{display:grid;grid-template-columns:minmax(0,.54fr) minmax(0,1.46fr);gap:6px}
 .widget-simple-card{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border-radius:10px;background:var(--track);border:1px solid var(--border)}
+.macface-chip-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+.macface-chip{display:inline-flex;align-items:center;justify-content:flex-start;gap:4px;min-height:26px;padding:3px 7px;border-radius:7px;background:var(--track);color:var(--ink);font-size:11px;font-weight:540;border:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.macface-chip.active,.macface-chip.active:hover{background:var(--tint);color:var(--accent);border-color:var(--accent);font-weight:640}
+.macface-num{font-variant-numeric:tabular-nums;opacity:.75;font-size:10px}
 .widget-simple-lead{margin:0;color:var(--ink)}
 .widget-summary-list{display:flex;flex-direction:column;gap:4px}
 .widget-summary-row{justify-content:space-between;font-size:11.8px;gap:8px}

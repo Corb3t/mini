@@ -279,6 +279,43 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 18, userInfo: [NSLocalizedDescriptionKey: "Display card request serialization failed"])
         }
 
+        let macFaceCard = DeskCardWidget(
+            title: "Pulse",
+            tag: "LIVE",
+            value: "42% CPU",
+            tone: 1,
+            bars: [38, 42],
+            rows: [],
+            ttlSec: 45,
+            ageSec: 0,
+            mode: "macface",
+            faceId: "pulse",
+            layout: "pulse",
+            telemetry: MacDisplayTelemetry(
+                missing: false,
+                cpu: 42,
+                ram: 68,
+                down: 12.4,
+                up: 2.8,
+                net: 15.2,
+                agents: 2,
+                calls: 22,
+                bound: 15,
+                netBound: 20,
+                agentBound: 4,
+                history: MacDisplayHistory(cpu: [30, 42], ram: [65, 68], down: [10, 12.4], up: [2, 2.8], net: [12, 15.2], agents: [1, 2], calls: [0, 2])
+            )
+        )
+        let macWire = macFaceCard.clampedWirePayload(activate: true)
+        guard (macWire["layout"] as? String) == "pulse",
+              let telWire = macWire["telemetry"] as? [String: Any],
+              (telWire["cpu"] as? Double) == 42,
+              (telWire["down"] as? Double) == 12.4,
+              (telWire["agents"] as? Int) == 2,
+              (telWire["calls"] as? Int) == 22 else {
+            throw NSError(domain: "SelfTest", code: 19, userInfo: [NSLocalizedDescriptionKey: "Mac face wire payload serialization failed"])
+        }
+
         let now = Date()
         var snap = LiveDevicePollSnapshot()
         snap.fault = "1080p60 refused"

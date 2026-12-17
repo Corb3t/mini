@@ -403,6 +403,8 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 guard pair.count >= 2 else { return nil }
                 return ["\(pair[0])", "\(pair[1])"]
             }
+            let layout = (cObj["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let telemetry = MacDisplayTelemetry.parse(cObj["telemetry"] as? [String: Any])
             let card = DeskCardWidget(
                 title: title,
                 tag: tag,
@@ -413,7 +415,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 ttlSec: ttl,
                 ageSec: 0,
                 mode: mode,
-                faceId: faceId
+                faceId: faceId,
+                layout: (layout?.isEmpty == false) ? layout : nil,
+                telemetry: telemetry
             )
             var parsedRecipe: DeskWidgetRecipe?
             if let rObj = body["recipe"] as? [String: Any],
