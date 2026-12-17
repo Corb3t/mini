@@ -2,7 +2,7 @@ import { html } from 'htm/preact'
 import { icon } from '../icons.js'
 import { Indicator, Snapshot, Tools } from '../views.js'
 import { Hardware, hardware } from '../hardware.js'
-import { connected, platform } from '../data/model.js'
+import { connected, isAuthFault, platform } from '../data/model.js'
 
 export function render(node, { rows, d, pendingOps, opErrors }, go) {
   return html`<div class="scroll grid pairs" data-point="snapshot" aria-label="KVM snapshots">
@@ -15,8 +15,12 @@ export function render(node, { rows, d, pendingOps, opErrors }, go) {
             go('lcd', x.id)
             return
           }
+          if (x.id === d.id && x.isLive && (!x.tokenConfigured || isAuthFault(x))) {
+            go('settings', x.id)
+            return
+          }
           go('select', x.id)
-        }} onDblClick=${() => go('preview', x.id)}>
+        }} onDblClick=${() => go(x.isLive && (!x.tokenConfigured || isAuthFault(x)) ? 'settings' : 'preview', x.id)}>
         <${Snapshot} d=${x} onCycleLcd=${(x.isLive || x.model === 'JetKVM Mini') ? id => go('lcd', id) : null} lcdHint=${x.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect JetKVM physical display (V)'} />
         ${x.id === d.id && html`<span class="bezel" aria-hidden="true"></span>`}
         <span class="identity">

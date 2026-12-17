@@ -48,6 +48,14 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _extract_token_or_op_ref(raw: str) -> str:
+    trimmed = str(raw or "").strip()
+    if not trimmed or trimmed.startswith("op://"):
+        return trimmed
+    m = re.search(r"\bjk_[A-Za-z0-9_-]{8,}\b", trimmed)
+    return m.group(0) if m else trimmed
+
+
 def format_bytes(size: int) -> str:
     if size < 1024:
         return f"{size} B"
@@ -2704,6 +2712,7 @@ class LiveFleetHub:
             dev = self._find_device(dev_id)
             if not dev:
                 return {"ok": False, "notice": "Device not found"}
+            op_failed_msg = None
             with self._lock:
                 ov = dict(self.overrides.get(dev_id) or {})
                 name = str(body.get("name") or "").strip()
@@ -2716,17 +2725,16 @@ class LiveFleetHub:
                 if body.get("model"):
                     ov["model"] = str(body["model"])
                 note = f"Saved settings for {ov.get('name') or dev['name']}"
-                token_in = str(body.get("token") or "").strip()
+                token_in = _extract_token_or_op_ref(str(body.get("token") or ""))
                 if token_in:
                     if token_in.startswith("op://"):
                         ov["opTokenRef"] = token_in
                         self.vault.clear_secret(dev["host"])
                         ok_op, msg_op = self.vault.resolve_op_ref(token_in)
-                        note = (
-                            f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
-                            if ok_op
-                            else f"Saved op:// ref, but op read failed: {msg_op}"
-                        )
+                        if ok_op:
+                            note = f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
+                        else:
+                            op_failed_msg = f"1Password read failed: {msg_op}"
                     else:
                         ov.pop("opTokenRef", None)
                         _, store_name = self.vault.save_secret(dev["host"], token_in)
@@ -2736,7 +2744,34 @@ class LiveFleetHub:
                 self.overrides[dev_id] = ov
                 self._persist_config()
                 self._rebuild_projected()
+            if op_failed_msg:
+                return {"ok": False, "notice": op_failed_msg, "fleet": self.envelope()}
             self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
+            if token_in:
+                refreshed = self._find_device(dev_id)
+                if refreshed:
+                    rfault = refreshed.get("fault")
+                    rname = refreshed.get("name") or dev["name"]
+                    if rfault == "Token invalid":
+                        return {
+                            "ok": False,
+                            "notice": f"Token rejected (401). Copy the full jk_… key from Settings → Agents and API on {rname}.",
+                            "fleet": self.envelope(),
+                        }
+                    if rfault == "API off":
+                        return {
+                            "ok": False,
+                            "notice": f"Agents and API access is off on {rname} (403). Turn it on in Settings → Agents and API.",
+                            "fleet": self.envelope(),
+                        }
+                    if rfault == "Offline":
+                        return {
+                            "ok": False,
+                            "notice": f"Saved token, but {rname} is unreachable right now.",
+                            "fleet": self.envelope(),
+                        }
+                    if refreshed.get("tokenRole"):
+                        note = f"Connected to {rname} · {refreshed['tokenRole']} access verified"
             return {"ok": True, "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveClearToken":
@@ -3722,6 +3757,20 @@ def run_self_test() -> None:
             assert pushed_dc["value"] == "1920 × 1080"
             assert pushed_dc["rows"] == [["Wi-Fi", "LabNet -51dB"], ["USB HID", "HID ready"], ["Firmware", "0.5.25"]]
             assert "/api/display/card:Stub Live:True" in mock_calls
+
+            save_snippet_payload = json.dumps(
+                {
+                    "type": "liveSaveSettings",
+                    "id": d0["id"],
+                    "token": 'claude mcp add --transport http stub http://stub/api/mcp --header "Authorization: Bearer jk_unit_stub_secret"',
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=save_snippet_payload, headers={"Content-Type": "application/json"})
+            save_snippet_raw = conn.getresponse().read().decode("utf-8")
+            assert "jk_unit_stub_secret" not in save_snippet_raw, "token leaked in saveSettings response"
+            save_snippet_obj = json.loads(save_snippet_raw)
+            assert save_snippet_obj["ok"] is True and "Admin access verified" in save_snippet_obj["notice"]
+            assert save_snippet_obj["fleet"]["devices"][0]["tokenRole"] == "Admin"
             conn.close()
         finally:
             web_srv.shutdown()

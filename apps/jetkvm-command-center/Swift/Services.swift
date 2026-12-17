@@ -383,6 +383,12 @@ enum PureSwiftSelfTests {
               !PureMenuBarRules.isBackgroundDisplayOrTelemetryActor(agent: "Codex", token: "antigravity-admin", action: "click", isInput: true, ownReadMethods: readMethods) else {
             throw NSError(domain: "SelfTest", code: 10, userInfo: [NSLocalizedDescriptionKey: "MCP background actor filter mismatch"])
         }
+
+        guard PureMenuBarRules.extractTokenOrOpRef("  jk_abcd1234EFGH  ") == "jk_abcd1234EFGH",
+              PureMenuBarRules.extractTokenOrOpRef("claude mcp add --header \"Authorization: Bearer jk_demo_tok_987654\"") == "jk_demo_tok_987654",
+              PureMenuBarRules.extractTokenOrOpRef("op://Homelab/JetKVM/credential") == "op://Homelab/JetKVM/credential" else {
+            throw NSError(domain: "SelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "Token extraction mismatch"])
+        }
         print("Pure Swift service & model checks OK")
     }
 }

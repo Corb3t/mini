@@ -5,23 +5,23 @@ import { icon } from './icons.js'
 import { Indicator } from './views.js'
 import { Display } from './displays.js'
 import { Hardware } from './hardware.js'
-import { online, warning, isAuthFault, isUsbDetached, suggestedOsDisplay } from './data/model.js'
+import { online, warning, isAuthFault, isUsbDetached, suggestedOsDisplay, extractTokenInput } from './data/model.js'
 import { readClientViewPrefs, writeClientViewPrefs } from './data/settings_sim.js'
-import { openLiveWebUI, sendLiveWOL } from './bridge.js'
+import { openLiveWebUI, readClipboard, sendLiveWOL } from './bridge.js'
 
 export const SETTINGS_CATEGORIES = [
-  { id: 'general', label: 'General & Updates', short: 'General', icon: 'settings', group: 'Host & Input' },
-  { id: 'video', label: 'Video & Audio', short: 'Video', icon: 'monitor', group: 'Host & Input' },
-  { id: 'mouse', label: 'Mouse & Jiggler', short: 'Mouse', icon: 'pointer', group: 'Host & Input' },
-  { id: 'keyboard', label: 'Keyboard & Macros', short: 'Keyboard', icon: 'keys', group: 'Host & Input' },
-  { id: 'media', label: 'Virtual Media', short: 'Media', icon: 'disc', group: 'Media & Hardware' },
-  { id: 'os-services', label: 'OS Services', short: 'OS Services', icon: 'kvm', group: 'Media & Hardware' },
-  { id: 'hardware', label: 'Hardware & USB', short: 'Hardware', icon: 'sliders', group: 'Media & Hardware' },
-  { id: 'network', label: 'Network & Wi-Fi', short: 'Network', icon: 'wifi', group: 'Network & Access' },
-  { id: 'tailscale', label: 'Tailscale', short: 'Tailscale', icon: 'tails', group: 'Network & Access' },
-  { id: 'mqtt', label: 'MQTT', short: 'MQTT', icon: 'bolt', group: 'Network & Access' },
-  { id: 'access', label: 'Access & Security', short: 'Access', icon: 'shield', group: 'Network & Access' },
-  { id: 'advanced', label: 'Advanced', short: 'Advanced', icon: 'terminal', group: 'Network & Access' }
+  { id: 'general', label: 'General & Updates', short: 'General', icon: 'settings', group: 'Host & Input', summary: 'Name this KVM, manage its connection token, and check for firmware updates.' },
+  { id: 'video', label: 'Video & Audio', short: 'Video', icon: 'monitor', group: 'Host & Input', summary: 'Adjust display resolution (EDID), stream quality, and HDMI or OS Services capture.' },
+  { id: 'mouse', label: 'Mouse & Jiggler', short: 'Mouse', icon: 'pointer', group: 'Host & Input', summary: 'Choose cursor tracking mode, scroll direction, and keep-awake mouse jiggler.' },
+  { id: 'keyboard', label: 'Keyboard & Macros', short: 'Keyboard', icon: 'keys', group: 'Host & Input', summary: 'Set the host keyboard layout, status LEDs, and reusable keystroke macros.' },
+  { id: 'media', label: 'Virtual Media', short: 'Media', icon: 'disc', group: 'Media & Hardware', summary: 'Boot or mount an ISO or disk image on the host computer from a URL or SD card.' },
+  { id: 'os-services', label: 'OS Services', short: 'OS Services', icon: 'kvm', group: 'Media & Hardware', summary: 'Optional USB companion agent for multi-display capture, clipboard, and terminal.' },
+  { id: 'hardware', label: 'Hardware & USB', short: 'Hardware', icon: 'sliders', group: 'Media & Hardware', summary: 'Control physical screen brightness, rotation, night schedule, and USB identity.' },
+  { id: 'network', label: 'Network & Wi-Fi', short: 'Network', icon: 'wifi', group: 'Network & Access', summary: 'Configure DHCP or static IP, local .local hostname, Wi-Fi, and time synchronization.' },
+  { id: 'tailscale', label: 'Tailscale', short: 'Tailscale', icon: 'tails', group: 'Network & Access', summary: 'Manage private mesh networking to reach this KVM securely from anywhere.' },
+  { id: 'mqtt', label: 'MQTT', short: 'MQTT', icon: 'bolt', group: 'Network & Access', summary: 'Publish telemetry and trigger actions from Home Assistant or an MQTT broker.' },
+  { id: 'access', label: 'Access & Security', short: 'Access', icon: 'shield', group: 'Network & Access', summary: 'Manage the local browser password, HTTPS certificates, and JetKVM Cloud link.' },
+  { id: 'advanced', label: 'Advanced', short: 'Advanced', icon: 'terminal', group: 'Network & Access', summary: 'Firmware update channel, hardware diagnostics, reboot, and factory reset.' }
 ]
 
 const USB_PRESETS = {
@@ -429,6 +429,7 @@ export function DeviceSettings({
           <h2>${activeCat.label}</h2>
           ${settingsBusy && html`<span class="caption">Reading device state…</span>`}
         </div>
+        ${activeCat.summary && html`<p class="ds-section-lead">${activeCat.summary}</p>`}
 
         ${errors.auth && tab !== 'general' && tab !== 'access' && html`<div class="ds-alert">
           <span>${icon('keys', 15)} ${errors.auth}</span>
@@ -445,11 +446,29 @@ export function DeviceSettings({
               screen: profileScreen.value,
               model: profileModel.value,
               ssh: profileSsh.value.trim(),
-              token: profileToken.value.trim()
+              token: extractTokenInput(profileToken.value)
             })
             profileToken.value = ''
           }}>
             <h3 class="ds-section-h3">Command Center profile & authentication</h3>
+            ${isLive && (!d.tokenConfigured || isAuthFault(d)) && html`
+              <div class="connect-steps ds-connect-card">
+                <div class="row connect-step">
+                  <span class="step-num" aria-hidden="true">1</span>
+                  <span class="connect-step-text">Open <strong>Agents and API</strong> on ${d.name}</span>
+                  <span class="spacer"></span>
+                  <button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, 'settings/agents')}>Open Agents & API ↗</button>
+                </div>
+                <div class="row connect-step">
+                  <span class="step-num" aria-hidden="true">2</span>
+                  <span class="connect-step-text">Turn on API access, create an <strong>Admin</strong> token, and copy it.</span>
+                </div>
+                <div class="row connect-step">
+                  <span class="step-num" aria-hidden="true">3</span>
+                  <span class="connect-step-text">Paste the token or CLI snippet below and click <strong>Save to ${tokenStoreName} & Connect</strong>.</span>
+                </div>
+              </div>
+            `}
             <${SettingRow} label="Display name" hint="Shown across fleet grid, quick switch, and audit log">
               <input type="text" aria-label="Display name" maxlength="40" disabled=${!canEditProfile} value=${profileName.value} onInput=${e => { profileName.value = e.currentTarget.value }} />
             <//>
@@ -472,15 +491,19 @@ export function DeviceSettings({
               <input type="text" aria-label="SSH target" maxlength="80" disabled=${!canEditProfile} placeholder="user@host.ts.net" value=${profileSsh.value} onInput=${e => { profileSsh.value = e.currentTarget.value }} />
             <//>
             ${isLive && html`
-              <${SettingRow} label="API Bearer token" hint=${d.tokenConfigured ? 'Stored in ' + (d.tokenSource || tokenStoreName) + (d.tokenRole ? ' · Role: ' + d.tokenRole : '') : 'Paste an Admin jk_… token or op://vault/item/token reference'}>
+              <${SettingRow} label="API Bearer token" hint=${d.tokenConfigured ? 'Stored in ' + (d.tokenSource || tokenStoreName) + (d.tokenRole ? ' · Role: ' + d.tokenRole : '') : 'Paste an Admin jk_… key, CLI snippet, or op://vault/item/field'}>
                 <div class="ds-inline">
                   <input type="password" aria-label="API Bearer token" autocomplete="off" spellcheck="false"
-                    placeholder=${d.tokenConfigured ? 'Saved · paste new token to replace' : 'jk_… or op://…'}
-                    value=${profileToken.value} onInput=${e => { profileToken.value = e.currentTarget.value }} />
+                    placeholder=${d.tokenConfigured ? 'Saved · paste new token to replace' : 'Paste jk_… key or op://…'}
+                    value=${profileToken.value} onInput=${e => { profileToken.value = extractTokenInput(e.currentTarget.value) }} />
+                  <button type="button" class="control compact-btn" onClick=${async () => {
+                    const clip = await readClipboard()
+                    if (clip) profileToken.value = extractTokenInput(clip)
+                    else go('notify', 'Clipboard is empty')
+                  }}>Paste</button>
                   ${d.tokenConfigured && html`<button type="button" class="control compact-btn" onClick=${() => onClearToken(d.id)}>Remove</button>`}
                 </div>
               <//>
-              ${!d.tokenConfigured && html`<p class="quiet compact-p">First-time factory bootstrap: JetKVM firmware only allows creating the initial API token from a local browser session. <button type="button" class="link" onClick=${() => openLiveWebUI(d, '')}>Bootstrap first token on device ↗</button></p>`}
             `}
             <div class="row ds-form-actions">
               <span class=${'caption' + (profileDirty && canEditProfile ? ' warn-text' : '')}>${!canEditProfile ? 'Read-only profile' : profileDirty ? 'Unsaved draft edits' : 'Matches saved profile'}</span>

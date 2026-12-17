@@ -21,6 +21,7 @@ import {
   shouldDisableLegacyOsVideo,
   isStaleLiveFrame,
   hasHeldHidKeys,
+  extractTokenInput,
   formatUptime,
   formatAuditAge
 } from './data/model.js'
@@ -528,6 +529,7 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const init = inferInitialRecipe()
   const lcdTab = useSignal('widget')
   const userTouched = useSignal(false)
+  const customizeOpen = useSignal(init.preset === 'composite:custom')
   const presetKey = useSignal(init.preset)
   const titleDraft = useSignal(init.title)
   const toneDraft = useSignal(init.tone)
@@ -563,6 +565,7 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
     userTouched.value = true
     if (nextKey === 'composite:custom') {
       presetKey.value = 'composite:custom'
+      customizeOpen.value = true
       return
     }
     const next = recipeForPreset(d, nextKey, deskHubCards)
@@ -659,7 +662,7 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
       ${lcdTab.value === 'widget' ? html`
         <div class="widget-two-col">
           <label class="widget-field">
-            <span class="widget-lbl">Template</span>
+            <span class="widget-lbl">Screen preset</span>
             <select class="widget-select" aria-label="Widget template" value=${presetKey.value} onChange=${e => applyTemplate(e.currentTarget.value)}>
               ${WIDGET_PRESET_GROUPS.map(group => {
                 if (group.requiresHub && d.isLive && !deskHubConnected) return null
@@ -679,61 +682,87 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
           </label>
         </div>
 
-        <div class="widget-two-col">
-          <label class="widget-field">
-            <span class="widget-lbl">Primary data point</span>
-            <select class="widget-select" aria-label="Primary metric data point" value=${primaryPoint.value}
-              onChange=${e => onPickPrimaryPoint(e.currentTarget.value)}>
-              ${primaryGroups.map(grp => html`
-                <optgroup key=${grp.label} label=${grp.label}>
-                  ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${primaryPoint.value === pid}>${lbl}</option>`)}
-                </optgroup>
-              `)}
-            </select>
-          </label>
-          <label class="widget-field">
-            <span class="widget-lbl">Sparkline history</span>
-            <select class="widget-select" aria-label="Sparkline history data point" value=${sparkSource.value}
-              onChange=${e => onPickSparkSource(e.currentTarget.value)}>
-              ${sparkOptions.map(([sid, lbl]) => html`<option key=${sid} value=${sid} selected=${sparkSource.value === sid}>${lbl}</option>`)}
-            </select>
-          </label>
-        </div>
-
-        <div class="widget-style-row">
-          <div class="tone-bar" role="group" aria-label="Widget accent color">
-            ${WIDGET_TONES.map(t => html`
-              <button type="button" key=${t.tone} class=${'tone-chip' + (toneDraft.value === t.tone ? ' active' : '')}
-                aria-pressed=${toneDraft.value === t.tone}
-                onClick=${() => { userTouched.value = true; toneDraft.value = t.tone }}>
-                <span class="tone-dot" style=${'background:' + t.hex} aria-hidden="true"></span>${t.label}
-              </button>
-            `)}
+        ${!customizeOpen.value ? html`
+          <div class="widget-simple-card">
+            <p class="caption widget-simple-lead">Live preview updates automatically. Click Push to Mini to show this dashboard on the physical screen.</p>
+            <div class="widget-summary-list">
+              <div class="row widget-summary-row">
+                <span class="caption">Primary metric</span>
+                <strong>${primaryResolved?.label || 'Auto'} · ${draftCard.value}</strong>
+              </div>
+              <div class="row widget-summary-row">
+                <span class="caption">Rows shown</span>
+                <span>${(draftCard.rows || []).map(r => r[0]).join(' · ') || 'None'}</span>
+              </div>
+            </div>
+            <div class="row">
+              <button type="button" class="control compact-btn" onClick=${() => { customizeOpen.value = true }}>Customize data points & colors…</button>
+            </div>
           </div>
-        </div>
-
-        <div class="widget-rows-grid">
-          <span class="widget-lbl">Telemetry rows (label + live data point)</span>
-          ${[0, 1, 2].map(idx => {
-            const binding = rowBindings.value[idx]
-            const resolvedRow = resolveDataPoint(binding.point, d, deskHubCards)
-            const defaultRowLbl = resolvedRow ? resolvedRow.label : 'Hidden'
-            return html`<div class="widget-kv-row" key=${idx}>
-              <input type="text" aria-label=${'Row ' + (idx + 1) + ' label'} maxlength="12"
-                disabled=${binding.point === 'none'}
-                placeholder=${defaultRowLbl} value=${binding.label}
-                onInput=${e => onEditRowLabel(idx, e.currentTarget.value)} />
-              <select class="widget-row-select" aria-label=${'Row ' + (idx + 1) + ' data point'} value=${binding.point}
-                onChange=${e => onPickRowPoint(idx, e.currentTarget.value)}>
-                ${rowGroups.map(grp => html`
+        ` : html`
+          <div class="row widget-custom-head">
+            <span class="widget-lbl">Custom live data mix</span>
+            <span class="spacer"></span>
+            ${presetKey.value !== 'composite:custom' && html`
+              <button type="button" class="subtle compact-btn" onClick=${() => { customizeOpen.value = false }}>Simple view</button>
+            `}
+          </div>
+          <div class="widget-two-col">
+            <label class="widget-field">
+              <span class="widget-lbl">Primary data point</span>
+              <select class="widget-select" aria-label="Primary metric data point" value=${primaryPoint.value}
+                onChange=${e => onPickPrimaryPoint(e.currentTarget.value)}>
+                ${primaryGroups.map(grp => html`
                   <optgroup key=${grp.label} label=${grp.label}>
-                    ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${binding.point === pid}>${lbl}</option>`)}
+                    ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${primaryPoint.value === pid}>${lbl}</option>`)}
                   </optgroup>
                 `)}
               </select>
-            </div>`
-          })}
-        </div>
+            </label>
+            <label class="widget-field">
+              <span class="widget-lbl">Sparkline history</span>
+              <select class="widget-select" aria-label="Sparkline history data point" value=${sparkSource.value}
+                onChange=${e => onPickSparkSource(e.currentTarget.value)}>
+                ${sparkOptions.map(([sid, lbl]) => html`<option key=${sid} value=${sid} selected=${sparkSource.value === sid}>${lbl}</option>`)}
+              </select>
+            </label>
+          </div>
+
+          <div class="widget-style-row">
+            <div class="tone-bar" role="group" aria-label="Widget accent color">
+              ${WIDGET_TONES.map(t => html`
+                <button type="button" key=${t.tone} class=${'tone-chip' + (toneDraft.value === t.tone ? ' active' : '')}
+                  aria-pressed=${toneDraft.value === t.tone}
+                  onClick=${() => { userTouched.value = true; toneDraft.value = t.tone }}>
+                  <span class="tone-dot" style=${'background:' + t.hex} aria-hidden="true"></span>${t.label}
+                </button>
+              `)}
+            </div>
+          </div>
+
+          <div class="widget-rows-grid">
+            <span class="widget-lbl">Telemetry rows (label + live data point)</span>
+            ${[0, 1, 2].map(idx => {
+              const binding = rowBindings.value[idx]
+              const resolvedRow = resolveDataPoint(binding.point, d, deskHubCards)
+              const defaultRowLbl = resolvedRow ? resolvedRow.label : 'Hidden'
+              return html`<div class="widget-kv-row" key=${idx}>
+                <input type="text" aria-label=${'Row ' + (idx + 1) + ' label'} maxlength="12"
+                  disabled=${binding.point === 'none'}
+                  placeholder=${defaultRowLbl} value=${binding.label}
+                  onInput=${e => onEditRowLabel(idx, e.currentTarget.value)} />
+                <select class="widget-row-select" aria-label=${'Row ' + (idx + 1) + ' data point'} value=${binding.point}
+                  onChange=${e => onPickRowPoint(idx, e.currentTarget.value)}>
+                  ${rowGroups.map(grp => html`
+                    <optgroup key=${grp.label} label=${grp.label}>
+                      ${grp.options.map(([pid, lbl]) => html`<option key=${pid} value=${pid} selected=${binding.point === pid}>${lbl}</option>`)}
+                    </optgroup>
+                  `)}
+                </select>
+              </div>`
+            })}
+          </div>
+        `}
       ` : html`
         <div class="lcd-live-meta">
           <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? 'Live ST7789 hardware' : '240 × 240 ST7789 IPS'}</strong>
@@ -817,6 +846,8 @@ export function Sheet({
   const editScreen = useSignal(d?.screen || 'mac')
   const host = useSignal(d?.ssh || '')
   const tokenInput = useSignal('')
+  const showOptionalProfile = useSignal(false)
+  const showReplaceToken = useSignal(false)
   const initialOsPick = d?.osServicesVideoEnabledSetting
     ? (d?.osServicesCaptureDisplay ? 'disp:' + d.osServicesCaptureDisplay : 'auto')
     : 'hdmi'
@@ -857,10 +888,11 @@ export function Sheet({
   const screens = [['mac', 'macOS'], ['unraid', 'Unraid OS'], ['linux', 'Linux'], ['server', 'Proxmox VE'], ['windows', 'Windows']]
   const sshCmd = d?.isLive ? ('ssh ' + (d?.ssh || '')) : ('ssh demo@' + d?.ssh)
   const sshPattern = '([a-zA-Z0-9][a-zA-Z0-9._\\-]*@)?([a-zA-Z0-9][a-zA-Z0-9.\\-]*|\\[[0-9a-fA-F:]+\\])(?::[0-9]{1,5})?'
+  const liveNeedsConnect = !!(d?.isLive && (!d.tokenConfigured || isAuthFault(d)))
   const titles = {
     prefs: 'Command Center settings',
     network: 'Tailscale',
-    settings: 'JetKVM settings',
+    settings: liveNeedsConnect ? ('Connect ' + (d?.name || 'JetKVM')) : 'JetKVM settings',
     keys: 'Keyboard shortcuts',
     ssh: 'SSH in Terminal',
     info: 'Device details',
@@ -1237,6 +1269,13 @@ export function Sheet({
         <div class="caption help compact-help">Arrows select · Space preview · Return open · S SSH · K keys · D settings · B blur · L play/pause · M MCP</div>`}
 
       ${panel === 'prefs' && html`
+        ${hasLiveTransport() && !isLiveMode && html`
+          <div class="row demo-return-bar">
+            <span>Viewing simulated demo fleet</span>
+            <span class="spacer"></span>
+            <button type="button" class="primary compact-btn" onClick=${() => { go('scenario', 'live'); done() }}>Switch to Live Tailscale</button>
+          </div>
+        `}
         <${Picker} label="Appearance" value=${route.value.theme} items=${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onPick=${v => nav({ theme: v })} />
         <${Picker} label="Device view" value=${route.value.v} items=${[['a', 'Snapshot Grid'], ['b', 'Quick Switch']]} onPick=${v => nav({ v })} />
         <label class="row form-row compact-form-row">Privacy blur host screens (B)
@@ -1305,7 +1344,7 @@ export function Sheet({
             screen: editScreen.value,
             ssh: host.value.trim(),
             model: model.value,
-            token: tokenInput.value.trim(),
+            token: extractTokenInput(tokenInput.value),
             osDisplayChanged: osChanged,
             osDisplayId: osCapturePick.value.startsWith('disp:') ? osCapturePick.value.slice(5) : '',
             osDisplayEnabled: osCapturePick.value !== 'hdmi',
@@ -1313,44 +1352,110 @@ export function Sheet({
             force1080Enabled: force1080Draft.value
           })
         }}>
-          <label class="row form-row compact-form-row">API token
-            <input type="password" aria-label="API token" autocomplete="off" spellcheck="false"
-              placeholder=${d.tokenConfigured ? 'Saved in ' + (d.tokenSource || 'Keychain') + (d.tokenRole ? ' (' + d.tokenRole + ')' : '') + ' · paste to replace' : 'Paste jk_… token or op://vault/item/token'}
-              value=${tokenInput.value} onInput=${e => { tokenInput.value = e.currentTarget.value }} />
-          </label>
-          <div class="row token-actions">
-            <span class="caption">${d.tokenConfigured ? 'Full on-device configuration available in Command Center' : 'Paste jk_… Admin token or bootstrap first token'}</span>
-            <span class="spacer"></span>
-            ${d.tokenConfigured
-              ? html`<button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>`
-              : hasLiveTransport() && html`<button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Bootstrap token ↗</button>`}
-            <button type="button" class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
-          </div>
-          <label class="row form-row compact-form-row">Display name
-            <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
-          </label>
-          <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
-          ${d.osServicesConnected && d.tokenRole === 'Admin' && ((d.osServicesAvailableDisplays || []).length > 0 || d.osServicesVideoEnabledSetting || d.osServicesCaptureDisplay) && html`
-            <${Picker} label="Video source" value=${osCapturePick.value}
-              items=${[
-                ['hdmi', 'Physical HDMI'],
-                ['auto', 'OS Services · Auto'],
-                ...(d.osServicesAvailableDisplays || []).map(id => ['disp:' + id, 'OS Services · Display ' + id]),
-                ...(d.osServicesCaptureDisplay && !(d.osServicesAvailableDisplays || []).includes(d.osServicesCaptureDisplay)
-                  ? [['disp:' + d.osServicesCaptureDisplay, 'OS Services · Display ' + d.osServicesCaptureDisplay + ' (unavailable)']]
-                  : [])
-              ]}
-              onPick=${v => { osCapturePick.value = v }} />
-          `}
-          ${d.tokenRole === 'Admin' && d.force1080p60Enabled != null && html`
-            <label class="row form-row compact-form-row">Allow 1080p60 HDMI (30 fps encode)
+          ${liveNeedsConnect ? html`
+            <div class="connect-steps">
+              <div class="row connect-step">
+                <span class="step-num" aria-hidden="true">1</span>
+                <span class="connect-step-text">Open <strong>Agents and API</strong> on ${d.name}</span>
+                <span class="spacer"></span>
+                ${hasLiveTransport() && html`
+                  <button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, 'settings/agents')}>Open Agents & API ↗</button>
+                `}
+              </div>
+              <div class="row connect-step">
+                <span class="step-num" aria-hidden="true">2</span>
+                <span class="connect-step-text">Turn on API access, create an <strong>Admin</strong> token, and copy it.</span>
+              </div>
+              <div class="connect-step connect-step-col">
+                <div class="row">
+                  <span class="step-num" aria-hidden="true">3</span>
+                  <label class="connect-token-label" for="connect-api-token">Paste API token</label>
+                </div>
+                <div class="row connect-paste-row">
+                  <input id="connect-api-token" type="password" aria-label="API token" autocomplete="off" spellcheck="false"
+                    placeholder="Paste jk_… key or CLI snippet from Mini…"
+                    value=${tokenInput.value} onInput=${e => { tokenInput.value = extractTokenInput(e.currentTarget.value) }} />
+                  <button type="button" class="control compact-btn" onClick=${async () => {
+                    const clip = await readClipboard()
+                    if (clip) tokenInput.value = extractTokenInput(clip)
+                    else go('notify', 'Clipboard is empty')
+                  }}>Paste</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="row token-actions">
+              <button type="button" class="subtle compact-btn connect-more-toggle" aria-expanded=${showOptionalProfile.value}
+                onClick=${() => { showOptionalProfile.value = !showOptionalProfile.value }}>
+                ${showOptionalProfile.value ? 'Hide optional settings' : 'Optional: name, OS, SSH & 1Password…'}
+              </button>
               <span class="spacer"></span>
-              <input type="checkbox" style="width:auto;margin:0" checked=${force1080Draft.value} onChange=${e => { force1080Draft.value = e.currentTarget.checked }} />
+              <button type="button" class="subtle compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
+            </div>
+
+            ${showOptionalProfile.value && html`
+              <div class="connect-optional-box">
+                <p class="caption compact-p">1Password CLI tip: paste an <code>op://vault/item/field</code> reference instead of a raw key.</p>
+                <label class="row form-row compact-form-row">Display name
+                  <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
+                </label>
+                <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
+                <label class="row form-row compact-form-row">SSH target
+                  <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
+                </label>
+              </div>
+            `}
+          ` : html`
+            <div class="row token-actions">
+              <span><strong>Connected · ${d.tokenRole || 'Admin'}</strong> <span class="caption">(${d.tokenSource || 'Keychain'})</span></span>
+              <span class="spacer"></span>
+              <button type="button" class="control compact-btn" onClick=${() => { showReplaceToken.value = !showReplaceToken.value }}>
+                ${showReplaceToken.value ? 'Cancel replace' : 'Replace token'}
+              </button>
+              <button type="button" class="control compact-btn" onClick=${() => go('fullSettings', d.id)}>All settings →</button>
+            </div>
+            ${showReplaceToken.value && html`
+              <label class="row form-row compact-form-row">API token
+                <input type="password" aria-label="API token" autocomplete="off" spellcheck="false"
+                  placeholder="Paste new jk_… token or op://vault/item/field"
+                  value=${tokenInput.value} onInput=${e => { tokenInput.value = extractTokenInput(e.currentTarget.value) }} />
+              </label>
+              <div class="row token-actions">
+                <button type="button" class="control compact-btn" onClick=${async () => {
+                  const clip = await readClipboard()
+                  if (clip) tokenInput.value = extractTokenInput(clip)
+                  else go('notify', 'Clipboard is empty')
+                }}>Paste</button>
+                <span class="spacer"></span>
+                <button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>
+              </div>
+            `}
+            <label class="row form-row compact-form-row">Display name
+              <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
+            </label>
+            <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
+            ${d.osServicesConnected && d.tokenRole === 'Admin' && ((d.osServicesAvailableDisplays || []).length > 0 || d.osServicesVideoEnabledSetting || d.osServicesCaptureDisplay) && html`
+              <${Picker} label="Video source" value=${osCapturePick.value}
+                items=${[
+                  ['hdmi', 'Physical HDMI'],
+                  ['auto', 'OS Services · Auto'],
+                  ...(d.osServicesAvailableDisplays || []).map(id => ['disp:' + id, 'OS Services · Display ' + id]),
+                  ...(d.osServicesCaptureDisplay && !(d.osServicesAvailableDisplays || []).includes(d.osServicesCaptureDisplay)
+                    ? [['disp:' + d.osServicesCaptureDisplay, 'OS Services · Display ' + d.osServicesCaptureDisplay + ' (unavailable)']]
+                    : [])
+                ]}
+                onPick=${v => { osCapturePick.value = v }} />
+            `}
+            ${d.tokenRole === 'Admin' && d.force1080p60Enabled != null && html`
+              <label class="row form-row compact-form-row">Allow 1080p60 HDMI (30 fps encode)
+                <span class="spacer"></span>
+                <input type="checkbox" style="width:auto;margin:0" checked=${force1080Draft.value} onChange=${e => { force1080Draft.value = e.currentTarget.checked }} />
+              </label>
+            `}
+            <label class="row form-row compact-form-row">SSH target
+              <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
             </label>
           `}
-          <label class="row form-row compact-form-row">SSH target
-            <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
-          </label>
 
           ${(d.media || []).length > 0 && html`<div class="media-shelf">
             <h3 class="compact-h3">Virtual media (${d.tokenRole || 'View'})</h3>
@@ -1368,7 +1473,7 @@ export function Sheet({
             <button class="control compact-btn" type="button" onClick=${done}>Cancel</button>
             ${d.isManual && html`<button class="subtle compact-btn" type="button" disabled=${busyOp('removeManual')} onClick=${() => go('removeLiveManual', d.id)}>${busyOp('removeManual') ? 'Removing…' : 'Remove manual KVM'}</button>`}
             <span class="spacer"></span>
-            <button class="primary compact-btn" type="submit" disabled=${busyOp('saveSettings')}>${busyOp('saveSettings') ? 'Saving…' : tokenInput.value.trim() ? 'Save to Keychain & Connect' : 'Save changes'}</button>
+            <button class="primary compact-btn" type="submit" disabled=${busyOp('saveSettings') || (liveNeedsConnect && !tokenInput.value.trim() && !showOptionalProfile.value)}>${busyOp('saveSettings') ? 'Verifying…' : (liveNeedsConnect || tokenInput.value.trim()) ? 'Verify & Connect' : 'Save changes'}</button>
           </div>
         </form>` : html`
         <form onSubmit=${e => { e.preventDefault(); go('save', { ssh: host.value.trim(), quality: quality.value, layout: layout.value, model: model.value }) }}>

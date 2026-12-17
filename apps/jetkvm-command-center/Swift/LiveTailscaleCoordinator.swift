@@ -392,7 +392,7 @@ final class LiveFleetCoordinator: ObservableObject {
         if let t = trimmedSSH, !t.isEmpty, JetKVMHostValidator.buildSSHURL(t) == nil {
             return (false, "Invalid SSH target — expected user@hostname or hostname")
         }
-        let tokenInput = rawTokenOrOpRef?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokenInput = rawTokenOrOpRef.map { PureMenuBarRules.extractTokenOrOpRef($0) }
         if let tok = tokenInput, !tok.isEmpty, tok.hasPrefix("op://"), !JetKVMHostValidator.isValidOnePasswordRef(tok) {
             return (false, "Invalid 1Password reference — expected op://vault/item/field")
         }
@@ -450,6 +450,24 @@ final class LiveFleetCoordinator: ObservableObject {
         persistConfig()
         rebuildProjectedModels()
         _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
+        if let tok = tokenInput, !tok.isEmpty, tokenOK,
+           let refreshed = devices.first(where: { $0.id == deviceId }) {
+            if refreshed.fault == "Token invalid" {
+                return (false, "Token rejected (401). Copy the full jk_… key from Settings → Agents and API on \(displayLabel).")
+            }
+            if refreshed.fault == "API off" {
+                return (false, "Agents and API access is off on \(displayLabel) (403). Turn it on in Settings → Agents and API, then click Verify & Connect.")
+            }
+            if refreshed.fault == "Insecure HTTP" {
+                return (false, refreshed.authError ?? "Refused cleartext HTTP outside Tailscale.")
+            }
+            if refreshed.fault == "Offline" {
+                return (false, "Saved to Keychain, but \(displayLabel) is unreachable over Tailscale right now.")
+            }
+            if let role = refreshed.tokenRole {
+                statusNote = "Connected to \(displayLabel) · \(role) access verified"
+            }
+        }
         return (tokenOK, statusNote)
     }
 

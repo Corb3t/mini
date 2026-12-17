@@ -1049,13 +1049,23 @@ function saveDeviceProfile(d, profile) {
 function Empty({ isLiveMode, tailscaleError }) {
   return html`<div class="empty">
     <span data-point="snapshot">${icon(tailscaleError ? 'warn' : 'monitor', 46)}<span class="sr">Add a KVM for a snapshot</span></span>
-    <h2 data-point="target">${isLiveMode ? (tailscaleError ? 'Tailscale unavailable' : 'No Tailscale KVMs discovered') : 'No KVMs yet'}</h2>
+    <h2 data-point="target">${isLiveMode ? (tailscaleError ? 'Start Tailscale to find your KVMs' : 'Ready to discover your JetKVMs') : 'No KVMs in this view'}</h2>
     <p data-point="access">${isLiveMode
-      ? (tailscaleError || 'Connect a JetKVM to your Tailscale network and click Refresh, or add an endpoint manually.')
-      : 'Add a sample device to preview its screen and try its controls.'}</p>
-    <div class="row" style="justify-content:center;gap:8px">
-      ${isLiveMode && html`<button class="control" onClick=${() => go('refresh')}>${icon('refresh', 15)} Retry scan</button>`}
-      <button class="primary" onClick=${() => go('add')}>${icon('plus')} ${isLiveMode ? 'Add Tailscale KVM' : 'Add demo KVM'}</button>
+      ? (tailscaleError
+          ? tailscaleError + ' Open Tailscale on this Mac and scan again, or try the interactive demo.'
+          : 'JetKVM Minis on your Tailscale network appear here automatically. Scan again, add one by address, or explore the interactive demo.')
+      : 'Add a sample KVM or switch to the full interactive demo fleet.'}</p>
+    <div class="row empty-actions" style="justify-content:center;gap:8px;flex-wrap:wrap">
+      ${isLiveMode
+        ? html`
+            <button class="primary" onClick=${() => go('refresh')}>${icon('refresh', 15)} Scan Tailscale</button>
+            <button class="control" onClick=${() => go('add')}>${icon('plus', 15)} Add by address</button>
+            <button class="control demo-fallback-btn" onClick=${() => go('scenario', 'ideal')}>Try demo</button>
+          `
+        : html`
+            <button class="primary" onClick=${() => go('scenario', 'ideal')}>Try interactive demo</button>
+            <button class="control" onClick=${() => go('add')}>${icon('plus', 15)} Add demo KVM</button>
+          `}
     </div>
   </div>`
 }
@@ -1265,7 +1275,11 @@ function App() {
           : html`<button class="foot-link" data-point="mcp" onClick=${() => go('agents')} title="MCP & API access (M)">
               ${icon('mcp', 18)}${liveMode ? 'API & MCP' : 'MCP activity'}
               ${active > 0 && html`<span class="active">${active} active</span>`}
-              ${liveMode && active === 0 && list.length > 0 && html`<span class="active">${list.filter(x => x.tokenConfigured && !isAuthFault(x) && x.tokenRole != null).length}/${list.length} auth</span>`}
+              ${liveMode && active === 0 && list.length > 0 && (() => {
+                const authedCount = list.filter(x => x.tokenConfigured && !isAuthFault(x) && x.tokenRole != null).length
+                const lbl = authedCount === 0 ? 'Setup needed' : authedCount === list.length ? authedCount + ' ready' : authedCount + '/' + list.length + ' ready'
+                return html`<span class="active">${lbl}</span>`
+              })()}
               ${icon('right', 12)}
             </button>`}
         <div class="spacer"></div>

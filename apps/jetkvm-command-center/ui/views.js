@@ -41,7 +41,7 @@ function HostFrame({ d, tag, showAgentRing }) {
         : !online(d)
         ? html`<span class="no-image">${icon('cloud', 24)}Offline</span>`
         : needsToken
-        ? html`<span class="no-image">${icon('keys', 23)}API token needed</span>`
+        ? html`<span class="no-image">${icon('keys', 22)}Setup needed</span>`
         : authErr
         ? html`<span class="no-image">${icon('warn', 23)}${d.fault}</span>`
         : d.fault === '1080p60 refused'
@@ -134,10 +134,11 @@ export function Tools({ d, go, pendingOps = {}, opErrors = {} }) {
   const resText = d.isLive ? d.resolutionLabel : (available(d) ? d.qualityLabel : '')
   const warnText = warning(d)
   const opErr = opErrors[d.id]
+  const liveNeedsAuth = d.isLive && (!d.tokenConfigured || isAuthFault(d))
   return html`<section class="tools">
     <div class="target">
       <button class="device-info" onClick=${() => go('info')}>${d.name} ${icon('info', 15)}</button>
-      <button class=${'subtle lcd-pill ' + (d.deskCard ? 'active-pill' : '')} onClick=${() => go('lcd', d.id)} title=${d.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect live JetKVM physical display snapshot (V)'}>${d.model === 'JetKVM Mini' ? 'Screen widget' : 'KVM LCD'}</button>
+      ${!liveNeedsAuth && html`<button class=${'subtle lcd-pill ' + (d.deskCard ? 'active-pill' : '')} onClick=${() => go('lcd', d.id)} title=${d.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect live JetKVM physical display snapshot (V)'}>${d.model === 'JetKVM Mini' ? 'Screen widget' : 'KVM LCD'}</button>`}
       ${hasHeldHidKeys(d) && canControlLive(d) && html`
         <button class="subtle lcd-pill warn-pill" disabled=${!!pendingOps[d.id + ':releaseKeys']} onClick=${() => go('releaseKeys', d.id)} title="Held USB HID keys detected — click to release all keys">Release keys</button>
       `}

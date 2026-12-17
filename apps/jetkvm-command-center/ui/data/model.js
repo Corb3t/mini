@@ -247,6 +247,14 @@ export function matchesQuery(x, query, hardwareFn) {
     .includes(text)
 }
 
+export function extractTokenInput(raw) {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('op://')) return trimmed
+  const m = trimmed.match(/\bjk_[A-Za-z0-9_-]{8,}\b/)
+  return m ? m[0] : trimmed
+}
+
 export function warning(d) {
   if (!d) return ''
   if (d.webUIControlActive && !d.fault) {
@@ -257,10 +265,10 @@ export function warning(d) {
     return d.authError || 'Refused cleartext HTTP outside Tailscale. Use a Tailscale address or https://.'
   }
   if (d.fault === 'Token invalid') {
-    return d.authError || 'API token rejected (401). Paste a valid jk_… token in Settings.'
+    return d.authError || 'Saved token was rejected (401). Click Connect token to paste a fresh key from Settings → Agents and API.'
   }
   if (d.fault === 'API off') {
-    return d.authError || 'API access is off or role insufficient (403). Paste an Admin or Control token in Settings.'
+    return d.authError || 'Agents and API access is off on this Mini (403), or this token is View-only. Enable it in Settings → Agents and API.'
   }
   if (d.fault === '1080p60 refused') {
     return d.tokenRole === 'Admin'
@@ -292,7 +300,7 @@ export function warning(d) {
     }
   }
   return ({
-    'Needs token': 'API token required to read screen & telemetry. Click Connect token.',
+    'Needs token': 'Connect once to view live screen, control input, and customize the Mini display.',
     Offline: 'KVM unreachable. Check Tailscale connectivity and click Refresh.',
     Busy: 'KVM API queue busy (503). Backing off automatically; last frame retained.',
     'No HDMI': 'No HDMI signal. Wake the host over USB or check the video cable.'

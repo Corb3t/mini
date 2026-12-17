@@ -166,6 +166,17 @@ enum PureMenuBarRules {
         }
         return false
     }
+
+    static func extractTokenOrOpRef(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("op://") {
+            return trimmed
+        }
+        if let range = trimmed.range(of: #"\bjk_[A-Za-z0-9_-]{8,}\b"#, options: .regularExpression) {
+            return String(trimmed[range])
+        }
+        return trimmed
+    }
 }
 
 enum JetKVMHostValidator {
