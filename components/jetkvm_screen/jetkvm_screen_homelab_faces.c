@@ -22,15 +22,21 @@ static void fmt_mbps_compact(char *buf, size_t cap, uint16_t tenths)
     }
 }
 
-static void render_homelab_missing(uint16_t *fb, bool printer, uint32_t bg,
-                                   uint32_t accent, uint32_t fg)
+static void render_homelab_missing(uint16_t *fb, bool printer, uint8_t issue,
+                                   uint32_t bg, uint32_t accent, uint32_t fg)
 {
+    bool stale = (issue == JETKVM_LINK_ISSUE_STALE);
     jetkvm_fd_clear(fb, bg);
-    jetkvm_fd_icon(fb, JETKVM_FD_ICON_OFFLINE, 106.0f, 44.0f, 28.0f, accent, 2.2f);
+    jetkvm_fd_icon(fb, stale ? JETKVM_FD_ICON_CLOCK : JETKVM_FD_ICON_OFFLINE,
+                   106.0f, 44.0f, 28.0f, accent, 2.2f);
     jetkvm_fd_text(fb, &ui_font_font_bold20, 120, 92,
-                   printer ? "No printer data" : "No server data", fg, 1, 0);
+                   stale ? (printer ? "Printer data stale" : "Server data stale")
+                         : (printer ? "No printer data" : "No server data"),
+                   fg, 1, 0);
     jetkvm_fd_text(fb, &ui_font_font_book16, 120, 114,
-                   printer ? "Start Bambu collector" : "Start Unraid collector", accent, 1, 0);
+                   stale ? (printer ? "Waiting for Bambu update" : "Waiting for Unraid update")
+                         : (printer ? "Start Bambu collector" : "Start Unraid collector"),
+                   accent, 1, 0);
     jetkvm_fd_fill_rrect(fb, 13.0f, 126.0f, 214.0f, 1.0f, 0.0f, fg, 0.22f);
 
     static const jetkvm_fd_icon_t p_ic[4] = {
@@ -122,7 +128,7 @@ static void render_bambu_build_plate(uint16_t *fb, const jetkvm_screen_mac_telem
     const uint32_t mint = 0x6dfbb3U;
     const uint32_t muted = 0xafccc3U;
     if (t->missing) {
-        render_homelab_missing(fb, true, bg, mint, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, true, t->link_issue, bg, mint, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_bambu_telemetry_t *b = &t->bambu;
@@ -162,7 +168,7 @@ static void render_bambu_time_dial(uint16_t *fb, const jetkvm_screen_mac_telemet
     const uint32_t pink = 0xff92bdU;
     const uint32_t cool = 0xe9cceeU;
     if (t->missing) {
-        render_homelab_missing(fb, true, bg, sun, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, true, t->link_issue, bg, sun, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_bambu_telemetry_t *b = &t->bambu;
@@ -212,7 +218,7 @@ static void render_bambu_thermals(uint16_t *fb, const jetkvm_screen_mac_telemetr
     const uint32_t ice = 0x78e3ffU;
     const uint32_t lime = 0xadf790U;
     if (t->missing) {
-        render_homelab_missing(fb, true, bg, ice, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, true, t->link_issue, bg, ice, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_bambu_telemetry_t *b = &t->bambu;
@@ -277,7 +283,7 @@ static void render_bambu_spool_rack(uint16_t *fb, const jetkvm_screen_mac_teleme
     const uint32_t fg = 0xfcfaf6U;
     const uint32_t mint = 0x75f6aeU;
     if (t->missing) {
-        render_homelab_missing(fb, true, bg, mint, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, true, t->link_issue, bg, mint, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_bambu_telemetry_t *b = &t->bambu;
@@ -346,7 +352,7 @@ static void render_bambu_layer_stack(uint16_t *fb, const jetkvm_screen_mac_telem
     const uint32_t blue = 0x77eeffU;
     const uint32_t lemon = 0xfff788U;
     if (t->missing) {
-        render_homelab_missing(fb, true, bg, blue, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, true, t->link_issue, bg, blue, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_bambu_telemetry_t *b = &t->bambu;
@@ -397,7 +403,7 @@ static void render_bambu_job_ticket(uint16_t *fb, const jetkvm_screen_mac_teleme
     const uint32_t bg = 0xfff6dfU;
     const uint32_t accent = 0xa32f0aU;
     if (t->missing) {
-        render_homelab_missing(fb, true, bg, accent, JETKVM_FD_INK);
+        render_homelab_missing(fb, true, t->link_issue, bg, accent, JETKVM_FD_INK);
         return;
     }
     const jetkvm_bambu_telemetry_t *b = &t->bambu;
@@ -511,7 +517,7 @@ static void render_unraid_array_bay(uint16_t *fb, const jetkvm_screen_mac_teleme
     const uint32_t aqua = 0x79dcecU;
     const uint32_t lime = 0xb4f184U;
     if (t->missing) {
-        render_homelab_missing(fb, false, bg, gold, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, false, t->link_issue, bg, gold, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_unraid_telemetry_t *u = &t->unraid;
@@ -556,7 +562,7 @@ static void render_unraid_container_wall(uint16_t *fb, const jetkvm_screen_mac_t
     const uint32_t warn = 0xffa575U;
     const uint32_t cyan = 0x75dafaU;
     if (t->missing) {
-        render_homelab_missing(fb, false, bg, mint, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, false, t->link_issue, bg, mint, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_unraid_telemetry_t *u = &t->unraid;
@@ -617,7 +623,7 @@ static void render_unraid_airwaves(uint16_t *fb, const jetkvm_screen_mac_telemet
     const uint32_t pink = 0xff9cb7U;
     const uint32_t yellow = 0xffdb83U;
     if (t->missing) {
-        render_homelab_missing(fb, false, bg, blue, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, false, t->link_issue, bg, blue, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_unraid_telemetry_t *u = &t->unraid;
@@ -701,7 +707,7 @@ static void render_unraid_load_rings(uint16_t *fb, const jetkvm_screen_mac_telem
         JETKVM_FD_ICON_CPU, JETKVM_FD_ICON_RAM, JETKVM_FD_ICON_ARRAY
     };
     if (t->missing) {
-        render_homelab_missing(fb, false, bg, cols[0], JETKVM_FD_WHITE);
+        render_homelab_missing(fb, false, t->link_issue, bg, cols[0], JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_unraid_telemetry_t *u = &t->unraid;
@@ -740,7 +746,7 @@ static void render_unraid_topology(uint16_t *fb, const jetkvm_screen_mac_telemet
     const uint32_t mint = 0x68f2c7U;
     const uint32_t warn = 0xff9b86U;
     if (t->missing) {
-        render_homelab_missing(fb, false, bg, violet, JETKVM_FD_WHITE);
+        render_homelab_missing(fb, false, t->link_issue, bg, violet, JETKVM_FD_WHITE);
         return;
     }
     const jetkvm_unraid_telemetry_t *u = &t->unraid;
@@ -815,7 +821,7 @@ static void render_unraid_strip_chart(uint16_t *fb, const jetkvm_screen_mac_tele
     const uint32_t blue = 0x1b4bafU;
     const uint32_t red = 0xa9370fU;
     if (t->missing) {
-        render_homelab_missing(fb, false, bg, teal, JETKVM_FD_INK);
+        render_homelab_missing(fb, false, t->link_issue, bg, teal, JETKVM_FD_INK);
         return;
     }
     const jetkvm_unraid_telemetry_t *u = &t->unraid;

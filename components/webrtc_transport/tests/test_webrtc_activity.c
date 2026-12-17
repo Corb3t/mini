@@ -609,6 +609,96 @@ static void test_internal_daemons_excluded_from_active_agents(void)
     assert(strcmp(sum.active_agent, "Claude Code") == 0);
 }
 
+static void test_auth_denied_403_rate_limit_and_spoof_resistance(void)
+{
+    webrtc_activity_reset();
+    for (int i = 0; i < 20; ++i) {
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(1000 + i * 50), 1765800100, "api", 403U, "lan",
+            "192.168.1.250", "jetkvm-desk-hub", "FakeModel", "",
+            "API access denied");
+    }
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_activity_get_snapshot_at(2100U, &snap);
+    assert(snap.totals.auth_denied_total == 20U);
+    assert(snap.totals.denied_calls == 20U);
+    assert(snap.event_count == 1U);
+    assert(snap.actor_count == 0U);
+    assert(strcmp(snap.events[0].agent, "Unauthenticated") == 0);
+
+    for (int i = 0; i < 15; ++i) {
+        webrtc_activity_record_role_denied(
+            (uint64_t)(3000 + i * 50), 1765800105, "tok-view", "ViewOnlyToken",
+            "curl", "view", "lan", "192.168.1.50", "display_card", "screen",
+            "Role lacks display control");
+    }
+    webrtc_activity_get_snapshot_at(4000U, &snap);
+    assert(snap.totals.denied_calls == 35U);
+    assert(snap.event_count == 2U);
+
+    webrtc_activity_record_t raw_tok = {
+        .now_ms = 5000U,
+        .unix_sec = 1765800110,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-secret-name",
+        .token_name = "SecretOpsTokenName",
+        .role = "control",
+        .source = "lan",
+        .tool = "ping",
+        .action = "ping",
+    };
+    assert(webrtc_activity_record(&raw_tok, NULL) > 0U);
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(5500U, &sum);
+    assert(sum.has_last_agent && sum.last_agent_is_token);
+    assert(sum.active_actor_count >= 1U && sum.active_actors[0].agent_is_token);
+}
+
+static void test_early_events_rechained_from_genesis_on_non_v2_hydrate(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_t rec = {
+        .now_ms = 1200U,
+        .unix_sec = 1765900100LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-early",
+        .token_name = "early-bot",
+        .header_agent = "EarlyAgent",
+        .role = "admin",
+        .source = "lan",
+        .peer = "192.168.1.99",
+        .tool = "ping",
+        .action = "ping",
+    };
+    assert(webrtc_activity_record(&rec, NULL) == 1U);
+    rec.now_ms = 1400U;
+    assert(webrtc_activity_record(&rec, NULL) == 2U);
+
+    const char *ws_tail = "\n   \n";
+    size_t hydrated = webrtc_activity_hydrate_jsonl(ws_tail, strlen(ws_tail));
+    assert(hydrated == 0U);
+    assert(webrtc_activity_is_hydrated());
+
+    char out[4096];
+    uint32_t lines = 0U;
+    size_t out_len = webrtc_activity_peek_audit(out, sizeof(out) - 1U, &lines);
+    assert(lines == 2U);
+    out[out_len] = '\0';
+
+    webrtc_transport_chain_status_t st;
+    webrtc_activity_verify_jsonl(out, out_len, NULL, &st);
+    assert(st.chain_intact);
+    assert(st.verified_lines == 2U);
+    assert(st.first_seq == 1U);
+    assert(st.last_seq == 2U);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -622,6 +712,8 @@ int main(void)
     test_busy_503_and_long_call_finish_timestamp();
     test_concurrent_begin_finish_monotonic_seq_and_v1_downgrade();
     test_internal_daemons_excluded_from_active_agents();
+    test_auth_denied_403_rate_limit_and_spoof_resistance();
+    test_early_events_rechained_from_genesis_on_non_v2_hydrate();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

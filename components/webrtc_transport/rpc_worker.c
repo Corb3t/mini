@@ -18,7 +18,15 @@
 #include "peer_sctp_hid_internal.h"
 #include "webrtc_rpc_adapters_internal.h"
 
-typedef enum { QUEUE_CONTROL, QUEUE_MEDIA, QUEUE_GUEST, QUEUE_MQTT, QUEUE_UPDATE, QUEUE_COUNT } rpc_queue_t;
+typedef enum {
+    QUEUE_CONTROL,
+    QUEUE_MEDIA,
+    QUEUE_GUEST,
+    QUEUE_MQTT,
+    QUEUE_UPDATE,
+    QUEUE_AUDIT,
+    QUEUE_COUNT
+} rpc_queue_t;
 
 /* Methods whose handlers block: HTTP(S) requests, flash writes, a USB
  * detach/reattach through the USB owner (up to its six-second deadline),
@@ -55,12 +63,14 @@ static const struct {
     { "testMqttConnection", QUEUE_MQTT },
     { "getUpdateStatus", QUEUE_UPDATE },
     { "checkUpdateComponents", QUEUE_UPDATE },
+    { "getAuditLedger", QUEUE_AUDIT },
+    { "getActivityState", QUEUE_AUDIT },
 };
 
 /* Jobs a queue holds until the peer takes their replies. Media requests run
  * in arrival order, as they did on the peer task: a client may send
  * unmountImage and mountWithStorage together to swap images. */
-static const size_t s_capacity[QUEUE_COUNT] = { 1, 4, 2, 1, 1 };
+static const size_t s_capacity[QUEUE_COUNT] = { 1, 4, 2, 1, 1, 2 };
 
 /* The longest request, NUL included, of the control and media methods is
  * mountWithHTTP: its URL plus the JSON-RPC envelope. */
@@ -257,6 +267,14 @@ static bool update_components_out_of_memory(const char *app_constraint,
     return update_status_out_of_memory(status, ctx);
 }
 
+static bool audit_query_unavailable(const void *params, void *result, void *ctx)
+{
+    (void)params;
+    (void)result;
+    (void)ctx;
+    return false;
+}
+
 static void run_job(rpc_job_t *job, rpc_queue_t queue)
 {
     jetkvm_control_context_t context = {
@@ -281,6 +299,9 @@ static void run_job(rpc_job_t *job, rpc_queue_t queue)
         .deregister_device_ctx = job,
         .guest_clipboard = jetkvm_control_default_guest_clipboard_context(),
         .guest_file = jetkvm_control_default_guest_file_context(),
+        .get_activity_state_json = rpc_get_activity_state_adapter,
+        .get_audit_ledger_json = rpc_get_audit_ledger_adapter,
+        .activity_state_ctx = (void *)(uintptr_t)1U,
         /* Input of a cloud session or of an API token does not keep the
          * local login. */
         .note_local_activity = job->cloud_authority || job->waiter ?
@@ -315,6 +336,15 @@ static void run_job(rpc_job_t *job, rpc_queue_t queue)
             context.ota = jetkvm_control_default_ota_context();
             context.ota.get_update_status = update_status_out_of_memory;
             context.ota.check_update = update_components_out_of_memory;
+        }
+    } else if (queue == QUEUE_AUDIT) {
+        job->reply.large = jetkvm_memory_policy_control_alloc(JETKVM_MEMORY_RPC_SCRATCH_BYTES);
+        if (job->reply.large) {
+            output = job->reply.large;
+            capacity = JETKVM_MEMORY_RPC_SCRATCH_BYTES;
+        } else {
+            context.get_activity_state_json = audit_query_unavailable;
+            context.get_audit_ledger_json = audit_query_unavailable;
         }
     }
     /* A password change between admission and here revokes the request. The
@@ -395,6 +425,10 @@ static rpc_job_t *admit(const uint8_t *input, size_t length,
     }
     cJSON *request = cJSON_ParseWithLength((const char *)input, length);
     const cJSON *method = cJSON_GetObjectItemCaseSensitive(request, "method");
+    const cJSON *params = cJSON_GetObjectItemCaseSensitive(request, "params");
+    bool lite_activity =
+        cJSON_IsObject(params) &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "lite"));
     const char *name = NULL;
     rpc_queue_t queue = QUEUE_CONTROL;
     for (size_t i = 0; cJSON_IsString(method) && i < sizeof(s_methods) / sizeof(s_methods[0]); ++i) {
@@ -405,6 +439,10 @@ static rpc_job_t *admit(const uint8_t *input, size_t length,
         }
     }
     cJSON_Delete(request);
+    if (name && strcmp(name, "getActivityState") == 0 &&
+        (lite_activity || origin == NULL)) {
+        return NULL;
+    }
     if (!name || length >= (queue == QUEUE_GUEST ? RPC_WORKER_GUEST_INPUT_CAPACITY :
                             RPC_WORKER_INPUT_CAPACITY)) {
         return NULL;
@@ -476,15 +514,18 @@ static rpc_job_t *admit(const uint8_t *input, size_t length,
     const char *task_name = reset ? "jk_reset_rpc" : cloud ? "jk_cloud_rpc" :
         queue == QUEUE_MEDIA ? "jk_media_rpc" : queue == QUEUE_GUEST ? "jk_guest_rpc" :
         queue == QUEUE_MQTT ? "jk_mqtt_rpc" : queue == QUEUE_UPDATE ? "jk_update_rpc" :
+        queue == QUEUE_AUDIT ? "jk_audit_rpc" :
         "jk_control";
     /* The MQTT test holds the candidate settings three times over (request,
      * native configuration and the client's configuration) and starts and
      * stops an MQTT client: as the media worker, 12 KiB. An update check
      * makes an HTTPS request with its TLS handshake, as the media worker's
      * HTTPS requests do: 12 KiB too. */
-    const bool large_stack = queue == QUEUE_MEDIA || queue == QUEUE_MQTT || queue == QUEUE_UPDATE;
+    const bool large_stack = queue == QUEUE_MEDIA || queue == QUEUE_MQTT ||
+                             queue == QUEUE_UPDATE || queue == QUEUE_AUDIT;
+    const int priority = queue == QUEUE_AUDIT ? 2 : 4;
     const bool created = xTaskCreateWithCaps(worker, task_name, large_stack ? 12288 : 8192,
-        (void *)(uintptr_t)queue, 4, NULL, stack_caps) == pdPASS;
+        (void *)(uintptr_t)queue, priority, NULL, stack_caps) == pdPASS;
     portENTER_CRITICAL(&s_lock);
     s_worker_starting[queue] = false;
     if (!created) {
@@ -761,4 +802,5 @@ void rpc_worker_peer_fallbacks(jetkvm_control_context_t *context)
     context->ota = jetkvm_control_default_ota_context();
     context->ota.get_update_status = update_status_not_admitted;
     context->ota.check_update = update_components_not_admitted;
+    context->get_audit_ledger_json = audit_query_unavailable;
 }

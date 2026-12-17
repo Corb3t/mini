@@ -172,6 +172,7 @@ typedef struct {
     uint32_t seq;
     bool is_input;
     bool in_flight;
+    bool agent_is_token;
     char role[WEBRTC_ACTIVITY_ROLE_CAP];
     char agent[33];
     char model[33];
@@ -198,6 +199,7 @@ typedef struct {
     char active_model[WEBRTC_ACTIVITY_NAME_CAP];
     char active_action[WEBRTC_ACTIVITY_ACTION_CAP];
     bool has_last_agent;
+    bool last_agent_is_token;
     char last_agent[WEBRTC_ACTIVITY_NAME_CAP];
     char last_model[WEBRTC_ACTIVITY_NAME_CAP];
     uint8_t active_actor_count;

@@ -189,6 +189,30 @@ static void fill_rrect(uint16_t *fb, float x, float y, float w, float h,
         return;
     }
     float rx = clampf_v(r, 0.0f, fminf(w, h) * 0.5f);
+    if (rx <= 0.05f && opa >= 0.999f) {
+        float x_end = x + w;
+        float y_end = y + h;
+        if (fabsf(x - roundf(x)) < 0.01f && fabsf(y - roundf(y)) < 0.01f &&
+            fabsf(x_end - roundf(x_end)) < 0.01f &&
+            fabsf(y_end - roundf(y_end)) < 0.01f) {
+            int ix0 = (int)roundf(x);
+            int iy0 = (int)roundf(y);
+            int ix1 = (int)roundf(x_end);
+            int iy1 = (int)roundf(y_end);
+            if (ix0 < 0) ix0 = 0;
+            if (iy0 < 0) iy0 = 0;
+            if (ix1 > W) ix1 = W;
+            if (iy1 > s_clip_h) iy1 = s_clip_h;
+            uint16_t c565 = hex_rgb565(hex);
+            for (int py = iy0; py < iy1; ++py) {
+                uint16_t *row = &fb[py * W];
+                for (int px = ix0; px < ix1; ++px) {
+                    row[px] = c565;
+                }
+            }
+            return;
+        }
+    }
     int x0 = (int)floorf(x) - 1;
     int y0 = (int)floorf(y) - 1;
     int x1 = (int)ceilf(x + w) + 1;
@@ -196,15 +220,25 @@ static void fill_rrect(uint16_t *fb, float x, float y, float w, float h,
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 >= W) x1 = W - 1;
-    if (y1 >= H) y1 = H - 1;
+    if (y1 >= s_clip_h) y1 = s_clip_h - 1;
     float cx = x + w * 0.5f;
     float cy = y + h * 0.5f;
     float bx = w * 0.5f - rx;
     float by = h * 0.5f - rx;
+    uint8_t full_alpha = (uint8_t)(clampf_v(opa, 0.0f, 1.0f) * 255.0f + 0.5f);
     for (int py = y0; py <= y1; ++py) {
         float dy = fabsf(((float)py + 0.5f) - cy) - by;
+        bool y_inner = (dy <= -(rx + 0.5f));
         for (int px = x0; px <= x1; ++px) {
             float dx = fabsf(((float)px + 0.5f) - cx) - bx;
+            if (y_inner && dx <= -0.5f) {
+                blend_px(fb, px, py, hex, full_alpha);
+                continue;
+            }
+            if (dx <= -(rx + 0.5f) && dy <= -0.5f) {
+                blend_px(fb, px, py, hex, full_alpha);
+                continue;
+            }
             float ox = dx > 0.0f ? dx : 0.0f;
             float oy = dy > 0.0f ? dy : 0.0f;
             float inside = fminf(fmaxf(dx, dy), 0.0f);
@@ -286,6 +320,9 @@ static void draw_arc_aa(uint16_t *fb, float cx, float cy, float radius, float st
     }
     float half = stroke_w * 0.5f;
     float outer = radius + half + 1.5f;
+    float inner_lim = radius - half - 1.5f;
+    float inner_lim2 = inner_lim > 0.0f ? inner_lim * inner_lim : 0.0f;
+    float outer_lim2 = outer * outer;
     int x0 = (int)floorf(cx - outer);
     int y0 = (int)floorf(cy - outer);
     int x1 = (int)ceilf(cx + outer);
@@ -302,9 +339,14 @@ static void draw_arc_aa(uint16_t *fb, float cx, float cy, float radius, float st
     float sy1 = cy + radius * sinf(a1);
     for (int py = y0; py <= y1; ++py) {
         float dy = (float)py + 0.5f - cy;
+        float dy2 = dy * dy;
         for (int px = x0; px <= x1; ++px) {
             float dx = (float)px + 0.5f - cx;
-            float r = sqrtf(dx * dx + dy * dy);
+            float r2 = dx * dx + dy2;
+            if (r2 < inner_lim2 || r2 > outer_lim2) {
+                continue;
+            }
+            float r = sqrtf(r2);
             float ang = atan2f(dy, dx) * 180.0f / (float)M_PI;
             float rel = fmodf(ang - start_deg, 360.0f);
             if (rel < 0.0f) rel += 360.0f;
@@ -1351,9 +1393,9 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
         }
     }
 
-    int8_t hdmi_s = t->port_status_set ? t->hdmi_state : (t->missing ? -1 : 1);
-    int8_t usb_s = t->port_status_set ? t->usb_state : (t->missing ? -1 : 1);
-    int16_t sess = t->port_status_set ? t->sessions : (t->missing ? -1 : 0);
+    int8_t hdmi_s = t->port_status_set ? t->hdmi_state : -1;
+    int8_t usb_s = t->port_status_set ? t->usb_state : -1;
+    int16_t sess = t->port_status_set ? t->sessions : -1;
     uint8_t issue = t->link_issue;
     if (issue == JETKVM_LINK_ISSUE_NONE && t->missing) {
         issue = JETKVM_LINK_ISSUE_OFFLINE;

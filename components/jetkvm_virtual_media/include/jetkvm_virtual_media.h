@@ -377,6 +377,7 @@ esp_err_t jetkvm_virtual_media_abort_upload(const char *upload_id);
 
 esp_err_t jetkvm_virtual_media_append_audit(const char *jsonl, size_t length,
                                             uint64_t *file_bytes_out,
+                                            uint8_t *seg_count_out,
                                             bool *card_available);
 
 esp_err_t jetkvm_virtual_media_read_audit_tail(char *buf, size_t cap,

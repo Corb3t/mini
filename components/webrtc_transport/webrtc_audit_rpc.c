@@ -84,7 +84,8 @@ static bool add_event_json(cJSON *arr,
 
 static bool populate_common_summary(cJSON *result,
                                     const webrtc_transport_activity_snapshot_t *snap,
-                                    bool include_events)
+                                    bool include_events,
+                                    bool is_admin)
 {
     cJSON *viewer = cJSON_AddObjectToObject(result, "viewer");
     cJSON *network = cJSON_AddObjectToObject(result, "network");
@@ -98,7 +99,8 @@ static bool populate_common_summary(cJSON *result,
     }
     if (!cJSON_AddBoolToObject(viewer, "connected", snap->viewer_connected) ||
         !cJSON_AddStringToObject(viewer, "source", snap->viewer_source) ||
-        !cJSON_AddStringToObject(viewer, "peer", snap->viewer_peer) ||
+        !cJSON_AddStringToObject(viewer, "peer",
+                                 is_admin ? snap->viewer_peer : "") ||
         !cJSON_AddNumberToObject(viewer, "connectedMs",
                                  (double)snap->viewer_connected_ms)) {
         return false;
@@ -164,11 +166,15 @@ static bool populate_common_summary(cJSON *result,
             return false;
         }
         uint32_t avg_dur = a->calls > 0U ? (uint32_t)(a->total_dur_ms / a->calls) : 0U;
+        const char *shown_agent =
+            (!is_admin && a->token[0] != '\0' && strcmp(a->agent, a->token) == 0) ?
+                "API client" :
+                a->agent;
         bool ok =
             cJSON_AddStringToObject(obj, "actorType", a->actor_type) &&
-            cJSON_AddStringToObject(obj, "agent", a->agent) &&
+            cJSON_AddStringToObject(obj, "agent", shown_agent) &&
             cJSON_AddStringToObject(obj, "model", a->model) &&
-            cJSON_AddStringToObject(obj, "token", a->token) &&
+            cJSON_AddStringToObject(obj, "token", is_admin ? a->token : "") &&
             cJSON_AddStringToObject(obj, "role", a->role) &&
             cJSON_AddStringToObject(obj, "source", a->source) &&
             cJSON_AddNumberToObject(obj, "calls", (double)a->calls) &&
@@ -239,7 +245,8 @@ static bool populate_common_summary(cJSON *result,
 }
 
 static bool populate_lite_activity_json(
-    cJSON *result, const webrtc_transport_activity_summary_t *sum)
+    cJSON *result, const webrtc_transport_activity_summary_t *sum,
+    bool is_admin)
 {
     cJSON *viewer = cJSON_AddObjectToObject(result, "viewer");
     cJSON *network = cJSON_AddObjectToObject(result, "network");
@@ -250,7 +257,8 @@ static bool populate_lite_activity_json(
     }
     if (!cJSON_AddBoolToObject(viewer, "connected", sum->viewer_connected) ||
         !cJSON_AddStringToObject(viewer, "source", sum->viewer_source) ||
-        !cJSON_AddStringToObject(viewer, "peer", sum->viewer_peer) ||
+        !cJSON_AddStringToObject(viewer, "peer",
+                                 is_admin ? sum->viewer_peer : "") ||
         !cJSON_AddNumberToObject(viewer, "connectedMs",
                                  (double)sum->viewer_connected_ms)) {
         return false;
@@ -266,7 +274,10 @@ static bool populate_lite_activity_json(
         return false;
     }
     if (sum->has_last_agent) {
-        if (!cJSON_AddStringToObject(result, "lastAgent", sum->last_agent) ||
+        const char *shown_last =
+            (!is_admin && sum->last_agent_is_token) ? "API client" :
+                                                      sum->last_agent;
+        if (!cJSON_AddStringToObject(result, "lastAgent", shown_last) ||
             !cJSON_AddStringToObject(result, "lastModel", sum->last_model)) {
             return false;
         }
@@ -277,6 +288,8 @@ static bool populate_lite_activity_json(
     }
     for (size_t i = 0U; i < count; ++i) {
         const webrtc_transport_active_actor_t *a = &sum->active_actors[i];
+        const char *shown_ag =
+            (!is_admin && a->agent_is_token) ? "API client" : a->agent;
         cJSON *item = cJSON_CreateObject();
         if (!item) {
             return false;
@@ -288,7 +301,7 @@ static bool populate_lite_activity_json(
                   cJSON_AddBoolToObject(item, "inFlight", a->in_flight) &&
                   cJSON_AddBoolToObject(item, "input", a->is_input) &&
                   cJSON_AddStringToObject(item, "role", a->role) &&
-                  cJSON_AddStringToObject(item, "agent", a->agent) &&
+                  cJSON_AddStringToObject(item, "agent", shown_ag) &&
                   cJSON_AddStringToObject(item, "model", a->model) &&
                   cJSON_AddStringToObject(item, "token", "") &&
                   cJSON_AddStringToObject(item, "client", "mcp") &&
@@ -302,18 +315,26 @@ static bool populate_lite_activity_json(
     return true;
 }
 
-bool webrtc_audit_build_activity_state_json(const cJSON *params, cJSON *result)
+bool webrtc_audit_build_activity_state_json(const cJSON *params, cJSON *result,
+                                            void *auth_ctx)
 {
     if (result == NULL) {
         return false;
     }
+    bool peer_lite_only = (auth_ctx == WEBRTC_AUDIT_CTX_PEER_LITE_ONLY);
+    bool is_admin = (auth_ctx == WEBRTC_AUDIT_CTX_ADMIN) || peer_lite_only;
+    bool lite_param =
+        cJSON_IsObject(params) &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "lite"));
+    if (peer_lite_only && !lite_param) {
+        return false;
+    }
     webrtc_transport_sync_viewer_activity();
-    bool lite = cJSON_IsObject(params) &&
-                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "lite"));
+    bool lite = lite_param || !is_admin;
     if (lite) {
         webrtc_transport_activity_summary_t sum;
         webrtc_transport_get_activity_summary(&sum);
-        return populate_lite_activity_json(result, &sum);
+        return populate_lite_activity_json(result, &sum, is_admin);
     }
     webrtc_transport_activity_snapshot_t *snap =
         jetkvm_memory_policy_control_alloc(sizeof(*snap));
@@ -321,12 +342,12 @@ bool webrtc_audit_build_activity_state_json(const cJSON *params, cJSON *result)
         return false;
     }
     webrtc_transport_get_activity_snapshot(snap);
-    bool ok = populate_common_summary(result, snap, true);
+    bool ok = populate_common_summary(result, snap, true, true);
     jetkvm_memory_policy_control_free(snap);
     return ok;
 }
 
-bool webrtc_audit_build_network_summary_json(cJSON *result)
+bool webrtc_audit_build_network_summary_json(cJSON *result, bool is_admin)
 {
     if (result == NULL) {
         return false;
@@ -338,7 +359,7 @@ bool webrtc_audit_build_network_summary_json(cJSON *result)
         return false;
     }
     webrtc_transport_get_activity_snapshot(snap);
-    bool ok = populate_common_summary(result, snap, false);
+    bool ok = populate_common_summary(result, snap, false, is_admin);
     jetkvm_memory_policy_control_free(snap);
     return ok;
 }

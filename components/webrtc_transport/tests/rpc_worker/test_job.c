@@ -123,6 +123,10 @@ jetkvm_usb_configuration_change_result_t rpc_set_usb_devices_adapter(
 jetkvm_usb_configuration_change_result_t rpc_set_usb_device_state_adapter(
     jetkvm_usb_device_t device, bool enabled, void *ctx)
 { (void)device; (void)enabled; (void)ctx; media_adapter_called(); return 0; }
+bool rpc_get_activity_state_adapter(const void *params, void *result, void *ctx)
+{ (void)params; (void)result; (void)ctx; media_adapter_called(); return false; }
+bool rpc_get_audit_ledger_adapter(const void *params, void *result, void *ctx)
+{ (void)params; (void)result; (void)ctx; media_adapter_called(); return false; }
 jetkvm_mqtt_context_t jetkvm_control_default_mqtt_context(void)
 {
     return (jetkvm_mqtt_context_t){ 0 };

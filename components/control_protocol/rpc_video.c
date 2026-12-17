@@ -271,7 +271,10 @@ bool rpc_get_activity_state(const jetkvm_control_context_t *context,
     if (!context->get_activity_state_json(params, result,
                                           context->activity_state_ctx)) {
         cJSON_Delete(result);
-        return false;
+        dispatch->error_code = -32603;
+        dispatch->error_message = "Internal error";
+        dispatch->error_data = "Activity query is busy or out of memory";
+        return true;
     }
     dispatch->result = result;
     return true;
@@ -306,7 +309,10 @@ bool rpc_get_audit_ledger(const jetkvm_control_context_t *context,
     if (!context->get_audit_ledger_json(params, result,
                                         context->activity_state_ctx)) {
         cJSON_Delete(result);
-        return false;
+        dispatch->error_code = -32603;
+        dispatch->error_message = "Internal error";
+        dispatch->error_data = "Audit ledger query is busy or out of memory";
+        return true;
     }
     dispatch->result = result;
     return true;
