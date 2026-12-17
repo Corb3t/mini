@@ -332,7 +332,8 @@ enum VerificationGate {
             ("document.querySelector('.actions .primary').click(); true", "Windows PC", ".console", false, "detail-paired-console"),
             ("document.querySelectorAll('.console-actions button')[2].click(); true", "Type clipboard via USB HID", "dialog", true, "detail-shortcuts-hid"),
             ("document.querySelector('[aria-label=Close]').click(); document.querySelectorAll('.console-actions button')[3].click(); true", "Save changes", "dialog", true, "detail-settings-media"),
-            ("document.querySelector('[aria-label=Close]').click(); document.querySelector('.network').click(); true", "Simulated tailnet", "dialog", true, "detail-network"),
+            ("document.querySelector('[aria-label=Close]').click(); window.jumpTo('settings'); true", "General & Updates", ".settings-workspace", false, "detail-full-device-settings"),
+            ("window.jumpTo('devices'); document.querySelector('.network').click(); true", "Simulated tailnet", "dialog", true, "detail-network"),
             ("document.querySelector('[aria-label=Close]').click(); window.setScenario('edge'); window.jumpTo('agents'); true", "Activity log", ".page", false, "detail-agents-edge"),
             ("window.jumpTo('devices'); true", "Builder", ".grid", false, "detail-edge-grid"),
             ("document.querySelector('[data-unit=build]').click(); true", "Wake USB", ".actions", false, "detail-no-hdmi-wake")

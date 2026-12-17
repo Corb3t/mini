@@ -125,7 +125,7 @@ export function age(d) {
 export function warning(d) {
   if (!d || !d.fault) return ''
   if (d.fault === 'Token invalid') return d.authError || 'API token rejected (401). Paste a valid jk_… token in Settings.'
-  if (d.fault === 'API off') return d.authError || 'API access is off or role insufficient (403). Check Agents and API in Web UI.'
+  if (d.fault === 'API off') return d.authError || 'API access is off or role insufficient (403). Paste an Admin or Control token in Settings.'
   if (d.isLive && d.fault === 'No HDMI') {
     const nextDisp = suggestedOsDisplay(d)
     if (nextDisp) {

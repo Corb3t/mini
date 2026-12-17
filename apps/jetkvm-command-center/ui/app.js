@@ -1,6 +1,6 @@
 import { render } from 'preact'
 import { html } from 'htm/preact'
-import { useLayoutEffect } from 'preact/hooks'
+import { useLayoutEffect, useRef } from 'preact/hooks'
 import { signal, computed, batch } from '@preact/signals'
 import { route, nav } from './route.js'
 import { icon } from './icons.js'
@@ -13,6 +13,8 @@ import { lcdReady } from './displays.js'
 import { endAll, afterRoute, refreshMotion, stampMotion, numberMotion, lcdPageMotion } from './motion.js'
 import { hardware } from './hardware.js'
 import { Console, Agents, Sheet } from './panels.js'
+import { DeviceSettings } from './device_settings.js'
+import { getSimulatedCategory, applySimulatedRpc, applySimulatedLocalAuth } from './data/settings_sim.js'
 import {
   writeClipboard,
   syncMenuBarState,
@@ -28,7 +30,10 @@ import {
   sendLiveTypeHid,
   sendLiveWake,
   sendLiveToggleMedia,
-  setLiveOsDisplay
+  setLiveOsDisplay,
+  loadLiveDeviceCategory,
+  callLiveDeviceRpc,
+  manageLiveLocalAuth
 } from './bridge.js'
 import * as a from './variants/a.js'
 import * as b from './variants/b.js'
@@ -49,6 +54,10 @@ const demoAuditLog = signal([...(sets[route.value.data]?.audit || [])])
 const discoveredList = signal([...(sets[route.value.data]?.discovered || [])])
 const actorFilter = signal('all')
 const globalPaused = signal(false)
+const deviceSettingsState = signal(null)
+const deviceSettingsBusy = signal(false)
+const settingsReturnNode = signal('devices')
+let pendingRpcResolve = null
 
 const isLiveRoute = computed(() => route.value.data === 'live')
 const activeSource = computed(() => (isLiveRoute.value ? liveSource.value : demoSource.value))
@@ -115,6 +124,32 @@ window.__receivePulledClipboard = text => {
 
 window.__receiveLaunchAtLogin = flag => {
   launchAtLoginState.value = !!flag
+}
+
+window.__receiveDeviceSettings = payload => {
+  if (!payload) return
+  deviceSettingsState.value = { ...payload, stamp: Date.now() }
+  deviceSettingsBusy.value = false
+}
+
+window.__receiveRpcResult = payload => {
+  if (pendingRpcResolve) {
+    const fn = pendingRpcResolve
+    pendingRpcResolve = null
+    fn(payload)
+  }
+}
+
+window.__receiveLocalAuth = payload => {
+  if (!payload || !payload.state) return
+  const prev = deviceSettingsState.peek()
+  if (prev && prev.id === payload.id) {
+    deviceSettingsState.value = {
+      ...prev,
+      values: { ...(prev.values || {}), localAuth: payload.state },
+      stamp: Date.now()
+    }
+  }
 }
 
 window.addEventListener('freezeFrames', () => {
@@ -250,6 +285,36 @@ function go(action, value) {
     case 'console':
     case 'agents':
       change({ node: action, id: id || '' })
+      break
+    case 'fullSettings':
+      if (route.value.node === 'console' || route.value.node === 'devices') {
+        settingsReturnNode.value = route.value.node
+      }
+      change({ node: 'settings', id: id || '', tab: route.value.tab || 'general' })
+      break
+    case 'openSettingsTab':
+      if (route.value.node === 'console' || route.value.node === 'devices') {
+        settingsReturnNode.value = route.value.node
+      }
+      change({ node: 'settings', id: value?.id || d?.id || '', tab: value?.tab || 'general' })
+      break
+    case 'settings':
+      if (!hasNativeHost()) {
+        if (route.value.node === 'console' || route.value.node === 'devices') {
+          settingsReturnNode.value = route.value.node
+        }
+        change({ node: 'settings', id: id || '', tab: route.value.tab || 'general' })
+        break
+      }
+      if (id && id !== d?.id) nav({ id })
+      notify('')
+      panel.value = 'settings'
+      break
+    case 'simInput':
+      if (d) {
+        addAudit('person', 'Operator', d.name, 'Interactive KVM: ' + value)
+        notify(d.name + ' · ' + value)
+      }
       break
     case 'select':
       nav({ id })
@@ -502,9 +567,10 @@ document.addEventListener('keydown', e => {
     return
   }
   if (panel.value || e.defaultPrevented || e.isComposing) return
+  if (e.target.closest?.('[role="application"]')) return
   const { node } = route.value
   const d = selected.value
-  const typing = e.target.tagName === 'INPUT'
+  const typing = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'
   if (e.key === 'Escape') {
     if (query.value) {
       go('query', '')
@@ -512,6 +578,11 @@ document.addEventListener('keydown', e => {
     }
     if (typing) {
       focusSelected()
+      return
+    }
+    if (node === 'settings' && !route.value.detached) {
+      change({ node: settingsReturnNode.value || 'devices' })
+      queueMicrotask(focusSelected)
       return
     }
     if (node !== 'devices' && !route.value.detached) {
@@ -535,7 +606,7 @@ document.addEventListener('keydown', e => {
     return
   }
   if (e.altKey) return
-  if (e.key.startsWith('Arrow') && node !== 'agents' && (!typing || ['ArrowUp', 'ArrowDown'].includes(e.key))) {
+  if (e.key.startsWith('Arrow') && !['agents', 'settings'].includes(node) && (!typing || ['ArrowUp', 'ArrowDown'].includes(e.key))) {
     e.preventDefault()
     const grid = document.querySelector('.grid.pairs')
     const stride = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 1
@@ -566,11 +637,82 @@ document.addEventListener('keydown', e => {
     go('toggleLayout')
     return
   }
-  if (d && node !== 'agents' && matches(query.value).length) {
+  if (d && !['agents', 'settings'].includes(node) && matches(query.value).length) {
     const command = { s: 'ssh', k: 'keys', r: 'refresh', d: 'settings', v: 'lcd' }[e.key]
     if (command) go(command)
   }
 })
+
+async function invokeDeviceRpc(d, method, params, label, refreshCategory) {
+  if (!d) return null
+  if (d.isLive) {
+    if (label) addAudit('person', 'Operator', d.name, label)
+    if (hasNativeHost()) {
+      return new Promise(resolve => {
+        pendingRpcResolve = resolve
+        callLiveDeviceRpc(d.id, method, params, label, refreshCategory)
+        setTimeout(() => {
+          if (pendingRpcResolve === resolve) {
+            pendingRpcResolve = null
+            resolve(null)
+          }
+        }, 12000)
+      })
+    }
+    const resp = await callLiveDeviceRpc(d.id, method, params, label, refreshCategory)
+    return resp?.rpcResult || null
+  }
+  const sim = applySimulatedRpc(d, method, params || {}, patch)
+  if (label) {
+    addAudit('person', 'Operator', d.name, label)
+    notify(d.name + ' · ' + label)
+  }
+  if (refreshCategory) {
+    deviceSettingsState.value = { ...getSimulatedCategory(d, refreshCategory), stamp: Date.now() }
+  }
+  return { id: d.id, method, ok: sim.ok, result: sim.result }
+}
+
+function invokeDeviceLocalAuth(d, op, fields) {
+  if (!d) return
+  if (d.isLive) {
+    addAudit('person', 'Operator', d.name, 'Updated local device authentication (' + op + ')')
+    manageLiveLocalAuth(d.id, op, fields)
+    return
+  }
+  const sim = applySimulatedLocalAuth(d, op, fields)
+  const prev = deviceSettingsState.peek()
+  if (prev && prev.id === d.id) {
+    deviceSettingsState.value = {
+      ...prev,
+      values: { ...(prev.values || {}), localAuth: sim.state },
+      stamp: Date.now()
+    }
+  }
+  if (sim.message) {
+    addAudit('person', 'Operator', d.name, sim.message)
+    notify(d.name + ' · ' + sim.message)
+  }
+}
+
+function saveDeviceProfile(d, profile) {
+  if (!d) return
+  if (d.isLive) {
+    saveLiveDeviceSettings(profile)
+    addAudit('person', 'Operator', profile.name || d.name, profile.token ? 'Saved API token & updated profile' : 'Updated device profile')
+    notify('Saving profile for ' + (profile.name || d.name) + '…')
+    setTimeout(() => loadLiveDeviceCategory(d.id, route.value.tab || 'general'), 600)
+    return
+  }
+  patch(d.id, {
+    name: profile.name || d.name,
+    screen: profile.screen || d.screen,
+    model: profile.model || d.model,
+    ssh: profile.ssh
+  })
+  addAudit('person', 'Operator', profile.name || d.name, 'Updated simulated device profile')
+  notify('Saved profile for ' + (profile.name || d.name))
+}
 
 function Empty({ isLiveMode }) {
   return html`<div class="empty">
@@ -582,7 +724,7 @@ function Empty({ isLiveMode }) {
 }
 
 function App() {
-  const { v, node, theme, data, detached, layout } = route.value
+  const { v, node, theme, data, detached, layout, tab } = route.value
   const isDetached = detached === '1'
   const nativeHost = hasNativeHost()
   const liveMode = data === 'live'
@@ -598,8 +740,29 @@ function App() {
     faults: faultCount,
     activeMCP: active
   })
-  const title = isDetached ? (d ? d.name + ' · KVM Console' : 'KVM Console') : home ? 'JetKVM Command Center' : node === 'agents' ? (liveMode ? 'API & MCP access' : 'MCP activity') : 'KVM console'
+  const title = isDetached
+    ? (d ? d.name + ' · KVM Console' : 'KVM Console')
+    : home
+    ? 'JetKVM Command Center'
+    : node === 'settings'
+    ? (d ? d.name + ' · Settings' : 'Device settings')
+    : node === 'agents'
+    ? (liveMode ? 'API & MCP access' : 'MCP activity')
+    : 'KVM console'
   const isCompactLayout = layout === 'compact'
+  const mountedOnce = useRef(false)
+
+  useLayoutEffect(() => {
+    if (node !== 'settings' || !d) return
+    const activeTab = tab || 'general'
+    if (d.isLive) {
+      deviceSettingsBusy.value = true
+      loadLiveDeviceCategory(d.id, activeTab)
+    } else {
+      deviceSettingsBusy.value = false
+      deviceSettingsState.value = { ...getSimulatedCategory(d, activeTab), stamp: Date.now() }
+    }
+  }, [node, d?.id, d?.isLive, d?.tokenConfigured, d?.tokenRole, tab, data])
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -633,8 +796,12 @@ function App() {
 
   useLayoutEffect(() => {
     document.querySelector('.scroll')?.scrollTo(0, 0)
+    if (document.documentElement.dataset.shell === 'web') window.scrollTo(0, 0)
     document.querySelector('[aria-pressed=true][data-unit]')?.scrollIntoView({ block: 'nearest' })
-    if (document.activeElement === document.body && node !== 'devices' && !isDetached) document.querySelector('.back')?.focus({ preventScroll: true })
+    if (mountedOnce.current && document.activeElement === document.body && node !== 'devices' && !isDetached) {
+      document.querySelector('.back')?.focus({ preventScroll: true })
+    }
+    mountedOnce.current = true
   }, [v, node, data, isDetached])
 
   useLayoutEffect(() => wake(!!d && node !== 'agents'), [!!d, node])
@@ -651,7 +818,14 @@ function App() {
   return html`<div class=${'desktop' + (isDetached ? ' detached-root' : '') + (!nativeHost ? ' web-root' : '')}>
     <main aria-label="JetKVM Command Center" class=${'popover material ' + (v === 'b' && home ? 'compact' : '') + (isDetached ? ' detached-popover' : '') + (!nativeHost && !isDetached && !isCompactLayout ? ' wide-popover' : '')}>
       <div class="titlebar">
-        ${!home && !isDetached && html`<button class="icon back" title="Back to devices" aria-label="Back to devices" onClick=${() => { go('devices'); queueMicrotask(focusSelected) }}>${icon('left')}</button>`}
+        ${!home && !isDetached && html`<button class="icon back"
+          title=${node === 'settings' && settingsReturnNode.value === 'console' ? 'Back to KVM console' : 'Back to devices'}
+          aria-label=${node === 'settings' && settingsReturnNode.value === 'console' ? 'Back to KVM console' : 'Back to devices'}
+          onClick=${() => {
+            const dest = node === 'settings' ? (settingsReturnNode.value || 'devices') : 'devices'
+            go(dest)
+            queueMicrotask(focusSelected)
+          }}>${icon('left')}</button>`}
         <div class="title">
           <div class="title-line">
             <h1>${title}</h1>
@@ -663,7 +837,7 @@ function App() {
             `}
           </div>
           <button data-point="online" class="network" onClick=${() => go('network')}>
-            ${icon('tails', 16)}Tailscale<span>·</span>${netSub} ${icon('right', 11)}
+            ${icon('tails', 16)}Tailscale<span>·</span>${netSub}${!nativeHost && !liveMode ? html`<span>·</span><span>Demo</span>` : ''} ${icon('right', 11)}
           </button>
         </div>
         <div class="spacer"></div>
@@ -675,7 +849,12 @@ function App() {
           title=${isCompactLayout ? 'Switch to expanded multiviewer (W)' : 'Switch to compact 620 px menubar twin (W)'}
           aria-pressed=${isCompactLayout} onClick=${() => go('toggleLayout')}>${icon(isCompactLayout ? 'wide' : 'compact', 16)}</button>`}
         ${isDetached && d && html`<${Playback} />`}
-        ${node !== 'agents' && html`<button class=${'icon refresh ' + (loading.value ? 'busy' : '')} aria-label="Refresh snapshots" title="Refresh snapshots" disabled=${loading.value || (!d && !liveMode)} onClick=${() => go(isDetached ? 'refreshOne' : 'refresh')}>${icon('refresh', 17)}</button>`}
+        ${!['agents', 'settings'].includes(node) && html`<button class=${'icon refresh ' + (loading.value ? 'busy' : '')} aria-label="Refresh snapshots" title="Refresh snapshots" disabled=${loading.value || (!d && !liveMode)} onClick=${() => go(isDetached ? 'refreshOne' : 'refresh')}>${icon('refresh', 17)}</button>`}
+        ${node === 'settings' && d && html`<button class=${'icon refresh ' + (deviceSettingsBusy.value ? 'busy' : '')} aria-label="Reload device settings" title="Reload device settings" onClick=${() => {
+          const activeTab = tab || 'general'
+          if (d.isLive) { deviceSettingsBusy.value = true; loadLiveDeviceCategory(d.id, activeTab) }
+          else { deviceSettingsState.value = { ...getSimulatedCategory(d, activeTab), stamp: Date.now() }; notify('Reloaded settings') }
+        }}>${icon('refresh', 17)}</button>`}
       </div>
       <div class="body" data-count=${list.length}>
         ${!list.length
@@ -684,6 +863,22 @@ function App() {
           ? (v === 'a' ? a : b).render(node, { d, rows: list, query: query.value }, go)
           : node === 'console' || isDetached
           ? html`<${Console} d=${d} detached=${isDetached} go=${go} />`
+          : node === 'settings' && d
+          ? html`<${DeviceSettings}
+              d=${d}
+              rows=${list}
+              tab=${tab || 'general'}
+              settingsData=${deviceSettingsState.value?.id === d.id ? deviceSettingsState.value : (!d.isLive ? getSimulatedCategory(d, tab || 'general') : null)}
+              settingsBusy=${deviceSettingsBusy.value}
+              tokenStoreName=${tokenStoreName.value}
+              onSelectTab=${nextTab => nav({ tab: nextTab })}
+              onSelectDevice=${nextId => nav({ id: nextId })}
+              onCallRpc=${(method, params, label, refreshCat) => invokeDeviceRpc(d, method, params, label, refreshCat)}
+              onLocalAuth=${(op, fields) => invokeDeviceLocalAuth(d, op, fields)}
+              onSaveProfile=${profile => saveDeviceProfile(d, profile)}
+              onClearToken=${id => go('clearLiveToken', id)}
+              go=${go}
+            />`
           : html`<${Agents} rows=${list} audit=${activeAudit.value} actorFilter=${actorFilter.value} globalPaused=${globalPaused.value} isLiveMode=${liveMode} go=${go} />`}
       </div>
       ${!isDetached && html`<footer>

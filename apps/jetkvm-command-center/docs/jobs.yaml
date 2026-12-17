@@ -70,3 +70,30 @@ jobs:
     done:
       - visible: ".agents-page"
       - eval: "document.querySelector('.mini-filter button[aria-pressed=\"true\"]')?.textContent.trim() === 'AI Agents'"
+
+  - id: desktop-replace-webui-device-settings
+    says: Open a KVM's full on-device Settings workspace on desktop and switch across Video and Network sections without leaving Command Center
+    width: desktop
+    start: "?data=ideal&layout=wide"
+    steps:
+      - tap: '[data-unit="alex"]'
+      - tap: '.actions button:has-text("Settings")'
+      - tap: '.ds-rail button[data-tab="video"]'
+      - tap: '.ds-rail button[data-tab="network"]'
+    budget: { taps: 4, scrolls: 0 }
+    done:
+      - visible: ".settings-workspace"
+      - text: "IP, mDNS & time synchronization"
+      - eval: "!document.body.textContent.includes('Open Web UI')"
+
+  - id: phone-tweak-device-settings
+    says: Open a KVM's full Settings workspace on a phone and jump directly to Virtual Media
+    width: phone
+    start: "?data=ideal"
+    steps:
+      - tap: '.actions button:has-text("Settings")'
+      - tap: '.ds-quick-tabs button:has-text("Media")'
+    budget: { taps: 2, scrolls: 1 }
+    done:
+      - visible: ".settings-workspace"
+      - text: "Mount from HTTP / HTTPS URL"

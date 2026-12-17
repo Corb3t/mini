@@ -54,6 +54,9 @@ async function postWebAction(type, payload = {}) {
     if (data.fleet) window.__receiveLiveFleet?.(data.fleet)
     if (data.guestTerminal) window.__receiveGuestTerminal?.(data.guestTerminal)
     if (data.regionZoom) window.__receiveRegionZoom?.(data.regionZoom)
+    if (data.deviceSettings) window.__receiveDeviceSettings?.(data.deviceSettings)
+    if (data.rpcResult) window.__receiveRpcResult?.(data.rpcResult)
+    if (data.localAuth) window.__receiveLocalAuth?.(data.localAuth)
     if (typeof data.clipboardText === 'string') {
       try {
         await navigator.clipboard.writeText(data.clipboardText)
@@ -314,6 +317,49 @@ export function sendLiveRemoteClick(deviceId, x, y, right = false, doubleClick =
   const payload = { id: deviceId, x: Math.round(x), y: Math.round(y), right: !!right, double: !!doubleClick }
   if (postNative('liveRemoteClick', payload)) return true
   return !!postWebAction('liveRemoteClick', payload)
+}
+
+export function sendLiveRemoteDrag(deviceId, x1, y1, x2, y2) {
+  const payload = { id: deviceId, x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) }
+  if (postNative('liveRemoteDrag', payload)) return true
+  return !!postWebAction('liveRemoteDrag', payload)
+}
+
+export function sendLiveRemoteScroll(deviceId, x, y, dx, dy) {
+  const payload = { id: deviceId, x: Math.round(x), y: Math.round(y), dx: Math.round(dx), dy: Math.round(dy) }
+  if (postNative('liveRemoteScroll', payload)) return true
+  return !!postWebAction('liveRemoteScroll', payload)
+}
+
+export function loadLiveDeviceCategory(deviceId, category) {
+  const payload = { id: deviceId, category: String(category || 'general') }
+  if (postNative('liveLoadCategory', payload)) return Promise.resolve(null)
+  return postWebAction('liveLoadCategory', payload)
+}
+
+export function callLiveDeviceRpc(deviceId, method, params = null, label = '', refreshCategory = '') {
+  const payload = {
+    id: deviceId,
+    method: String(method || ''),
+    params: params && typeof params === 'object' ? params : null,
+    label: String(label || ''),
+    refreshCategory: String(refreshCategory || '')
+  }
+  if (postNative('liveCallRpc', payload)) return Promise.resolve(null)
+  return postWebAction('liveCallRpc', payload)
+}
+
+export function manageLiveLocalAuth(deviceId, op, fields = {}) {
+  const payload = {
+    id: deviceId,
+    op: String(op || 'status'),
+    mode: String(fields.mode || 'password'),
+    password: String(fields.password || ''),
+    oldPassword: String(fields.oldPassword || ''),
+    newPassword: String(fields.newPassword || '')
+  }
+  if (postNative('liveLocalAuth', payload)) return Promise.resolve(null)
+  return postWebAction('liveLocalAuth', payload)
 }
 
 export function setNativeLaunchAtLogin(enabled) {

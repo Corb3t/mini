@@ -820,6 +820,211 @@ actor JetKVMDeviceSession {
         }
     }
 
+    static let categoryRPCReads: [String: [String]] = [
+        "general": ["getDeviceCapabilities", "getDeviceID", "getLocalVersion", "getAutoUpdateState", "getDevChannelState", "getUpdateApiUrl"],
+        "video": ["getVideoState", "getStreamQualityFactor", "getSupportedVideoCodecs", "getVideoCodecPreference", "getEDID", "getEDIDPresets", "getForce1080p60Capture", "getHostDisplayIdleMode", "getVideoSleepMode", "getAudioConfig", "getCameraState", "getMicrophoneState", "getOsServicesSettings"],
+        "mouse": ["getUsbDevices", "getJigglerState", "getJigglerConfig", "getTimezones"],
+        "keyboard": ["getKeyboardLayout", "getKeyboardLayouts", "getKeyboardTargetSystem", "getKeyboardLedState", "getKeyboardMacros"],
+        "media": ["getVirtualMediaState", "getStorageState", "getStorageSpace", "listStorageFiles", "getStorageDownloadState"],
+        "os-services": ["getVideoState", "getOsServicesSettings", "getStorageState"],
+        "hardware": ["getDisplayRotation", "getBacklightSettings", "getDisplaySchedule", "getDisplayScheduleTimezones", "getUsbEmulationState", "getUsbDevices", "getUsbConfig", "getWakeOnLanDevices", "getActiveExtension", "getATXState", "getDCPowerState", "getSerialSettings"],
+        "network": ["getNetworkState", "getNetworkSettings", "getMacAddressSettings", "getWifiSettings", "getWifiAccessPoint"],
+        "tailscale": ["getTailscaleStatus", "getTailscaleConfig", "getTailscaleControlURL", "getTailscaleOnlyAccess"],
+        "mqtt": ["getMqttStatus", "getMqttSettings"],
+        "access": ["getTLSState", "getExtraHostnames", "getLocalAuthSessionTimeout", "getCloudState"],
+        "advanced": ["getDevChannelState", "getUpdateApiUrl", "getUsbEmulationState", "getUsbDebuggingState", "getVideoLogStatus", "getDevModeState", "getSSHKeyState", "getLocalLoopbackOnly", "getDefaultLogLevel"]
+    ]
+
+    static let allowedRPCReadMethods: Set<String> = {
+        var all = Set(categoryRPCReads.values.flatMap { $0 })
+        all.formUnion(["getUpdateStatus", "checkUpdateComponents", "isUpdatePending", "getPublicIPAddresses", "scanWifiNetworks", "checkMountUrl", "testMqttConnection", "testTfCardOut", "getKeyboardLayoutData", "ping"])
+        return all
+    }()
+
+    static let allowedRPCWriteMethods: Set<String> = [
+        "setAutoUpdateState", "tryUpdate", "tryUpdateComponents", "reboot", "factoryReset",
+        "setStreamQualityFactor", "setVideoCodecPreference", "setEDID", "setForce1080p60Capture", "setHostDisplayIdleMode", "setVideoSleepMode", "setAudioConfig",
+        "setUsbDevices", "setUsbDeviceState", "setUsbEmulationState", "setUsbConfig", "setJigglerState", "setJigglerConfig",
+        "setKeyboardLayout", "setKeyboardTargetSystem", "setKeyboardMacros", "runKeyboardMacro",
+        "mountWithHTTP", "mountWithStorage", "mountBuiltinInstaller", "unmountImage", "deleteStorageFile", "startStorageDownload", "downloadToStorage", "cancelStorageDownload", "formatStorage",
+        "setOsServicesSettings", "guestUpdateStart", "guestFileDrop",
+        "setDisplayRotation", "setBacklightSettings", "setDisplaySchedule", "setWakeOnLanDevices", "sendWOLMagicPacket",
+        "setActiveExtension", "setATXPowerAction", "setDCPowerState", "setDCRestoreState", "setSerialSettings", "sendCustomCommand",
+        "setNetworkSettings", "renewDHCPLease", "setMacAddressSettings", "setWifiBand", "saveWifiNetwork", "connectWifiNetwork", "removeWifiNetwork", "setWifiAccessPoint",
+        "setTailscaleConfig", "setTailscaleControlURL", "setTailscaleOnlyAccess", "logoutTailscale",
+        "setMqttSettings",
+        "setTLSState", "setExtraHostnames", "setLocalAuthSessionTimeout", "setCloudUrl", "deregisterDevice",
+        "setDevChannelState", "setUpdateApiUrl", "setDevModeState", "setSSHKeyState", "setLocalLoopbackOnly", "setDefaultLogLevel",
+        "wakeHost"
+    ]
+
+    private static func sanitizeRPCValue(method: String, value: Any) -> Any {
+        if method == "getMqttSettings", var dict = value as? [String: Any] {
+            let hasPw = !((dict["password"] as? String) ?? "").isEmpty
+            dict["passwordConfigured"] = hasPw
+            dict["password"] = ""
+            return dict
+        }
+        if method == "getTLSState", var dict = value as? [String: Any] {
+            let hasKey = !((dict["privateKey"] as? String) ?? "").isEmpty
+            dict["privateKeyConfigured"] = hasKey
+            dict["privateKey"] = ""
+            return dict
+        }
+        return value
+    }
+
+    func dragRemoteScreen(x1: Int, y1: Int, x2: Int, y2: Int, token: String) async -> LiveActionOutcome {
+        let args: [String: Any] = ["x1": max(0, x1), "y1": max(0, y1), "x2": max(0, x2), "y2": max(0, y2)]
+        return await callMCPInputTool(name: "drag", arguments: args, token: token)
+    }
+
+    func scrollRemoteScreen(x: Int, y: Int, dx: Int, dy: Int, token: String) async -> LiveActionOutcome {
+        var args: [String: Any] = ["x": max(0, x), "y": max(0, y)]
+        if dx != 0 { args["dx"] = dx }
+        if dy != 0 { args["dy"] = dy }
+        return await callMCPInputTool(name: "scroll", arguments: args, token: token)
+    }
+
+    private func localHTTPRequest(method: String, path: String, jsonBody: [String: Any]? = nil, cookie: String? = nil) async -> (status: Int, headers: [AnyHashable: Any], json: [String: Any]?, error: String?) {
+        let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        var req = URLRequest(url: baseURL.appendingPathComponent(clean))
+        req.httpMethod = method
+        req.setValue(baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
+        if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        if let jsonBody {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
+        }
+        do {
+            let (data, resp) = try await urlSession.data(for: req)
+            let http = resp as? HTTPURLResponse
+            let code = http?.statusCode ?? 200
+            let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            return (code, http?.allHeaderFields ?? [:], parsed, nil)
+        } catch {
+            return (0, [:], nil, error.localizedDescription)
+        }
+    }
+
+    private func probeLocalAuth() async -> [String: Any] {
+        let st = await localHTTPRequest(method: "GET", path: "/device/status")
+        if st.status == 0 {
+            return ["reachable": false, "error": st.error ?? "Unreachable"]
+        }
+        let isSetup = (st.json?["isSetup"] as? Bool) ?? true
+        if !isSetup {
+            return ["reachable": true, "isSetup": false, "authMode": "unconfigured"]
+        }
+        let dev = await localHTTPRequest(method: "GET", path: "/device")
+        if dev.status == 401 {
+            return ["reachable": true, "isSetup": true, "authMode": "password"]
+        }
+        if dev.status == 200 {
+            let mode = (dev.json?["authMode"] as? String) ?? "noPassword"
+            return ["reachable": true, "isSetup": true, "authMode": mode]
+        }
+        return ["reachable": true, "isSetup": isSetup, "authMode": "unknown"]
+    }
+
+    func manageLocalAuth(op: String, mode: String, password: String, oldPassword: String, newPassword: String) async -> [String: Any] {
+        if op == "status" {
+            return ["ok": true, "localAuth": await probeLocalAuth(), "message": "Loaded local auth state"]
+        }
+        if op == "setup" {
+            let authMode = mode == "noPassword" ? "noPassword" : "password"
+            var payload: [String: Any] = ["localAuthMode": authMode]
+            if authMode == "password" {
+                if password.isEmpty { return ["ok": false, "message": "Enter a local device password"] }
+                payload["password"] = password
+            }
+            let res = await localHTTPRequest(method: "POST", path: "/device/setup", jsonBody: payload)
+            if (200..<300).contains(res.status) {
+                return ["ok": true, "localAuth": await probeLocalAuth(), "message": "Completed initial device setup"]
+            }
+            let msg = (res.json?["error"] as? String) ?? res.error ?? "HTTP \(res.status)"
+            return ["ok": false, "message": msg]
+        }
+
+        var cookiePair: String?
+        if op == "update" || op == "delete" {
+            let verifyPw = op == "update" ? oldPassword : password
+            if verifyPw.isEmpty { return ["ok": false, "message": "Enter current local password"] }
+            let login = await localHTTPRequest(method: "POST", path: "/auth/login-local", jsonBody: ["password": verifyPw])
+            if !(200..<300).contains(login.status) {
+                let msg = (login.json?["error"] as? String) ?? login.error ?? "Login failed (HTTP \(login.status))"
+                return ["ok": false, "message": msg]
+            }
+            if let setCookie = login.headers.first(where: { String(describing: $0.key).lowercased() == "set-cookie" })?.value as? String {
+                cookiePair = setCookie.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces)
+            }
+        }
+
+        let res: (status: Int, headers: [AnyHashable: Any], json: [String: Any]?, error: String?)
+        let okMsg: String
+        switch op {
+        case "create":
+            if password.isEmpty { return ["ok": false, "message": "Enter a new local password"] }
+            res = await localHTTPRequest(method: "POST", path: "/auth/password-local", jsonBody: ["password": password])
+            okMsg = "Enabled local device password protection"
+        case "update":
+            if newPassword.isEmpty { return ["ok": false, "message": "Enter a new local password"] }
+            res = await localHTTPRequest(method: "PUT", path: "/auth/password-local", jsonBody: ["oldPassword": oldPassword, "newPassword": newPassword], cookie: cookiePair)
+            okMsg = "Updated local device password"
+        case "delete":
+            res = await localHTTPRequest(method: "DELETE", path: "/auth/local-password", jsonBody: ["password": password], cookie: cookiePair)
+            okMsg = "Disabled local device password protection"
+        default:
+            return ["ok": false, "message": "Unsupported local auth operation: \(op)"]
+        }
+
+        if (200..<300).contains(res.status) {
+            return ["ok": true, "localAuth": await probeLocalAuth(), "message": okMsg]
+        }
+        let msg = (res.json?["error"] as? String) ?? res.error ?? "HTTP \(res.status)"
+        return ["ok": false, "message": msg]
+    }
+
+    func loadSettingsCategory(category: String, token: String?) async -> [String: Any] {
+        let methods = Self.categoryRPCReads[category] ?? []
+        var values: [String: Any] = [:]
+        var errors: [String: String] = [:]
+        if category == "access" {
+            values["localAuth"] = await probeLocalAuth()
+        }
+        guard let token, !token.isEmpty else {
+            errors["auth"] = "Configure an API token in General settings to read on-device RPC settings."
+            return ["category": category, "values": values, "errors": errors]
+        }
+        for method in methods {
+            if (method == "getWifiSettings" || method == "getWifiAccessPoint") && cachedSKU == "jetkvm-mini-ethernet" {
+                continue
+            }
+            switch await callRPC(method: method, params: nil, token: token) {
+            case .success(let val):
+                values[method] = Self.sanitizeRPCValue(method: method, value: val)
+            case .failure(let err):
+                errors[method] = err.userMessage
+            }
+        }
+        return ["category": category, "values": values, "errors": errors]
+    }
+
+    func invokeAllowedRPC(method: String, params: [String: Any]?, token: String) async -> (ok: Bool, result: Any?, message: String, isWrite: Bool) {
+        let isRead = Self.allowedRPCReadMethods.contains(method)
+        let isWrite = Self.allowedRPCWriteMethods.contains(method)
+        if !isRead && !isWrite {
+            return (false, nil, "Method \(method) is not permitted over /api/rpc", false)
+        }
+        switch await callRPC(method: method, params: params, token: token) {
+        case .success(let val):
+            if isWrite { lastMediaRefresh = .distantPast }
+            return (true, Self.sanitizeRPCValue(method: method, value: val), "Applied", isWrite)
+        case .failure(let err):
+            return (false, nil, err.userMessage, isWrite)
+        }
+    }
+
     func pullGuestClipboard(token: String) async -> (ok: Bool, value: String) {
         switch await callRPC(method: "guestClipboardGet", params: nil, token: token) {
         case .success(let obj):
@@ -1422,6 +1627,94 @@ final class LiveFleetCoordinator: ObservableObject {
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.pushGuestClipboard(text: text, token: token)
         return "\(dev.name): \(outcome.message)"
+    }
+
+    func performRemoteDrag(deviceId: String, x1: Int, y1: Int, x2: Int, y2: Int) async -> String {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
+            return "Configure a Control API token in Settings first"
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.dragRemoteScreen(x1: x1, y1: y1, x2: x2, y2: y2, token: token)
+        if let shot = outcome.updatedScreenshotDataURL {
+            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            snap.screenshotDataURL = shot
+            snap.screenshotCapturedAt = outcome.capturedAt ?? Date()
+            snap.fault = nil
+            pollSnapshots[deviceId] = snap
+            rebuildProjectedModels()
+        }
+        return outcome.ok ? "Dragged on \(dev.name)" : "\(dev.name): \(outcome.message)"
+    }
+
+    func performRemoteScroll(deviceId: String, x: Int, y: Int, dx: Int, dy: Int) async -> String {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
+            return "Configure a Control API token in Settings first"
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.scrollRemoteScreen(x: x, y: y, dx: dx, dy: dy, token: token)
+        if let shot = outcome.updatedScreenshotDataURL {
+            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            snap.screenshotDataURL = shot
+            snap.screenshotCapturedAt = outcome.capturedAt ?? Date()
+            snap.fault = nil
+            pollSnapshots[deviceId] = snap
+            rebuildProjectedModels()
+        }
+        return outcome.ok ? "" : "\(dev.name): \(outcome.message)"
+    }
+
+    func performLoadCategory(deviceId: String, category: String) async -> String? {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return nil }
+        let token = await activeToken(for: dev.host, deviceId: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        var payload = await session.loadSettingsCategory(category: category, token: token)
+        payload["id"] = deviceId
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return json
+    }
+
+    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String) async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, nil, "Device not found") }
+        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
+            return (nil, nil, "Configure an API token in Settings first")
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let res = await session.invokeAllowedRPC(method: method, params: params, token: token)
+        if res.ok && res.isWrite && method != "reboot" && method != "factoryReset" {
+            await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
+        }
+        let replyObj: [String: Any] = [
+            "id": deviceId,
+            "method": method,
+            "ok": res.ok,
+            "result": res.result ?? NSNull(),
+            "error": res.ok ? NSNull() : res.message
+        ]
+        let rpcJSON = (try? JSONSerialization.data(withJSONObject: replyObj)).flatMap { String(data: $0, encoding: .utf8) }
+        var settingsJSON: String?
+        if res.ok && !refreshCategory.isEmpty && method != "reboot" && method != "factoryReset" {
+            settingsJSON = await performLoadCategory(deviceId: deviceId, category: refreshCategory)
+        }
+        let note = !res.ok ? "\(dev.name): \(res.message)" : (res.isWrite && !label.isEmpty ? "\(dev.name): \(label)" : "")
+        return (rpcJSON, settingsJSON, note)
+    }
+
+    func performLocalAuth(deviceId: String, op: String, mode: String, password: String, oldPassword: String, newPassword: String) async -> (authJSON: String?, notice: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, "Device not found") }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let out = await session.manageLocalAuth(op: op, mode: mode, password: password, oldPassword: oldPassword, newPassword: newPassword)
+        let ok = (out["ok"] as? Bool) ?? false
+        let msg = (out["message"] as? String) ?? ""
+        var authJSON: String?
+        if let state = out["localAuth"] {
+            let env: [String: Any] = ["id": deviceId, "state": state]
+            authJSON = (try? JSONSerialization.data(withJSONObject: env)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let note = (op == "status" && ok) ? "" : "\(dev.name): \(msg)"
+        return (authJSON, note)
     }
 
     func performPullGuestClipboard(deviceId: String) async -> (ok: Bool, textOrError: String) {

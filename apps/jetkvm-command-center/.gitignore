@@ -1,6 +1,7 @@
 .build/
 .lighthouse/
 .jobs/
+.ui-loop/
 __pycache__/
 *.pyc
 *.DS_Store
