@@ -390,8 +390,27 @@ enum PureSwiftSelfTests {
 
         guard PureMenuBarRules.extractTokenOrOpRef("  jk_abcd1234EFGH  ") == "jk_abcd1234EFGH",
               PureMenuBarRules.extractTokenOrOpRef("claude mcp add --header \"Authorization: Bearer jk_demo_tok_987654\"") == "jk_demo_tok_987654",
-              PureMenuBarRules.extractTokenOrOpRef("op://Homelab/JetKVM/credential") == "op://Homelab/JetKVM/credential" else {
+              PureMenuBarRules.extractTokenOrOpRef("op://Homelab/JetKVM/credential") == "op://Homelab/JetKVM/credential",
+              JetKVMHostValidator.isValidOnePasswordRef("op://Homelab/xru2nbarwvxd5tkv3bikj7xt5m/credential"),
+              JetKVMHostValidator.isValidOnePasswordRef("op://Homelab/JetKVM Mini Alexandria Antigravity Admin/credential") else {
             throw NSError(domain: "SelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "Token extraction mismatch"])
+        }
+
+        let tmpVault = FileManager.default.temporaryDirectory.appendingPathComponent("jetkvm-vault-\(UUID().uuidString).json")
+        setenv("JETKVM_TOKENS_FILE", tmpVault.path, 1)
+        defer {
+            unsetenv("JETKVM_TOKENS_FILE")
+            try? FileManager.default.removeItem(at: tmpVault)
+        }
+        guard KeychainTokenStore.saveToken("jk_local_vault_test_1234", for: "unit-kvm.dog-basilisk.ts.net"),
+              KeychainTokenStore.hasToken(for: "unit-kvm.dog-basilisk.ts.net"),
+              KeychainTokenStore.readToken(for: "unit-kvm.dog-basilisk.ts.net") == "jk_local_vault_test_1234",
+              let attrs = try? FileManager.default.attributesOfItem(atPath: tmpVault.path),
+              let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue,
+              (perms & 0o777) == 0o600,
+              KeychainTokenStore.deleteToken(for: "unit-kvm.dog-basilisk.ts.net"),
+              !KeychainTokenStore.hasToken(for: "unit-kvm.dog-basilisk.ts.net") else {
+            throw NSError(domain: "SelfTest", code: 12, userInfo: [NSLocalizedDescriptionKey: "Local 0600 token vault round-trip mismatch"])
         }
         print("Pure Swift service & model checks OK")
     }

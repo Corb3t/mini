@@ -319,7 +319,7 @@ def _decode_chunked(raw: bytes) -> bytes:
 
 
 class TokenVault:
-    def __init__(self, state_dir: Path, use_macos_keychain: bool = True) -> None:
+    def __init__(self, state_dir: Path, use_macos_keychain: bool = False) -> None:
         self.state_dir = state_dir
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.tokens_path = self.state_dir / "tokens.json"
@@ -479,7 +479,7 @@ class TokenVault:
         with self._lock:
             vault = self._read_local_vault()
             if vault.get(host.lower()):
-                return True, "Server Vault"
+                return True, "Local Vault"
         if self._read_keychain(host):
             return True, "Keychain"
         return False, None
@@ -488,16 +488,23 @@ class TokenVault:
         env_hit = self._env_token(host, device_id)
         if env_hit:
             return env_hit
+        key = host.lower()
         with self._lock:
             if op_ref and op_ref in self._op_cache:
                 return self._op_cache[op_ref]
             vault = self._read_local_vault()
-            hit = vault.get(host.lower())
+            hit = vault.get(key)
             if hit:
+                if op_ref:
+                    self._op_cache[op_ref] = hit
                 return hit
         if op_ref:
             ok, val = self.resolve_op_ref(op_ref)
             if ok:
+                with self._lock:
+                    vault = self._read_local_vault()
+                    vault[key] = val
+                    self._write_local_vault(vault)
                 return val
         kc_hit = self._read_keychain(host)
         if kc_hit:
@@ -520,7 +527,7 @@ class TokenVault:
             vault = self._read_local_vault()
             vault[key] = cleaned
             self._write_local_vault(vault)
-        return True, "Server Vault"
+        return True, "Local Vault"
 
     def clear_secret(self, host: str, op_ref: str | None = None) -> None:
         self._delete_keychain(host)
@@ -1801,7 +1808,7 @@ class LiveFleetHub:
         self,
         state_dir: Path,
         tailscale_fixture: str | None = None,
-        use_macos_keychain: bool = True,
+        use_macos_keychain: bool = False,
         start_background: bool = True,
     ) -> None:
         self.state_dir = state_dir
@@ -1917,7 +1924,7 @@ class LiveFleetHub:
                 "tailnet": self.tailnet_suffix,
                 "devices": list(self.devices),
                 "pollingPaused": self.polling_paused,
-                "tokenStoreName": "Keychain" if self.vault.use_macos_keychain else "Server Vault",
+                "tokenStoreName": "Keychain" if self.vault.use_macos_keychain else "Local Vault",
                 "deskHubCards": dict(self.desk_hub_cards),
                 "deskHubConnected": bool(self.desk_hub_connected),
             }
@@ -1991,7 +1998,7 @@ class LiveFleetHub:
                     {
                         "id": "auth",
                         "level": "ok",
-                        "says": f"{len(authed)} authenticated in {'Keychain' if self.vault.use_macos_keychain else 'Server Vault'}",
+                        "says": f"{len(authed)} authenticated in {'Keychain' if self.vault.use_macos_keychain else 'Local Vault'}",
                     }
                 )
 
@@ -3029,6 +3036,7 @@ class LiveFleetHub:
                         self.vault.clear_secret(dev["host"])
                         ok_op, msg_op = self.vault.resolve_op_ref(token_in)
                         if ok_op:
+                            self.vault.save_secret(dev["host"], msg_op)
                             note = f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
                         else:
                             op_failed_msg = f"1Password read failed: {msg_op}"
@@ -3086,7 +3094,7 @@ class LiveFleetHub:
                 self._persist_config()
                 self._rebuild_projected()
             self._broadcast("fleet", self.envelope())
-            store_name = "Keychain" if self.vault.use_macos_keychain else "Server Vault"
+            store_name = "Keychain" if self.vault.use_macos_keychain else "Local Vault"
             return {"ok": True, "notice": f"Removed API token from {store_name} for {dev['name']}", "fleet": self.envelope()}
 
         if action_type == "liveAddManual":
@@ -3932,7 +3940,7 @@ def run_self_test() -> None:
             assert d0["resolutionLabel"] == "1920 × 1080"
             assert d0["wifiSSID"] == "LabNet"
             assert d0["tokenRole"] == "Admin"
-            assert d0["tokenSource"] == "Server Vault"
+            assert d0["tokenSource"] == "Local Vault"
             assert d0["liveImage"].startswith("data:image/jpeg;base64,")
 
             calls_before = len(mock_calls)
@@ -4146,7 +4154,7 @@ def main() -> None:
     hub = LiveFleetHub(
         state_dir=Path(args.state_dir),
         tailscale_fixture=args.tailscale_fixture,
-        use_macos_keychain=not args.no_keychain,
+        use_macos_keychain=False,
         start_background=True,
     )
     server = CommandCenterHTTPServer((args.host, args.port), hub, allowed_users=allowed_users)

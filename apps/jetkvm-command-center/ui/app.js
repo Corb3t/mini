@@ -59,7 +59,7 @@ const cloneDevices = key => (sets[key]?.devices || []).map(d => ({ ...d, media: 
 const demoSource = signal(cloneDevices(sets[route.value.data] ? route.value.data : 'ideal'))
 const liveSource = signal([])
 const liveTailnet = signal('dog-basilisk.ts.net')
-const tokenStoreName = signal(hasNativeHost() ? 'Keychain' : 'Server Vault')
+const tokenStoreName = signal('Local Vault')
 const liveTailscaleError = signal('')
 const liveAuditLog = signal([])
 const liveFirmwareAudit = signal([])
@@ -759,7 +759,7 @@ function go(action, value) {
     case 'clearLiveToken': {
       markOpPending(value, 'clearToken')
       clearLiveDeviceToken(value)
-      addAudit('person', 'Operator', d?.name || value, 'Removed API token from Keychain')
+      addAudit('person', 'Operator', d?.name || value, 'Removed API token from Local Vault')
       break
     }
     case 'createLive': {

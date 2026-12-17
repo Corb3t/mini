@@ -241,7 +241,7 @@ struct NativePreferencesView: View {
                         Text("Demo · Empty").tag(FleetSourceMode.empty)
                     }
                 }
-                Text("Live mode discovers JetKVM Minis from your local Tailscale daemon and stores Bearer API tokens (jk_...) exclusively in the macOS Keychain.")
+                Text("Live mode discovers JetKVM Minis from your local Tailscale daemon and stores API tokens in 1Password (op://) or a chmod 0600 Local Vault.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
