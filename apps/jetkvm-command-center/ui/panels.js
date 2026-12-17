@@ -858,8 +858,8 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
           <div>
             <div class="compact-h3">Mounting orientation (${(d.displayRotation || '270') + '°'})</div>
             <div class="mini-filter lcd-hw-grid" role="group" aria-label="Physical display rotation">
-              ${[['0', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']].map(([deg, lbl]) => html`
-                <button type="button" key=${deg} disabled=${busyOp('rotation')} aria-pressed=${String(d.displayRotation || '270') === deg}
+              ${[['0', '0°', 'Cables left, buttons top'], ['90', '90°', 'Cables bottom, buttons left'], ['180', '180°', 'Cables right, buttons bottom'], ['270', '270°', 'Cables top, buttons right (Default)']].map(([deg, lbl, hint]) => html`
+                <button type="button" key=${deg} title=${hint} disabled=${busyOp('rotation')} aria-pressed=${String(d.displayRotation || '270') === deg}
                   onClick=${() => go('setRotation', { id: d.id, rotation: deg })}>${lbl}</button>
               `)}
             </div>

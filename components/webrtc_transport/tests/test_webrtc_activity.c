@@ -538,6 +538,77 @@ static void test_concurrent_begin_finish_monotonic_seq_and_v1_downgrade(void)
     assert(st.v1_lines == 1U);
 }
 
+static void test_internal_daemons_excluded_from_active_agents(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_t hub = {
+        .now_ms = 1000U,
+        .unix_sec = 1765800001,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-hub",
+        .token_name = "DeskHub",
+        .header_agent = "jetkvm-desk-hub",
+        .tool = "display_card",
+        .action = "Updated Mac telemetry display face",
+        .is_input = false,
+        .in_flight = false,
+    };
+    assert(webrtc_activity_record(&hub, NULL) == 1U);
+
+    webrtc_activity_record_t cc = {
+        .now_ms = 1200U,
+        .unix_sec = 1765800002,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-cc",
+        .token_name = "CommandCenter",
+        .header_agent = "jetkvm-command-center",
+        .tool = "getDeviceHealth",
+        .action = "getDeviceHealth",
+        .is_input = false,
+        .in_flight = false,
+    };
+    assert(webrtc_activity_record(&cc, NULL) == 2U);
+
+    webrtc_transport_activity_summary_t sum;
+    webrtc_activity_get_summary_at(1500U, &sum);
+    assert(!sum.has_active_agent);
+    assert(sum.active_actor_count == 0U);
+    assert(!sum.has_last_agent);
+
+    webrtc_transport_activity_snapshot_t snap;
+    webrtc_activity_get_snapshot_at(1500U, &snap);
+    assert(!snap.has_active_agent);
+
+    webrtc_activity_record_t real = {
+        .now_ms = 1600U,
+        .unix_sec = 1765800003,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-claude",
+        .token_name = "Claude",
+        .header_agent = "Claude Code",
+        .header_model = "Opus",
+        .tool = "screenshot",
+        .action = "screenshot",
+        .is_input = false,
+        .in_flight = false,
+    };
+    assert(webrtc_activity_record(&real, NULL) == 3U);
+
+    webrtc_activity_get_summary_at(1800U, &sum);
+    assert(sum.has_active_agent);
+    assert(sum.active_actor_count == 1U);
+    assert(strcmp(sum.active_agent, "Claude Code") == 0);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -550,6 +621,7 @@ int main(void)
     test_jsonl_spoof_truncated_and_overflow_chain();
     test_busy_503_and_long_call_finish_timestamp();
     test_concurrent_begin_finish_monotonic_seq_and_v1_downgrade();
+    test_internal_daemons_excluded_from_active_agents();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

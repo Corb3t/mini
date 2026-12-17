@@ -1212,6 +1212,42 @@ void webrtc_activity_sample_rates(uint64_t now_ms)
     ACT_UNLOCK();
 }
 
+static bool is_internal_daemon_name(const char *s)
+{
+    if (s == NULL || s[0] == '\0') {
+        return false;
+    }
+    char norm[32];
+    size_t n = 0U;
+    for (size_t i = 0U; s[i] != '\0' && n + 1U < sizeof(norm); ++i) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch == '-' || ch == '_' || ch == ' ' || ch == '\t') {
+            continue;
+        }
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = (unsigned char)(ch - 'A' + 'a');
+        }
+        norm[n++] = (char)ch;
+    }
+    norm[n] = '\0';
+    return strcmp(norm, "jetkvmcommandcenter") == 0 ||
+           strcmp(norm, "commandcenter") == 0 ||
+           strcmp(norm, "jetkvmdeskhub") == 0 ||
+           strcmp(norm, "deskhub") == 0;
+}
+
+static bool is_background_daemon_event(const webrtc_transport_activity_event_t *ev)
+{
+    if (ev == NULL || ev->is_input) {
+        return false;
+    }
+    if (strcmp(ev->tool, "display_card") == 0) {
+        return true;
+    }
+    return is_internal_daemon_name(ev->agent) ||
+           is_internal_daemon_name(ev->token);
+}
+
 void webrtc_activity_get_snapshot_at(uint64_t now_ms,
                                      webrtc_transport_activity_snapshot_t *out)
 {
@@ -1292,7 +1328,8 @@ void webrtc_activity_get_snapshot_at(uint64_t now_ms,
             ev.active = ev.in_flight;
         }
         out->events[i] = ev;
-        bool is_agent_ev = strcmp(ev.actor_type, "agent") == 0;
+        bool is_agent_ev = strcmp(ev.actor_type, "agent") == 0 &&
+                           !is_background_daemon_event(&ev);
         if (is_agent_ev && ev.active && !out->has_active_agent) {
             out->has_active_agent = true;
             out->active_agent = ev;
@@ -1369,7 +1406,8 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
         const webrtc_transport_activity_event_t *ev = &s_ring[idx];
-        if (strcmp(ev->actor_type, "agent") != 0) {
+        if (strcmp(ev->actor_type, "agent") != 0 ||
+            is_background_daemon_event(ev)) {
             continue;
         }
         if (!out->has_last_agent && ev->agent[0] != '\0') {

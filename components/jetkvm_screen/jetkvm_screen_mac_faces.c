@@ -597,18 +597,18 @@ void jetkvm_screen_port_bar_render(uint16_t *fb_rgb565, int fb_height,
     const int user_sz = 19;
     const int issue_sz = 19;
     const int inner_gap = 4;
-    const int grp_gap = link_issue != JETKVM_LINK_ISSUE_NONE ? 10 : 14;
+    const int grp_gap = link_issue != JETKVM_LINK_ISSUE_NONE ? 8 : 13;
     int total_w = hdmi_w + inner_gap + badge_sz + grp_gap +
                   usb_w + inner_gap + badge_sz + grp_gap +
                   user_sz + 3 + sess_w +
                   (link_issue != JETKVM_LINK_ISSUE_NONE ? (grp_gap + issue_sz) : 0);
     int x = (W - total_w) / 2;
-    if (x < 6) {
-        x = 6;
+    if (x < 12) {
+        x = 12;
     }
     const int text_y = 24;
-    const float badge_y = 8.5f;
-    const float icon_y = 8.0f;
+    const float badge_y = 9.0f;
+    const float icon_y = 8.5f;
 
     draw_text_lv(fb_rgb565, lbl_font, x, text_y, "HDMI", COL_BAR_LBL, 0, 0);
     x += hdmi_w + inner_gap;
@@ -649,6 +649,17 @@ static void render_missing(uint16_t *fb, uint32_t bg, uint32_t fg, uint8_t link_
     draw_text_lv(fb, &ui_font_font_book16, 120, 198, "Check the network", hint_col, 1, 0);
 }
 
+static float scale_net_bound(float peak)
+{
+    if (peak <= 0.8f) {
+        return 1.0f;
+    }
+    if (peak <= 1.8f) {
+        return 2.0f;
+    }
+    return fmaxf(5.0f, ceilf(peak / 5.0f) * 5.0f);
+}
+
 static void prepare_series(const jetkvm_screen_mac_telemetry_t *t,
                            float *cpu, float *ram, float *down, float *up,
                            float *net, float *agents, float *calls,
@@ -682,8 +693,8 @@ static void prepare_series(const jetkvm_screen_mac_telemetry_t *t,
         if (net[i] > max_net) max_net = net[i];
         if (agents[i] > max_ag) max_ag = agents[i];
     }
-    *bound_out = fmaxf(5.0f, ceilf(max_dir / 5.0f) * 5.0f);
-    *net_bound_out = fmaxf(5.0f, ceilf(max_net / 5.0f) * 5.0f);
+    *bound_out = scale_net_bound(max_dir);
+    *net_bound_out = scale_net_bound(max_net);
     *agent_bound_out = max_ag;
 }
 
@@ -732,6 +743,7 @@ static void render_pulse(uint16_t *fb, const jetkvm_screen_mac_telemetry_t *t,
 
     draw_icon(fb, ICON_MCP, 11.0f, 202.0f, 21.0f, violet, 2.2f);
     draw_text_lv(fb, &ui_font_font_book16, 38, 219, "MCP", COL_WHITE, 0, 0);
+    draw_line_aa(fb, 84.0f, 218.5f, 128.0f, 218.5f, 1.0f, 0x3d3154U, 1.0f);
     draw_trace(fb, h_agents, 60, 84.0f, 203.0f, 44.0f, 16.0f, ag_bound, violet, 1.6f, true, true, false);
     fmt_agents(buf, sizeof(buf), t->agents);
     draw_text_lv(fb, &ui_font_font_book18, 228, 219, buf, violet, 2, 0);
@@ -811,16 +823,16 @@ static void render_channels(uint16_t *fb, const jetkvm_screen_mac_telemetry_t *t
     (void)snprintf(vals[2], sizeof(vals[2]), "%u.%u MB/s", (unsigned)(net_t / 10U), (unsigned)(net_t % 10U));
     fmt_agents(vals[3], sizeof(vals[3]), t->agents);
     for (int i = 0; i < 4; ++i) {
-        int y = BAR_H + 51 * i;
+        int y = BAR_H + 50 * i;
         if (i > 0) {
             draw_line_aa(fb, 12.0f, (float)y + 0.5f, 228.0f, (float)y + 0.5f, 1.0f, 0x4054a1U, 1.0f);
         }
         draw_icon(fb, icons[i], 12.0f, (float)(y + 6), 16.0f, cols[i], 2.2f);
         draw_text_lv(fb, &ui_font_font_book16, i == 2 ? 32 : 34, y + 20, labels[i], cols[i], 0, i == 2 ? -1 : 0);
         const lv_font_t *vf = i == 2 ? &ui_font_font_book16 : &ui_font_font_bold20;
-        draw_text_lv(fb, vf, 12, y + 43, vals[i], COL_WHITE, 0, -1);
-        draw_line_aa(fb, 111.0f, (float)y + 40.5f, 226.0f, (float)y + 40.5f, 1.0f, 0x5165aeU, 1.0f);
-        draw_trace(fb, series[i], 60, 112.0f, (float)(y + 8), 113.0f, 31.0f, maxes[i], cols[i], 2.0f, true, i == 3, true);
+        draw_text_lv(fb, vf, 12, y + 40, vals[i], COL_WHITE, 0, -1);
+        draw_line_aa(fb, 111.0f, (float)y + 38.5f, 225.0f, (float)y + 38.5f, 1.0f, 0x5165aeU, 1.0f);
+        draw_trace(fb, series[i], 60, 112.0f, (float)(y + 7), 113.0f, 30.0f, maxes[i], cols[i], 2.0f, true, i == 3, true);
     }
 }
 
@@ -894,10 +906,10 @@ static void render_agent_watch(uint16_t *fb, const jetkvm_screen_mac_telemetry_t
     fill_rrect(fb, 44.0f, 83.0f, 6.0f, 3.5f, 0.0f, purple, 1.0f);
 
     char buf[24];
-    draw_text_lv(fb, &ui_font_font_bold20, 76, 58, "MCP", purple, 0, 0);
-    draw_text_lv(fb, &ui_font_font_book16, 228, 58, "60 s", 0xc5b2d6U, 2, 0);
+    draw_text_lv(fb, &ui_font_font_bold20, 76, 57, "MCP", purple, 0, 0);
+    draw_text_lv(fb, &ui_font_font_book16, 228, 57, "60 s", 0xc5b2d6U, 2, 0);
     fmt_agents(buf, sizeof(buf), t->agents);
-    draw_text_lv(fb, &ui_font_font_bold30, 75, 85, buf, COL_WHITE, 0, -1);
+    draw_text_lv(fb, &ui_font_font_bold30, 75, 83, buf, COL_WHITE, 0, -1);
     (void)snprintf(buf, sizeof(buf), "%u calls", (unsigned)t->calls);
     draw_text_lv(fb, &ui_font_font_bold20, 13, 113, buf, hot, 0, -1);
 
@@ -907,7 +919,8 @@ static void render_agent_watch(uint16_t *fb, const jetkvm_screen_mac_telemetry_t
         b_calls[i] = h_calls[i * 3] + h_calls[i * 3 + 1] + h_calls[i * 3 + 2];
         if (b_calls[i] > max_c) max_c = b_calls[i];
     }
-    draw_bars(fb, b_calls, 20, 115.0f, 92.0f, 112.0f, 21.0f, hot, max_c, 2.0f, false, 1.0f);
+    draw_line_aa(fb, 115.0f, 112.5f, 227.0f, 112.5f, 1.0f, 0x493454U, 1.0f);
+    draw_bars(fb, b_calls, 20, 115.0f, 93.0f, 112.0f, 20.0f, hot, max_c, 2.0f, false, 1.0f);
 
     fill_rrect(fb, 13.0f, 123.0f, 214.0f, 1.0f, 0.0f, 0x493454U, 1.0f);
 
@@ -936,7 +949,7 @@ static void render_mosaic(uint16_t *fb, const jetkvm_screen_mac_telemetry_t *t,
                           const float *h_cpu, const float *h_net, const float *h_agents,
                           float net_bound, float ag_bound)
 {
-    const uint32_t cols[4] = { 0xe2ff75U, 0xc8bcffU, 0x88e6ffU, 0xffb38aU };
+    const uint32_t cols[4] = { 0xd8ff5eU, 0xb9abffU, 0x6ce0ffU, 0xff9e64U };
     if (t->missing) {
         render_missing(fb, cols[0], COL_INK, t->link_issue);
         return;
@@ -945,44 +958,46 @@ static void render_mosaic(uint16_t *fb, const jetkvm_screen_mac_telemetry_t *t,
     char buf[24];
 
     fill_rrect(fb, 0.0f, 36.0f, 119.0f, 101.0f, 0.0f, cols[0], 1.0f);
-    draw_icon(fb, ICON_CPU, 10.0f, 43.0f, 17.0f, COL_INK, 2.4f);
-    draw_text_lv(fb, &ui_font_font_bold20, 32, 58, "CPU", COL_INK, 0, 0);
+    draw_icon(fb, ICON_CPU, 12.0f, 43.0f, 17.0f, COL_INK, 2.4f);
+    draw_text_lv(fb, &ui_font_font_bold20, 33, 58, "CPU", COL_INK, 0, 0);
     (void)snprintf(buf, sizeof(buf), "%u%%", (unsigned)t->cpu);
-    draw_text_lv(fb, &ui_font_display_bold34, 10, 91, buf, COL_INK, 0, -2);
+    draw_text_lv(fb, &ui_font_display_bold34, 11, 90, buf, COL_INK, 0, -2);
     float b_cpu[20];
     for (int i = 0; i < 20; ++i) {
         b_cpu[i] = (h_cpu[i * 3] + h_cpu[i * 3 + 1] + h_cpu[i * 3 + 2]) / 3.0f;
     }
-    draw_bars(fb, b_cpu, 20, 12.0f, 99.0f, 95.0f, 29.0f, COL_INK, 100.0f, 1.5f, false, 1.0f);
+    draw_bars(fb, b_cpu, 20, 12.0f, 98.0f, 95.0f, 29.0f, COL_INK, 100.0f, 1.5f, false, 1.0f);
 
     fill_rrect(fb, 121.0f, 36.0f, 119.0f, 101.0f, 0.0f, cols[1], 1.0f);
     draw_icon(fb, ICON_RAM, 131.0f, 43.0f, 17.0f, COL_INK, 2.4f);
-    draw_text_lv(fb, &ui_font_font_bold20, 153, 58, "RAM", COL_INK, 0, 0);
+    draw_text_lv(fb, &ui_font_font_bold20, 152, 58, "RAM", COL_INK, 0, 0);
     (void)snprintf(buf, sizeof(buf), "%u%%", (unsigned)t->ram);
-    draw_text_lv(fb, &ui_font_display_bold34, 131, 91, buf, COL_INK, 0, -2);
+    draw_text_lv(fb, &ui_font_display_bold34, 130, 90, buf, COL_INK, 0, -2);
     int filled = (int)roundf((float)t->ram * 0.5f);
     for (int i = 0; i < 50; ++i) {
-        float rx = 133.0f + (float)(i % 10) * 9.7f;
-        float ry = 100.0f + (float)(i / 10) * 5.8f;
-        fill_rrect(fb, rx, ry, 7.4f, 4.1f, 0.8f, COL_INK, i < filled ? 1.0f : 0.2f);
+        float rx = 131.0f + (float)(i % 10) * 9.5f;
+        float ry = 99.0f + (float)(i / 10) * 5.8f;
+        fill_rrect(fb, rx, ry, 7.2f, 4.1f, 0.8f, COL_INK, i < filled ? 1.0f : 0.2f);
     }
 
     fill_rrect(fb, 0.0f, 139.0f, 119.0f, 101.0f, 0.0f, cols[2], 1.0f);
-    draw_icon(fb, ICON_NET, 10.0f, 146.0f, 17.0f, COL_INK, 2.4f);
-    draw_text_lv(fb, &ui_font_font_book16, 30, 160, "NET TOTAL", COL_INK, 0, -1);
+    draw_icon(fb, ICON_NET, 12.0f, 146.0f, 17.0f, COL_INK, 2.4f);
+    draw_text_lv(fb, &ui_font_font_book16, 31, 160, "NET TOTAL", COL_INK, 0, -1);
     uint16_t net_t = (uint16_t)(t->down_tenths + t->up_tenths);
     fmt_tenths(buf, sizeof(buf), net_t);
-    draw_text_lv(fb, &ui_font_font_bold30, 10, 190, buf, COL_INK, 0, -2);
-    draw_text_lv(fb, &ui_font_font_book16, 12, 206, "MB/s", COL_INK, 0, 0);
-    draw_trace(fb, h_net, 60, 12.0f, 211.0f, 95.0f, 21.0f, net_bound, COL_INK, 2.1f, true, false, false);
+    draw_text_lv(fb, &ui_font_font_bold30, 11, 188, buf, COL_INK, 0, -2);
+    draw_text_lv(fb, &ui_font_font_book16, 12, 203, "MB/s", COL_INK, 0, 0);
+    draw_line_aa(fb, 12.0f, 226.5f, 107.0f, 226.5f, 1.0f, COL_INK, 0.24f);
+    draw_trace(fb, h_net, 60, 12.0f, 207.0f, 95.0f, 20.0f, net_bound, COL_INK, 2.1f, true, false, false);
 
     fill_rrect(fb, 121.0f, 139.0f, 119.0f, 101.0f, 0.0f, cols[3], 1.0f);
     draw_icon(fb, ICON_MCP, 131.0f, 146.0f, 17.0f, COL_INK, 2.4f);
-    draw_text_lv(fb, &ui_font_font_bold20, 153, 161, "MCP", COL_INK, 0, 0);
+    draw_text_lv(fb, &ui_font_font_bold20, 152, 161, "MCP", COL_INK, 0, 0);
     (void)snprintf(buf, sizeof(buf), "%u", (unsigned)t->agents);
-    draw_text_lv(fb, &ui_font_font_bold30, 131, 190, buf, COL_INK, 0, -2);
-    draw_text_lv(fb, &ui_font_font_book16, 133, 206, t->agents == 1U ? "agent" : "agents", COL_INK, 0, 0);
-    draw_trace(fb, h_agents, 60, 133.0f, 211.0f, 95.0f, 21.0f, ag_bound, COL_INK, 2.2f, true, true, false);
+    draw_text_lv(fb, &ui_font_font_bold30, 130, 188, buf, COL_INK, 0, -2);
+    draw_text_lv(fb, &ui_font_font_book16, 132, 203, t->agents == 1U ? "agent" : "agents", COL_INK, 0, 0);
+    draw_line_aa(fb, 131.0f, 226.5f, 226.0f, 226.5f, 1.0f, COL_INK, 0.24f);
+    draw_trace(fb, h_agents, 60, 131.0f, 207.0f, 95.0f, 20.0f, ag_bound, COL_INK, 2.2f, true, true, false);
 }
 
 void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,

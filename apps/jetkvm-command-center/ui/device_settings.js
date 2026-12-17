@@ -1059,10 +1059,10 @@ export function DeviceSettings({
             <select aria-label="Mounting orientation" disabled=${!canAdmin}
               value=${String(values.getDisplayRotation?.rotation ?? d.displayRotation ?? '270')}
               onChange=${e => onCallRpc('setDisplayRotation', { params: { rotation: e.currentTarget.value } }, 'Rotated display to ' + e.currentTarget.value + '°', 'hardware')}>
-              <option value="0">0°</option>
-              <option value="90">90°</option>
-              <option value="180">180°</option>
-              <option value="270">270° (Default Mini)</option>
+              <option value="0">0° · Cables left</option>
+              <option value="90">90° · Cables bottom</option>
+              <option value="180">180° · Cables right</option>
+              <option value="270">270° · Cables top (Default)</option>
             </select>
           <//>
           <form onSubmit=${e => {

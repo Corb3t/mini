@@ -143,6 +143,8 @@ static bool s_hw_usb;
 static uint32_t s_hw_sessions;
 static bool s_hw_network = true;
 static uint32_t s_port_bar_last_key = UINT32_MAX;
+static uint8_t s_local_mcp_hist[JETKVM_MAC_HIST_LEN];
+static uint8_t s_local_mcp_hist_len;
 
 static int64_t desk_now_sec(void)
 {
@@ -283,6 +285,28 @@ static void format_age_span(char *buf, size_t cap, const char *prefix, int64_t a
     }
 }
 
+static void sync_overlay_positions(bool show_desk)
+{
+    if (objects.home_screen == NULL) {
+        return;
+    }
+    int32_t pad_l = lv_obj_get_style_pad_left(objects.home_screen, LV_PART_MAIN);
+    int32_t pad_t = lv_obj_get_style_pad_top(objects.home_screen, LV_PART_MAIN);
+    if (s_mac_face_img != NULL) {
+        lv_obj_set_pos(s_mac_face_img, -pad_l, -pad_t);
+    }
+    if (s_port_bar_img != NULL) {
+        int32_t bar_x = (pad_l >= 34 ? 13 : 0) - pad_l;
+        int32_t bar_y = (pad_t >= 34 ? 26 : 0) - pad_t;
+        lv_obj_set_pos(s_port_bar_img, bar_x, bar_y);
+    }
+    if (objects.home_header_container != NULL) {
+        lv_obj_set_style_opa(objects.home_header_container,
+                             show_desk ? LV_OPA_TRANSP : LV_OPA_COVER,
+                             LV_PART_MAIN);
+    }
+}
+
 static void update_view_visibility(void)
 {
     bool show_overview = (s_view_mode == JETKVM_HOME_VIEW_OVERVIEW);
@@ -290,19 +314,17 @@ static void update_view_visibility(void)
     bool show_net = (s_view_mode == JETKVM_HOME_VIEW_NETWORK);
     bool show_mac_full = jetkvm_screen_mac_face_fullbleed_active();
     bool show_desk = (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB) && !show_mac_full;
+    sync_overlay_positions(show_desk);
     if (s_mac_face_img != NULL) {
         if (show_mac_full) {
             lv_obj_clear_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_mac_face_img);
         } else {
             lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
         }
     }
     if (s_port_bar_img != NULL) {
         if (show_desk) {
-            int32_t bar_y = (objects.home_header_container != NULL &&
-                             lv_obj_get_y(objects.home_header_container) >= 26)
-                ? 26 : 0;
-            lv_obj_set_pos(s_port_bar_img, 0, bar_y);
             lv_obj_clear_flag(s_port_bar_img, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_port_bar_img);
         } else {
@@ -444,12 +466,13 @@ static void style_metric_pill(lv_obj_t *pill, lv_obj_t *label,
     if (pill == NULL || label == NULL) {
         return;
     }
-    lv_obj_set_style_bg_color(pill, lv_color_hex(tone_bg_hex(tone)),
-                              LV_PART_MAIN);
-    lv_obj_set_style_border_color(pill, lv_color_hex(tone_border_hex(tone)),
-                                  LV_PART_MAIN);
-    lv_obj_set_style_text_color(label, lv_color_hex(tone_fg_hex(tone)),
-                                LV_PART_MAIN);
+    uint32_t bg = tone >= 4U ? tone_bg_hex(tone) : 0x12161fU;
+    uint32_t border = tone >= 4U ? tone_border_hex(tone) : 0x27303fU;
+    uint32_t fg = tone >= 4U ? tone_fg_hex(tone)
+        : (tone == 2U ? 0x93c5fdU : (tone == 3U ? 0xd8b4feU : 0xcbd5e1U));
+    lv_obj_set_style_bg_color(pill, lv_color_hex(bg), LV_PART_MAIN);
+    lv_obj_set_style_border_color(pill, lv_color_hex(border), LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, lv_color_hex(fg), LV_PART_MAIN);
     set_label_if_changed(label, (text != NULL && text[0] != '\0') ? text : "-");
 }
 
@@ -1571,6 +1594,19 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             update_view_visibility();
         }
         int64_t now_s = desk_now_sec();
+        bool show_desk = (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB) &&
+                         !jetkvm_screen_mac_face_fullbleed_active();
+        sync_overlay_positions(show_desk);
+        if (now_s != s_mac_last_render_sec) {
+            uint8_t local_ag = view->active_agent_total > 99U ? 99U : view->active_agent_total;
+            if (s_local_mcp_hist_len < JETKVM_MAC_HIST_LEN) {
+                s_local_mcp_hist[s_local_mcp_hist_len++] = local_ag;
+            } else {
+                memmove(&s_local_mcp_hist[0], &s_local_mcp_hist[1],
+                        JETKVM_MAC_HIST_LEN - 1U);
+                s_local_mcp_hist[JETKVM_MAC_HIST_LEN - 1U] = local_ag;
+            }
+        }
         if (jetkvm_screen_mac_face_fullbleed_active() &&
             (mac_dirty || ports_changed || now_s != s_mac_last_render_sec)) {
             s_mac_last_render_sec = now_s;
@@ -1586,6 +1622,28 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             if (render_t.use_local_mcp) {
                 if (view->active_agent_total > render_t.agents) {
                     render_t.agents = view->active_agent_total;
+                }
+                if (s_local_mcp_hist_len > 0U) {
+                    if (render_t.hist_count == 0U) {
+                        render_t.hist_count = s_local_mcp_hist_len;
+                        for (uint8_t i = 0U; i < render_t.hist_count; ++i) {
+                            render_t.hist_cpu[i] = render_t.cpu;
+                            render_t.hist_ram[i] = render_t.ram;
+                            render_t.hist_down_tenths[i] = render_t.down_tenths;
+                            render_t.hist_up_tenths[i] = render_t.up_tenths;
+                            render_t.hist_agents[i] = s_local_mcp_hist[i];
+                        }
+                    } else {
+                        uint8_t n = render_t.hist_count;
+                        uint8_t merge_n = s_local_mcp_hist_len < n ? s_local_mcp_hist_len : n;
+                        for (uint8_t i = 0U; i < merge_n; ++i) {
+                            uint8_t dst_i = (uint8_t)(n - merge_n + i);
+                            uint8_t src_i = (uint8_t)(s_local_mcp_hist_len - merge_n + i);
+                            if (s_local_mcp_hist[src_i] > render_t.hist_agents[dst_i]) {
+                                render_t.hist_agents[dst_i] = s_local_mcp_hist[src_i];
+                            }
+                        }
+                    }
                 }
                 render_t.port_status_set = true;
                 if (!s_hw_network) {

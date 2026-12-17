@@ -1133,8 +1133,10 @@ static void run_display_card(api_job_t *job, api_call_t *call)
         (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
         (void)httpd_resp_send(job->req, ok_mac, (ssize_t)ok_len);
         api_add_resp_bytes(call, (size_t)ok_len);
-        api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
-                              "Updated Mac telemetry display face");
+        if (mt.activate) {
+            api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
+                                  "Updated Mac telemetry display face");
+        }
         return;
     }
 
@@ -1219,8 +1221,10 @@ static void run_display_card(api_job_t *job, api_call_t *call)
     (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
     (void)httpd_resp_send(job->req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
     api_add_resp_bytes(call, sizeof(ok_json) - 1U);
-    api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
-                          "Updated Desk Hub display card");
+    if (card.activate) {
+        api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
+                              "Updated Desk Hub display card");
+    }
 }
 
 static void free_job(api_job_t *job)
