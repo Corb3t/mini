@@ -818,6 +818,51 @@ static void test_kvm_busy_preemption_and_daemon_exclusion(void)
     assert(webrtc_activity_is_kvm_busy(0x100000100ULL, NULL));
     assert(!webrtc_activity_is_kvm_busy(0x100000600ULL, NULL));
     assert(!webrtc_activity_is_kvm_busy(0x1FFFFF900ULL, NULL));
+
+    webrtc_activity_record_t ua_only_daemon = {
+        .now_ms = 55000U,
+        .unix_sec = 1765900255LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-mbp",
+        .token_name = "macbook",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "getVideoState",
+        .action = "getVideoState",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&ua_only_daemon, NULL) > 0U);
+    assert(!webrtc_activity_is_kvm_busy(55100U, NULL));
+
+    webrtc_activity_record_t nosignal_shot = {
+        .now_ms = 56000U,
+        .unix_sec = 1765900256LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "busy",
+        .status = 503U,
+        .token_id = "tok-mbp",
+        .token_name = "macbook",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "screenshot",
+        .target = "full",
+        .action = "NO_SIGNAL",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&nosignal_shot, NULL) > 0U);
+    assert(!webrtc_activity_is_kvm_busy(56100U, NULL));
+
+    webrtc_transport_activity_summary_t sum_after_bg;
+    webrtc_activity_get_summary_at(56100U, &sum_after_bg);
+    assert(!sum_after_bg.has_active_agent);
+    assert(sum_after_bg.active_actor_count == 0U);
 }
 
 int main(void)

@@ -857,7 +857,9 @@ static void apply_cloud_state(const jetkvm_screen_state_t *state)
         if (state->activity_badge_kind == 0U ||
             state->activity_icon_id == JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
             set_visible(objects.cloud_status_icon, true);
-            lv_image_set_src(objects.cloud_status_icon, &img_cloud_disconnected);
+            if (lv_image_get_src(objects.cloud_status_icon) != &img_cloud_disconnected) {
+                lv_image_set_src(objects.cloud_status_icon, &img_cloud_disconnected);
+            }
             lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
         }
         break;
@@ -865,7 +867,9 @@ static void apply_cloud_state(const jetkvm_screen_state_t *state)
         if (state->activity_badge_kind == 0U ||
             state->activity_icon_id == JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
             set_visible(objects.cloud_status_icon, true);
-            lv_image_set_src(objects.cloud_status_icon, &img_cloud);
+            if (lv_image_get_src(objects.cloud_status_icon) != &img_cloud) {
+                lv_image_set_src(objects.cloud_status_icon, &img_cloud);
+            }
             if (s_rendered_cloud_state != JETKVM_SCREEN_CLOUD_CONNECTING) {
                 s_cloud_blink_active = true;
                 s_cloud_blink_started_ms = lv_tick_get();
@@ -881,7 +885,9 @@ static void apply_cloud_state(const jetkvm_screen_state_t *state)
         if (state->activity_badge_kind == 0U ||
             state->activity_icon_id == JETKVM_SCREEN_ACTIVITY_ICON_NONE) {
             set_visible(objects.cloud_status_icon, true);
-            lv_image_set_src(objects.cloud_status_icon, &img_cloud);
+            if (lv_image_get_src(objects.cloud_status_icon) != &img_cloud) {
+                lv_image_set_src(objects.cloud_status_icon, &img_cloud);
+            }
             lv_obj_set_style_opa(objects.cloud_status_icon, LV_OPA_COVER, LV_PART_MAIN);
         }
         break;
@@ -1128,6 +1134,7 @@ static void apply_state(const jetkvm_screen_state_t *state)
     s_wifi_setup_menu_starts = state->wifi_setup_menu_starts;
     s_wifi_connected = state->wifi_connection && state->network_connected;
     memcpy(s_wifi_connected_ssid, state->wifi_ssid, sizeof(s_wifi_connected_ssid));
+    static bool s_cloud_header_seeded;
     if (access_point) {
         /* The header names the mode in the place of the cloud state and the
          * session count (jetkvm_screen_access_point.c): the cloud is out of
@@ -1135,8 +1142,10 @@ static void apply_state(const jetkvm_screen_state_t *state)
          * mode sets both again, with a new blink for a cloud that connects. */
         s_cloud_blink_active = false;
         s_rendered_cloud_state = JETKVM_SCREEN_CLOUD_NOT_CONFIGURED;
-    } else {
+        s_cloud_header_seeded = false;
+    } else if (!s_cloud_header_seeded || !state->kvm_busy) {
         apply_cloud_state(state);
+        s_cloud_header_seeded = true;
     }
     apply_wifi_setup(state);
     jetkvm_screen_buttons_set_wifi_setup(state->wifi_setup_menu || s_wifi_setup_requested,

@@ -582,12 +582,13 @@ static esp_err_t lock_context(void)
 }
 
 static uint32_t s_upload_busy_atomic;
+static uint32_t s_msc_io_in_flight;
 static uint32_t s_last_msc_io_ms32;
 
 static void unlock_context(void)
 {
     bool upload_busy =
-        s_ctx.upload_open || s_ctx.upload_claim_pending ||
+        s_ctx.upload_claim_pending ||
         s_ctx.upload_owner_token != JETKVM_VIRTUAL_MEDIA_UPLOAD_TOKEN_INVALID;
     __atomic_store_n(&s_upload_busy_atomic, upload_busy ? 1U : 0U,
                      __ATOMIC_RELEASE);
@@ -2551,7 +2552,8 @@ bool jetkvm_virtual_media_upload_claimed(void)
 
 bool jetkvm_virtual_media_kvm_io_active(void)
 {
-    if (__atomic_load_n(&s_upload_busy_atomic, __ATOMIC_ACQUIRE) != 0U) {
+    if (__atomic_load_n(&s_upload_busy_atomic, __ATOMIC_ACQUIRE) != 0U ||
+        __atomic_load_n(&s_msc_io_in_flight, __ATOMIC_ACQUIRE) > 0U) {
         return true;
     }
     uint32_t last32 = __atomic_load_n(&s_last_msc_io_ms32, __ATOMIC_ACQUIRE);
@@ -2559,11 +2561,17 @@ bool jetkvm_virtual_media_kvm_io_active(void)
         return false;
     }
     uint32_t now32 = (uint32_t)(esp_timer_get_time() / 1000LL);
-    if ((uint32_t)(now32 - last32) < 1000U) {
+    if (now32 == 0U) {
+        now32 = 1U;
+    }
+    uint32_t elapsed32 = (uint32_t)(now32 - last32);
+    if (elapsed32 < 1000U) {
         return true;
     }
-    (void)__atomic_compare_exchange_n(&s_last_msc_io_ms32, &last32, 0U, true,
-                                      __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    if (elapsed32 < 0x80000000U) {
+        (void)__atomic_compare_exchange_n(&s_last_msc_io_ms32, &last32, 0U, true,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
     return false;
 }
 
@@ -2917,6 +2925,7 @@ esp_err_t jetkvm_virtual_media_read(uint32_t medium_generation,
         offset % logical_block_size == 0U &&
         size % logical_block_size == 0U;
 #endif
+    __atomic_fetch_add(&s_msc_io_in_flight, 1U, __ATOMIC_ACQ_REL);
     if (s_ctx.source == JETKVM_VIRTUAL_MEDIA_SOURCE_HTTP) {
         if (readable > 0U) {
             pace_http_read_locked(readable);
@@ -3014,6 +3023,7 @@ esp_err_t jetkvm_virtual_media_read(uint32_t medium_generation,
     s_ctx.io_stats.seek_us += seek_elapsed_us;
     s_ctx.io_stats.read_us += read_elapsed_us;
     s_ctx.last_msc_io_us = esp_timer_get_time();
+    __atomic_fetch_sub(&s_msc_io_in_flight, 1U, __ATOMIC_ACQ_REL);
     if (read_error != ESP_OK || read_size != readable) {
         s_ctx.io_stats.errors++;
     }
@@ -3094,6 +3104,7 @@ esp_err_t jetkvm_virtual_media_write(uint32_t medium_generation,
      * prevents a queued/ready span from being returned after the write. */
     prefetch_invalidate_locked();
 #endif
+    __atomic_fetch_add(&s_msc_io_in_flight, 1U, __ATOMIC_ACQ_REL);
     FRESULT result = FR_OK;
     UINT written = 0U;
     uint32_t seek_elapsed_us = 0U;
@@ -3140,6 +3151,7 @@ esp_err_t jetkvm_virtual_media_write(uint32_t medium_generation,
         s_ctx.write_io_stats.max_write_us = write_elapsed_us;
     }
     s_ctx.last_msc_io_us = esp_timer_get_time();
+    __atomic_fetch_sub(&s_msc_io_in_flight, 1U, __ATOMIC_ACQ_REL);
     if (result != FR_OK || written != size) {
         ESP_LOGW(TAG,
                  "image write failed error=%s offset=%" PRIu64

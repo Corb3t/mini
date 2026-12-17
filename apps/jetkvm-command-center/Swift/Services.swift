@@ -456,7 +456,13 @@ enum PureSwiftSelfTests {
                   heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 4.0),
               !PureMenuBarRules.shouldDeferBackgroundWidgetPush(
                   streamingViewers: 1, activeAgentCount: 0, personControlActive: false,
-                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 12.0) else {
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil, secondsSinceLastWidgetPush: 12.0),
+              !PureMenuBarRules.isKVMActivelyBusy(
+                  activeAgentCount: 0, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil),
+              PureMenuBarRules.isKVMActivelyBusy(
+                  activeAgentCount: 1, personControlActive: false,
+                  heldKeyCount: 0, secondsSinceLocalInteraction: nil) else {
             throw NSError(domain: "SelfTest", code: 13, userInfo: [NSLocalizedDescriptionKey: "Widget KVM deferral policy mismatch"])
         }
 

@@ -332,6 +332,24 @@ static bool contains_ci(const char *haystack, const char *needle)
     return false;
 }
 
+static bool ascii_prefix_ieq(const char *s, const char *prefix)
+{
+    if (s == NULL || prefix == NULL) {
+        return false;
+    }
+    while (*prefix != '\0') {
+        if (*s == '\0') {
+            return false;
+        }
+        if (tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) {
+            return false;
+        }
+        ++s;
+        ++prefix;
+    }
+    return true;
+}
+
 void webrtc_activity_infer_ua(const char *ua, char *out, size_t cap)
 {
     if (out == NULL || cap == 0U) {
@@ -341,7 +359,14 @@ void webrtc_activity_infer_ua(const char *ua, char *out, size_t cap)
     if (ua == NULL || ua[0] == '\0') {
         return;
     }
-    if (contains_ci(ua, "antigravity")) {
+    if (ascii_prefix_ieq(ua, "JetKVMCommandCenter") ||
+        ascii_prefix_ieq(ua, "JetKVM-Command-Center")) {
+        sanitize_copy("jetkvm-command-center", out, cap);
+    } else if (ascii_prefix_ieq(ua, "jetkvm-desk-hub")) {
+        sanitize_copy("jetkvm-desk-hub", out, cap);
+    } else if (ascii_prefix_ieq(ua, "jetkvm-menubar")) {
+        sanitize_copy("jetkvm-menubar", out, cap);
+    } else if (contains_ci(ua, "antigravity")) {
         sanitize_copy("Antigravity", out, cap);
     } else if (contains_ci(ua, "claude-code") || contains_ci(ua, "claude")) {
         sanitize_copy("Claude Code", out, cap);
@@ -1324,24 +1349,6 @@ void webrtc_activity_sample_rates(uint64_t now_ms)
     ACT_UNLOCK();
 }
 
-static bool ascii_prefix_ieq(const char *s, const char *prefix)
-{
-    if (s == NULL || prefix == NULL) {
-        return false;
-    }
-    while (*prefix != '\0') {
-        if (*s == '\0') {
-            return false;
-        }
-        if (tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) {
-            return false;
-        }
-        ++s;
-        ++prefix;
-    }
-    return true;
-}
-
 static bool is_internal_daemon_name(const char *s)
 {
     if (s == NULL || s[0] == '\0') {
@@ -1480,8 +1487,15 @@ static bool is_readonly_daemon_tool(const char *tool, const char *target)
 static bool is_background_daemon_event(
     const webrtc_transport_activity_event_t *ev)
 {
-    if (ev == NULL || ev->is_input || strcmp(ev->outcome, "ok") != 0 ||
-        strcmp(ev->kind, "mcp") == 0) {
+    if (ev == NULL || ev->is_input || strcmp(ev->kind, "mcp") == 0) {
+        return false;
+    }
+    bool outcome_allowed =
+        strcmp(ev->outcome, "ok") == 0 ||
+        (strcmp(ev->outcome, "busy") == 0 &&
+         strcmp(ev->tool, "screenshot") == 0 &&
+         strcmp(ev->target, "region") != 0);
+    if (!outcome_allowed) {
         return false;
     }
     if (strcmp(ev->tool, "display_card") == 0) {

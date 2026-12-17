@@ -2708,29 +2708,35 @@ class LiveFleetHub:
                     needs_activate = did in self._pending_display_activation
                     last_interact = self._last_interactive_action_at.get(did)
                     last_push = self._last_bg_widget_push_at.get(did)
-                    kvm_busy_snap = (
+                    kvm_actively_busy = (
                         bool(snap.get("liveAgents"))
                         or bool(snap.get("webUIControlActive"))
                         or int(snap.get("heldKeyCount") or 0) > 0
                         or (last_interact is not None and (now_mono - last_interact) < 8.0)
-                        or (
-                            int(snap.get("streamingViewers") or 0) > 0
-                            and last_push is not None
-                            and (now_mono - last_push) < 10.0
-                        )
                     )
+                    kvm_busy_snap = kvm_actively_busy or (
+                        int(snap.get("streamingViewers") or 0) > 0
+                        and last_push is not None
+                        and (now_mono - last_push) < 10.0
+                    )
+                    can_push = (not kvm_actively_busy) if needs_activate else (not kvm_busy_snap)
+                    candidate_card: dict | None = None
                     queued_this_tick = False
                     if wmode in ("composite", "ondevice") and recipe:
                         fresh = self._evaluate_widget_recipe(recipe, dev, snap, str(wmode), wface)
-                        snap["deskCard"] = fresh
+                        candidate_card = fresh
+                        if not needs_activate:
+                            snap["deskCard"] = fresh
                         self.poll_snapshots[did] = snap
-                        if dev.get("fault") != "Offline" and not kvm_busy_snap:
+                        if dev.get("fault") != "Offline" and can_push:
                             tok = self._token_for_device(dev)
                             if tok:
                                 ondevice_pushes.append((did, self._session_for(dev["host"], dev["baseURL"]), fresh, tok, needs_activate))
                                 queued_this_tick = True
                     elif wmode == "custom" and custom:
-                        snap["deskCard"] = custom
+                        candidate_card = custom
+                        if not needs_activate:
+                            snap["deskCard"] = custom
                         self.poll_snapshots[did] = snap
                     elif wmode == "ondevice":
                         fresh = self._synthesize_ondevice_card(
@@ -2740,9 +2746,11 @@ class LiveFleetHub:
                             title_override=custom.get("title") if custom else None,
                             tone_override=int(custom["tone"]) if (custom and custom.get("tone")) else None,
                         )
-                        snap["deskCard"] = fresh
+                        candidate_card = fresh
+                        if not needs_activate:
+                            snap["deskCard"] = fresh
                         self.poll_snapshots[did] = snap
-                        if dev.get("fault") != "Offline" and not kvm_busy_snap:
+                        if dev.get("fault") != "Offline" and can_push:
                             tok = self._token_for_device(dev)
                             if tok:
                                 ondevice_pushes.append((did, self._session_for(dev["host"], dev["baseURL"]), fresh, tok, needs_activate))
@@ -2760,8 +2768,10 @@ class LiveFleetHub:
                             base_card["layout"] = layout_id
                             base_card["mode"] = "macface"
                             base_card["faceId"] = layout_id
-                            snap["deskCard"] = base_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = base_card
+                            if not needs_activate:
+                                snap["deskCard"] = base_card
+                        self.poll_snapshots[did] = snap
                     elif wmode in ("unraidface", "bambuface"):
                         valid_set = (
                             ("unraid_array_bay", "unraid_container_wall", "unraid_airwaves", "unraid_load_rings", "unraid_topology", "unraid_strip_chart")
@@ -2780,8 +2790,10 @@ class LiveFleetHub:
                             base_card["layout"] = layout_id
                             base_card["mode"] = wmode
                             base_card["faceId"] = layout_id
-                            snap["deskCard"] = base_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = base_card
+                            if not needs_activate:
+                                snap["deskCard"] = base_card
+                        self.poll_snapshots[did] = snap
                     elif wmode == "deskhub":
                         base_card = (
                             self._active_desk_hub_card(dev)
@@ -2797,28 +2809,41 @@ class LiveFleetHub:
                                 base_card["tone"] = max(1, min(5, int(custom["tone"])))
                             base_card["mode"] = "deskhub"
                             base_card["faceId"] = wface
-                            snap["deskCard"] = base_card
-                            self.poll_snapshots[did] = snap
+                            candidate_card = base_card
+                            if not needs_activate:
+                                snap["deskCard"] = base_card
+                        self.poll_snapshots[did] = snap
                     else:
                         auto_card = self._active_desk_hub_card(dev)
                         if auto_card:
-                            snap["deskCard"] = auto_card
-                            self.poll_snapshots[did] = snap
-                    if needs_activate and not queued_this_tick and dev.get("fault") != "Offline" and not kvm_busy_snap:
-                        card_act = (self.poll_snapshots.get(did) or {}).get("deskCard") or custom
+                            candidate_card = auto_card
+                            if not needs_activate:
+                                snap["deskCard"] = auto_card
+                        self.poll_snapshots[did] = snap
+                    if needs_activate and not queued_this_tick and dev.get("fault") != "Offline" and not kvm_actively_busy:
+                        card_act = candidate_card or custom
                         tok = self._token_for_device(dev)
                         if isinstance(card_act, dict) and tok:
                             ondevice_pushes.append((did, self._session_for(dev["host"], dev["baseURL"]), card_act, tok, True))
                 self._rebuild_projected()
+            activated_any = False
             for did_push, sess_push, card_push, tok_push, act_push in ondevice_pushes:
                 try:
                     res_push = sess_push.push_display_card(card_push, activate=act_push, token=tok_push)
                     if res_push.get("ok") and not res_push.get("deferred"):
                         with self._lock:
                             self._last_bg_widget_push_at[did_push] = time.monotonic()
-                            self._pending_display_activation.discard(did_push)
+                            if act_push and did_push in self._pending_display_activation:
+                                self._pending_display_activation.discard(did_push)
+                                snap_done = dict(self.poll_snapshots.get(did_push) or {})
+                                snap_done["deskCard"] = card_push
+                                self.poll_snapshots[did_push] = snap_done
+                                activated_any = True
                 except Exception:
                     pass
+            if activated_any:
+                with self._lock:
+                    self._rebuild_projected()
             self._broadcast("fleet", self.envelope())
         finally:
             if only_device_id is None and self._refresh_lock.locked():

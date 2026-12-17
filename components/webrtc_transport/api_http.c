@@ -897,6 +897,9 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
     jetkvm_video_screenshot_t screenshot = { 0 };
     jetkvm_api_error_t error;
     const char *reason = NULL;
+    api_note_audit_detail(call, "screenshot",
+                          job->has_region ? "region" : "full", NULL, 0U,
+                          "Took a screenshot");
     if (job->bad_query) {
         error = make_error(400, -32602,
                            "region must be x,y,width,height in pixels of "
@@ -1927,25 +1930,25 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         return send_display_card_deferred(req, true);
     }
     if (kvm_busy && req_activate) {
+        bool fullbleed_active = jetkvm_screen_mac_face_fullbleed_active();
+        uint8_t cur_face_layout = jetkvm_screen_get_mac_face_layout();
+        bool throttle_repeat = false;
+        portENTER_CRITICAL(&s_lock);
         bool layout_changed =
             mac_layout != JETKVM_MAC_FACE_NONE ?
-                (!jetkvm_screen_mac_face_fullbleed_active() ||
-                 jetkvm_screen_get_mac_face_layout() != mac_layout) :
-                (jetkvm_screen_mac_face_fullbleed_active() ||
-                 s_last_busy_activate_layout != 0U);
+                (!fullbleed_active || cur_face_layout != mac_layout) :
+                (fullbleed_active || s_last_busy_activate_layout != 0U);
         if (!layout_changed) {
-            bool throttle_repeat = false;
-            portENTER_CRITICAL(&s_lock);
             throttle_repeat = s_last_busy_activate_ms != 0U &&
                               now_ms >= s_last_busy_activate_ms &&
                               (now_ms - s_last_busy_activate_ms) <
                                   API_DISPLAY_STREAM_INTERVAL_MS;
-            portEXIT_CRITICAL(&s_lock);
-            if (throttle_repeat) {
-                cJSON_Delete(root);
-                jetkvm_memory_policy_control_free(work);
-                return send_display_card_deferred(req, true);
-            }
+        }
+        portEXIT_CRITICAL(&s_lock);
+        if (throttle_repeat) {
+            cJSON_Delete(root);
+            jetkvm_memory_policy_control_free(work);
+            return send_display_card_deferred(req, true);
         }
     }
 

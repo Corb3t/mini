@@ -369,6 +369,18 @@ final class LiveFleetCoordinator: ObservableObject {
         lastInteractiveActionAt[deviceId] = Date()
     }
 
+    private func isDeviceKVMActivelyBusy(for deviceId: String, snap: LiveDevicePollSnapshot) -> Bool {
+        let now = Date()
+        let personActive = snap.personControlUntil.map { $0 > now } ?? false
+        let localElapsed = lastInteractiveActionAt[deviceId].map { now.timeIntervalSince($0) }
+        return PureMenuBarRules.isKVMActivelyBusy(
+            activeAgentCount: snap.liveAgents.count,
+            personControlActive: personActive,
+            heldKeyCount: snap.heldKeyCount,
+            secondsSinceLocalInteraction: localElapsed
+        )
+    }
+
     private func shouldSkipBackgroundWidgetPush(for deviceId: String, snap: LiveDevicePollSnapshot) -> Bool {
         let now = Date()
         let personActive = snap.personControlUntil.map { $0 > now } ?? false
@@ -2047,25 +2059,38 @@ final class LiveFleetCoordinator: ObservableObject {
             let wMode = ov?.widgetMode
             let wFace = ov?.widgetFaceId ?? "auto"
             let needsActivate = pendingDisplayActivation.contains(dev.id)
+            var candidateCard: DeskCardWidget?
             var pushedThisTick = false
             if (wMode == "composite" || wMode == "ondevice"), let recipe = ov?.widgetRecipe {
                 let freshCard = evaluateWidgetRecipe(recipe, for: dev, snap: snap, mode: wMode ?? "composite", faceId: wFace)
-                snap.deskCard = freshCard
-                pollSnapshots[dev.id] = snap
-                if dev.tailscaleOnline,
-                   !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
+                candidateCard = freshCard
+                if !needsActivate {
+                    snap.deskCard = freshCard
+                    pollSnapshots[dev.id] = snap
+                }
+                let canPush = needsActivate
+                    ? !isDeviceKVMActivelyBusy(for: dev.id, snap: snap)
+                    : !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap)
+                if dev.tailscaleOnline, canPush,
                    case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     let out = await session.pushDisplayCard(freshCard, activate: needsActivate, token: tok)
                     pushedThisTick = true
                     if out.ok && !out.deferred {
                         lastBackgroundWidgetPushAt[dev.id] = Date()
-                        pendingDisplayActivation.remove(dev.id)
+                        if needsActivate {
+                            snap.deskCard = freshCard
+                            pollSnapshots[dev.id] = snap
+                            pendingDisplayActivation.remove(dev.id)
+                        }
                     }
                 }
             } else if wMode == "custom", let custom = ov?.customWidget {
-                snap.deskCard = custom
-                pollSnapshots[dev.id] = snap
+                candidateCard = custom
+                if !needsActivate {
+                    snap.deskCard = custom
+                    pollSnapshots[dev.id] = snap
+                }
             } else if wMode == "ondevice" {
                 let freshCard = synthesizeOnDeviceCard(
                     for: dev,
@@ -2074,17 +2099,26 @@ final class LiveFleetCoordinator: ObservableObject {
                     titleOverride: ov?.customWidget?.title,
                     toneOverride: ov?.customWidget?.tone
                 )
-                snap.deskCard = freshCard
-                pollSnapshots[dev.id] = snap
-                if dev.tailscaleOnline,
-                   !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
+                candidateCard = freshCard
+                if !needsActivate {
+                    snap.deskCard = freshCard
+                    pollSnapshots[dev.id] = snap
+                }
+                let canPush = needsActivate
+                    ? !isDeviceKVMActivelyBusy(for: dev.id, snap: snap)
+                    : !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap)
+                if dev.tailscaleOnline, canPush,
                    case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     let out = await session.pushDisplayCard(freshCard, activate: needsActivate, token: tok)
                     pushedThisTick = true
                     if out.ok && !out.deferred {
                         lastBackgroundWidgetPushAt[dev.id] = Date()
-                        pendingDisplayActivation.remove(dev.id)
+                        if needsActivate {
+                            snap.deskCard = freshCard
+                            pollSnapshots[dev.id] = snap
+                            pendingDisplayActivation.remove(dev.id)
+                        }
                     }
                 }
             } else if wMode == "macface" {
@@ -2108,8 +2142,11 @@ final class LiveFleetCoordinator: ObservableObject {
                         tel.agents = snap.liveAgents.count
                         c.telemetry = tel
                     }
-                    snap.deskCard = c
-                    pollSnapshots[dev.id] = snap
+                    candidateCard = c
+                    if !needsActivate {
+                        snap.deskCard = c
+                        pollSnapshots[dev.id] = snap
+                    }
                 }
             } else if wMode == "unraidface" || wMode == "bambuface" {
                 let isUnraid = wMode == "unraidface"
@@ -2131,8 +2168,11 @@ final class LiveFleetCoordinator: ObservableObject {
                     c.layout = layoutId
                     c.mode = wMode
                     c.faceId = layoutId
-                    snap.deskCard = c
-                    pollSnapshots[dev.id] = snap
+                    candidateCard = c
+                    if !needsActivate {
+                        snap.deskCard = c
+                        pollSnapshots[dev.id] = snap
+                    }
                 }
             } else if wMode == "deskhub" {
                 var baseCard = (wFace == "auto") ? activeDeskHubCard(for: dev) : (deskHubCards[wFace] ?? activeDeskHubCard(for: dev))
@@ -2148,22 +2188,30 @@ final class LiveFleetCoordinator: ObservableObject {
                     }
                     c.mode = "deskhub"
                     c.faceId = wFace
-                    snap.deskCard = c
-                    pollSnapshots[dev.id] = snap
+                    candidateCard = c
+                    if !needsActivate {
+                        snap.deskCard = c
+                        pollSnapshots[dev.id] = snap
+                    }
                 }
             } else if let autoCard = activeDeskHubCard(for: dev) {
-                snap.deskCard = autoCard
-                pollSnapshots[dev.id] = snap
+                candidateCard = autoCard
+                if !needsActivate {
+                    snap.deskCard = autoCard
+                    pollSnapshots[dev.id] = snap
+                }
             }
             if needsActivate && !pushedThisTick,
-               let cardToActivate = pollSnapshots[dev.id]?.deskCard ?? ov?.customWidget,
+               let cardToActivate = candidateCard ?? ov?.customWidget,
                dev.tailscaleOnline,
-               !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
+               !isDeviceKVMActivelyBusy(for: dev.id, snap: snap),
                case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                 let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                 let out = await session.pushDisplayCard(cardToActivate, activate: true, token: tok)
                 if out.ok && !out.deferred {
                     lastBackgroundWidgetPushAt[dev.id] = Date()
+                    snap.deskCard = cardToActivate
+                    pollSnapshots[dev.id] = snap
                     pendingDisplayActivation.remove(dev.id)
                 }
             }
