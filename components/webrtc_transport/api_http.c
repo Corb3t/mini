@@ -96,6 +96,7 @@ typedef struct {
 static display_audit_dedup_t s_display_audit_dedup[4];
 static uint64_t s_last_display_accept_ms;
 static uint64_t s_last_busy_activate_ms;
+static uint8_t s_last_busy_activate_layout = 0xFFU;
 static bool s_prev_state_valid;
 static bool s_prev_enabled;
 static bool s_prev_person_control;
@@ -809,7 +810,7 @@ static bool reply_has_result(const char *reply, size_t size)
     return result;
 }
 
-static void run_rpc(const api_job_t *job, api_call_t *call)
+static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
 {
     cJSON *request = cJSON_ParseWithLength(job->body, job->body_size);
     const cJSON *method = cJSON_GetObjectItemCaseSensitive(request, "method");
@@ -832,6 +833,14 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
         api_send_error(job->req, id, &error, call);
         cJSON_Delete(request);
         return;
+    }
+
+    bool interactive = !bg_daemon ||
+                       jetkvm_control_rpc_counts_as_activity(method->valuestring);
+    if (interactive) {
+        webrtc_activity_kvm_call_enter();
+        webrtc_activity_note_kvm_interaction(
+            (uint64_t)(call->start_us / 1000LL));
     }
 
     /* JetKVM answers a request without "jsonrpc" or without an id too. The
@@ -872,6 +881,11 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
                  call->identity.name);
         error = make_error(200, -32603, "Internal error");
         api_send_error(job->req, id, &error, call);
+    }
+    if (interactive) {
+        webrtc_activity_note_kvm_interaction(
+            (uint64_t)(esp_timer_get_time() / 1000LL));
+        webrtc_activity_kvm_call_exit();
     }
     cJSON_free(printed);
     cJSON_Delete(request);
@@ -1220,42 +1234,118 @@ static void fill_tenths_series(const cJSON *arr, uint16_t *dst, size_t count,
     }
 }
 
-static bool body_has_activate_false(const char *body, size_t len)
+static int json_top_level_activate_mode(const char *body, size_t len)
 {
-    static const char key[] = "\"activate\"";
-    const size_t klen = sizeof(key) - 1U;
-    if (body == NULL || len < klen + 6U) {
-        return false;
+    if (body == NULL || len == 0U) {
+        return -1;
     }
-    for (size_t i = 0U; i + klen < len; ++i) {
-        if (body[i] == '"' && memcmp(body + i, key, klen) == 0) {
-            size_t p = i + klen;
-            while (p < len && (body[p] == ' ' || body[p] == '\t' ||
-                               body[p] == '\r' || body[p] == '\n')) {
-                ++p;
-            }
-            if (p >= len || body[p] != ':') {
-                continue;
-            }
-            ++p;
-            while (p < len && (body[p] == ' ' || body[p] == '\t' ||
-                               body[p] == '\r' || body[p] == '\n')) {
-                ++p;
-            }
-            if (p + 5U <= len && memcmp(body + p, "false", 5U) == 0) {
-                char next = (p + 5U < len) ? body[p + 5U] : ',';
-                if (next == ',' || next == '}' || next == ' ' || next == '\t' ||
-                    next == '\r' || next == '\n') {
-                    return true;
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    size_t str_start = 0U;
+    for (size_t i = 0U; i < len; ++i) {
+        char c = body[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
+                if (depth == 1 && (i - str_start) == 8U &&
+                    memcmp(body + str_start, "activate", 8U) == 0) {
+                    size_t p = i + 1U;
+                    while (p < len && (body[p] == ' ' || body[p] == '\t' ||
+                                       body[p] == '\r' || body[p] == '\n')) {
+                        ++p;
+                    }
+                    if (p < len && body[p] == ':') {
+                        ++p;
+                        while (p < len && (body[p] == ' ' || body[p] == '\t' ||
+                                           body[p] == '\r' || body[p] == '\n')) {
+                            ++p;
+                        }
+                        if (p + 5U <= len &&
+                            memcmp(body + p, "false", 5U) == 0) {
+                            char nx = (p + 5U < len) ? body[p + 5U] : ',';
+                            if (nx == ',' || nx == '}' || nx == ' ' ||
+                                nx == '\t' || nx == '\r' || nx == '\n') {
+                                return 0;
+                            }
+                        } else if (p + 4U <= len &&
+                                   memcmp(body + p, "true", 4U) == 0) {
+                            char nx = (p + 4U < len) ? body[p + 4U] : ',';
+                            if (nx == ',' || nx == '}' || nx == ' ' ||
+                                nx == '\t' || nx == '\r' || nx == '\n') {
+                                return 1;
+                            }
+                        }
+                        return -1;
+                    }
                 }
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_str = true;
+            str_start = i + 1U;
+        } else if (c == '{' || c == '[') {
+            ++depth;
+        } else if (c == '}' || c == ']') {
+            if (depth > 0) {
+                --depth;
+            }
+        }
+    }
+    return -1;
+}
+
+static bool drain_request_body_bounded(httpd_req_t *req, int sockfd,
+                                       int64_t timeout_us)
+{
+    struct timeval tv_orig = { .tv_sec = 5, .tv_usec = 0 };
+    socklen_t opt_len = sizeof(tv_orig);
+    bool had_orig =
+        sockfd >= 0 &&
+        getsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_orig, &opt_len) == 0;
+    if (sockfd >= 0) {
+        struct timeval tv_short = {
+            .tv_sec = (time_t)(timeout_us / 1000000LL),
+            .tv_usec = (suseconds_t)(timeout_us % 1000000LL),
+        };
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_short,
+                         sizeof(tv_short));
+    }
+    int64_t deadline = esp_timer_get_time() + timeout_us;
+    char discard[256];
+    size_t received = 0U;
+    while (received < req->content_len) {
+        size_t chunk = req->content_len - received;
+        if (chunk > sizeof(discard)) {
+            chunk = sizeof(discard);
+        }
+        int ret = httpd_req_recv(req, discard, chunk);
+        if (ret > 0) {
+            received += (size_t)ret;
+        }
+        if ((ret <= 0 && ret != HTTPD_SOCK_ERR_TIMEOUT) ||
+            (received < req->content_len && esp_timer_get_time() >= deadline)) {
+            if (had_orig) {
+                (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_orig,
+                                 sizeof(tv_orig));
             }
             return false;
         }
     }
-    return false;
+    if (had_orig) {
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_orig,
+                         sizeof(tv_orig));
+    }
+    webrtc_activity_add_api_rx(received);
+    return true;
 }
 
-static void send_display_card_deferred(httpd_req_t *req, bool kvm_busy)
+static esp_err_t send_display_card_deferred(httpd_req_t *req, bool kvm_busy)
 {
     uint8_t cur_layout = jetkvm_screen_get_mac_face_layout();
     const char *active_name = jetkvm_mac_face_name(cur_layout);
@@ -1278,10 +1368,15 @@ static void send_display_card_deferred(httpd_req_t *req, bool kvm_busy)
         len = (int)strlen(body);
     }
     api_set_json_headers(req, 200);
-    (void)httpd_resp_set_hdr(req, "X-KVM-Busy", kvm_busy ? "1" : "viewer");
+    if (kvm_busy) {
+        (void)httpd_resp_set_hdr(req, "X-KVM-Busy", "1");
+    } else {
+        (void)httpd_resp_set_hdr(req, "X-Display-Throttled", "viewer");
+    }
     (void)httpd_resp_set_hdr(req, "Connection", "close");
     (void)httpd_resp_send(req, body, (ssize_t)len);
     webrtc_activity_add_api_tx((size_t)len);
+    return ESP_FAIL;
 }
 
 static void parse_bambu_telemetry(const cJSON *src, jetkvm_bambu_telemetry_t *b)
@@ -1681,6 +1776,32 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         api_send_error(req, NULL, &bad, NULL);
         return ESP_OK;
     }
+
+    uint64_t now_ms = (uint64_t)(start_us / 1000LL);
+    bool viewer_streaming = false;
+    bool kvm_busy = webrtc_activity_is_kvm_busy(now_ms, &viewer_streaming);
+    char act_hdr[8] = { 0 };
+    copy_opt_hdr_fast(req, "X-Display-Activate", act_hdr, sizeof(act_hdr));
+    bool hdr_bg = (act_hdr[0] == '0' && act_hdr[1] == '\0');
+    bool pre_shed = false;
+    if (kvm_busy && (hdr_bg || webrtc_activity_kvm_calls_in_flight() > 0U)) {
+        pre_shed = true;
+    } else if (viewer_streaming && hdr_bg) {
+        portENTER_CRITICAL(&s_lock);
+        pre_shed = s_last_display_accept_ms != 0U &&
+                   now_ms >= s_last_display_accept_ms &&
+                   (now_ms - s_last_display_accept_ms) <
+                       API_DISPLAY_STREAM_INTERVAL_MS;
+        portEXIT_CRITICAL(&s_lock);
+    }
+    if (pre_shed) {
+        if (!drain_request_body_bounded(req, sockfd,
+                                        API_DISPLAY_CARD_BUSY_TIMEOUT_US)) {
+            return ESP_FAIL;
+        }
+        return send_display_card_deferred(req, kvm_busy);
+    }
+
     display_card_work_t *work = jetkvm_memory_policy_control_alloc(
         sizeof(*work) + req->content_len + 1U);
     if (work == NULL) {
@@ -1703,14 +1824,13 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     copy_opt_hdr_fast(req, "X-Model", work->h_model, sizeof(work->h_model));
     copy_opt_hdr_fast(req, "User-Agent", work->h_ua, sizeof(work->h_ua));
 
-    uint64_t now_ms = (uint64_t)(start_us / 1000LL);
-    bool viewer_streaming = false;
-    bool kvm_busy = webrtc_activity_is_kvm_busy(now_ms, &viewer_streaming) ||
-                    jetkvm_hid_input_macro_busy() ||
-                    jetkvm_virtual_media_kvm_io_active();
     int64_t recv_timeout_us = kvm_busy ? API_DISPLAY_CARD_BUSY_TIMEOUT_US :
                                          API_DISPLAY_CARD_TIMEOUT_US;
-
+    struct timeval tv_orig = { .tv_sec = 5, .tv_usec = 0 };
+    socklen_t opt_len = sizeof(tv_orig);
+    bool had_orig =
+        sockfd >= 0 &&
+        getsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_orig, &opt_len) == 0;
     if (sockfd >= 0) {
         struct timeval tv_short = {
             .tv_sec = 0,
@@ -1729,36 +1849,26 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         if ((ret <= 0 && ret != HTTPD_SOCK_ERR_TIMEOUT) ||
             (received < req->content_len && esp_timer_get_time() >= deadline)) {
-            if (sockfd >= 0) {
-                struct timeval tv_def = { .tv_sec = 5, .tv_usec = 0 };
-                (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_def,
-                                 sizeof(tv_def));
+            if (had_orig) {
+                (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_orig,
+                                 sizeof(tv_orig));
             }
             jetkvm_memory_policy_control_free(work);
             return ESP_FAIL;
         }
     }
-    if (sockfd >= 0) {
-        struct timeval tv_def = { .tv_sec = 5, .tv_usec = 0 };
-        (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_def,
-                         sizeof(tv_def));
+    if (had_orig) {
+        (void)setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv_orig,
+                         sizeof(tv_orig));
     }
     work->body[received] = '\0';
     webrtc_activity_add_api_rx(received);
 
-    bool bg_refresh = body_has_activate_false(work->body, received);
+    int act_mode = json_top_level_activate_mode(work->body, received);
+    bool bg_refresh = (act_mode == 0);
     bool shed = false;
-    if (kvm_busy) {
-        if (bg_refresh || webrtc_activity_kvm_calls_in_flight() > 0U) {
-            shed = true;
-        } else {
-            portENTER_CRITICAL(&s_lock);
-            shed = s_last_busy_activate_ms != 0U &&
-                   now_ms >= s_last_busy_activate_ms &&
-                   (now_ms - s_last_busy_activate_ms) <
-                       API_DISPLAY_STREAM_INTERVAL_MS;
-            portEXIT_CRITICAL(&s_lock);
-        }
+    if (kvm_busy && (bg_refresh || webrtc_activity_kvm_calls_in_flight() > 0U)) {
+        shed = true;
     } else if (viewer_streaming && bg_refresh) {
         portENTER_CRITICAL(&s_lock);
         shed = s_last_display_accept_ms != 0U &&
@@ -1769,8 +1879,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
     if (shed) {
         jetkvm_memory_policy_control_free(work);
-        send_display_card_deferred(req, kvm_busy);
-        return ESP_OK;
+        return send_display_card_deferred(req, kvm_busy);
     }
 
     cJSON *root = cJSON_ParseWithLength(work->body, received);
@@ -1804,6 +1913,38 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
                     make_error(400, -32602, "Unknown display layout.");
                 api_send_error(req, NULL, &err, NULL);
                 return ESP_OK;
+            }
+        }
+    }
+
+    const cJSON *activate_top =
+        cJSON_GetObjectItemCaseSensitive(root, "activate");
+    bool req_activate =
+        cJSON_IsBool(activate_top) ? cJSON_IsTrue(activate_top) : true;
+    if (kvm_busy && !req_activate) {
+        cJSON_Delete(root);
+        jetkvm_memory_policy_control_free(work);
+        return send_display_card_deferred(req, true);
+    }
+    if (kvm_busy && req_activate) {
+        bool layout_changed =
+            mac_layout != JETKVM_MAC_FACE_NONE ?
+                (!jetkvm_screen_mac_face_fullbleed_active() ||
+                 jetkvm_screen_get_mac_face_layout() != mac_layout) :
+                (jetkvm_screen_mac_face_fullbleed_active() ||
+                 s_last_busy_activate_layout != 0U);
+        if (!layout_changed) {
+            bool throttle_repeat = false;
+            portENTER_CRITICAL(&s_lock);
+            throttle_repeat = s_last_busy_activate_ms != 0U &&
+                              now_ms >= s_last_busy_activate_ms &&
+                              (now_ms - s_last_busy_activate_ms) <
+                                  API_DISPLAY_STREAM_INTERVAL_MS;
+            portEXIT_CRITICAL(&s_lock);
+            if (throttle_repeat) {
+                cJSON_Delete(root);
+                jetkvm_memory_policy_control_free(work);
+                return send_display_card_deferred(req, true);
             }
         }
     }
@@ -1922,8 +2063,9 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_Delete(root);
         portENTER_CRITICAL(&s_lock);
         s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
-        if (kvm_busy) {
+        if (kvm_busy && activate) {
             s_last_busy_activate_ms = s_last_display_accept_ms;
+            s_last_busy_activate_layout = mac_layout;
         }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_mac_telemetry(mt);
@@ -1940,8 +2082,9 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
             ok_len = (int)strlen(ok_mac);
         }
+        bool close_sock = kvm_busy || viewer_streaming;
         api_set_json_headers(req, 200);
-        if (kvm_busy || viewer_streaming) {
+        if (close_sock) {
             (void)httpd_resp_set_hdr(req, "Connection", "close");
         }
         (void)httpd_resp_send(req, ok_mac, (ssize_t)ok_len);
@@ -1956,7 +2099,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
                 dur_ms, active_name, "Updated Mac telemetry display face");
         }
         jetkvm_memory_policy_control_free(work);
-        return ESP_OK;
+        return close_sock ? ESP_FAIL : ESP_OK;
     }
 
     jetkvm_screen_desk_card_t *card = &work->u.card;
@@ -2031,15 +2174,17 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     cJSON_Delete(root);
     portENTER_CRITICAL(&s_lock);
     s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
-    if (kvm_busy) {
+    if (kvm_busy && activate) {
         s_last_busy_activate_ms = s_last_display_accept_ms;
+        s_last_busy_activate_layout = 0U;
     }
     portEXIT_CRITICAL(&s_lock);
     jetkvm_screen_set_desk_card(card);
 
+    bool close_sock = kvm_busy || viewer_streaming;
     static const char ok_json[] = "{\"ok\":true,\"view\":\"desk_hub\"}";
     api_set_json_headers(req, 200);
-    if (kvm_busy || viewer_streaming) {
+    if (close_sock) {
         (void)httpd_resp_set_hdr(req, "Connection", "close");
     }
     (void)httpd_resp_send(req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
@@ -2054,7 +2199,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
             "Updated Desk Hub display card");
     }
     jetkvm_memory_policy_control_free(work);
-    return ESP_OK;
+    return close_sock ? ESP_FAIL : ESP_OK;
 }
 
 static esp_err_t api_audit_export_handler(httpd_req_t *req)
@@ -2166,9 +2311,15 @@ static void free_job(api_job_t *job)
 
 static void run_job(api_job_t *job, api_call_t *call)
 {
-    webrtc_activity_kvm_call_enter();
-    bool bg_daemon = webrtc_activity_is_internal_daemon_actor(
-        job->header_agent, job->identity.name, job->header_ua);
+    bool bg_daemon = job->route != API_ROUTE_MCP &&
+                     webrtc_activity_is_internal_daemon_actor(
+                         job->header_agent, job->identity.name, job->header_ua);
+    bool count_outer_inflight =
+        job->route == API_ROUTE_MCP ||
+        (job->route == API_ROUTE_SCREENSHOT && (!bg_daemon || job->has_region));
+    if (count_outer_inflight) {
+        webrtc_activity_kvm_call_enter();
+    }
     jetkvm_api_error_t refused;
     if (!call || !call->reply) {
         const jetkvm_api_error_t error = make_error(
@@ -2189,7 +2340,7 @@ static void run_job(api_job_t *job, api_call_t *call)
         memcpy(call->peer_ip, job->peer_ip, sizeof(call->peer_ip));
         call->activity_seq = 0U;
         call->start_us = esp_timer_get_time();
-        if (!bg_daemon) {
+        if (count_outer_inflight) {
             webrtc_activity_note_kvm_interaction(
                 (uint64_t)(call->start_us / 1000LL));
         }
@@ -2207,7 +2358,7 @@ static void run_job(api_job_t *job, api_call_t *call)
         call->worker_held = false;
         switch (job->route) {
         case API_ROUTE_RPC:
-            run_rpc(job, call);
+            run_rpc(job, call, bg_daemon);
             break;
         case API_ROUTE_SCREENSHOT:
             run_screenshot(job, call);
@@ -2217,7 +2368,7 @@ static void run_job(api_job_t *job, api_call_t *call)
             break;
         }
         int64_t end_us = esp_timer_get_time();
-        if (!bg_daemon || call->audit_is_input) {
+        if (count_outer_inflight || call->audit_is_input) {
             webrtc_activity_note_kvm_interaction((uint64_t)(end_us / 1000LL));
         }
         uint32_t dur_ms = end_us > call->start_us ?
@@ -2269,7 +2420,9 @@ static void run_job(api_job_t *job, api_call_t *call)
             (void)webrtc_activity_record(&rec, NULL);
         }
     }
-    webrtc_activity_kvm_call_exit();
+    if (count_outer_inflight) {
+        webrtc_activity_kvm_call_exit();
+    }
     (void)httpd_req_async_handler_complete(job->req);
     api_wake_audit_flusher(false);
     free_job(job);

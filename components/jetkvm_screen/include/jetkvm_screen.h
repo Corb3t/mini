@@ -317,6 +317,7 @@ void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card);
 void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *telemetry);
 uint8_t jetkvm_screen_get_mac_face_layout(void);
 bool jetkvm_screen_mac_face_fullbleed_active(void);
+void jetkvm_screen_set_view_change_hook(void (*hook)(void));
 
 #ifdef __cplusplus
 }

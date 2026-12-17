@@ -11,6 +11,7 @@ includes=(
   -I"$root/components/jetkvm_device_state/tests/compat"
   -I"$root/components/jetkvm_cloud_config/tests/compat"
   -I"$root/components/webrtc_transport"
+  -I"$root/components/webrtc_transport/include"
   -I"$root/components/control_protocol/include" -I"$generated"
   -I"$root/components/jetkvm_cloud_registration/include"
   -I"$root/components/jetkvm_device_state/include"

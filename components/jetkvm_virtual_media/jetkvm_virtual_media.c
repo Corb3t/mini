@@ -581,8 +581,28 @@ static esp_err_t lock_context(void)
                ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
+static uint32_t s_upload_busy_atomic;
+static uint32_t s_last_msc_io_ms32;
+
 static void unlock_context(void)
 {
+    bool upload_busy =
+        s_ctx.upload_open || s_ctx.upload_claim_pending ||
+        s_ctx.upload_owner_token != JETKVM_VIRTUAL_MEDIA_UPLOAD_TOKEN_INVALID;
+    __atomic_store_n(&s_upload_busy_atomic, upload_busy ? 1U : 0U,
+                     __ATOMIC_RELEASE);
+    uint32_t msc_ms32 = 0U;
+    if (s_ctx.image_open && s_ctx.last_msc_io_us > 0) {
+        int64_t now_us = esp_timer_get_time();
+        if (now_us >= s_ctx.last_msc_io_us &&
+            (now_us - s_ctx.last_msc_io_us) < 1000000LL) {
+            msc_ms32 = (uint32_t)(s_ctx.last_msc_io_us / 1000LL);
+            if (msc_ms32 == 0U) {
+                msc_ms32 = 1U;
+            }
+        }
+    }
+    __atomic_store_n(&s_last_msc_io_ms32, msc_ms32, __ATOMIC_RELEASE);
     xSemaphoreGive(s_ctx.mutex);
 }
 
@@ -2531,21 +2551,20 @@ bool jetkvm_virtual_media_upload_claimed(void)
 
 bool jetkvm_virtual_media_kvm_io_active(void)
 {
-    if (s_ctx.mutex == NULL) {
-        return false;
-    }
-    if (xSemaphoreTake(s_ctx.mutex, 0) != pdTRUE) {
+    if (__atomic_load_n(&s_upload_busy_atomic, __ATOMIC_ACQUIRE) != 0U) {
         return true;
     }
-    int64_t now_us = esp_timer_get_time();
-    bool msc_active = s_ctx.image_open && s_ctx.last_msc_io_us != 0 &&
-                      now_us >= s_ctx.last_msc_io_us &&
-                      (now_us - s_ctx.last_msc_io_us) < 1000000LL;
-    bool upload_active =
-        s_ctx.upload_owner_token != JETKVM_VIRTUAL_MEDIA_UPLOAD_TOKEN_INVALID ||
-        s_ctx.upload_claim_pending;
-    unlock_context();
-    return msc_active || upload_active;
+    uint32_t last32 = __atomic_load_n(&s_last_msc_io_ms32, __ATOMIC_ACQUIRE);
+    if (last32 == 0U) {
+        return false;
+    }
+    uint32_t now32 = (uint32_t)(esp_timer_get_time() / 1000LL);
+    if ((uint32_t)(now32 - last32) < 1000U) {
+        return true;
+    }
+    (void)__atomic_compare_exchange_n(&s_last_msc_io_ms32, &last32, 0U, true,
+                                      __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    return false;
 }
 
 esp_err_t jetkvm_virtual_media_mount(const char *filename,

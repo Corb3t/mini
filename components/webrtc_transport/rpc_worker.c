@@ -16,6 +16,7 @@
 #include "jetkvm_device_state.h"
 #include "jetkvm_memory_policy.h"
 #include "peer_sctp_hid_internal.h"
+#include "webrtc_activity.h"
 #include "webrtc_rpc_adapters_internal.h"
 
 typedef enum {
@@ -92,6 +93,7 @@ typedef struct rpc_job {
     bool started;
     bool done;
     bool cancelled;
+    bool counts_as_kvm;
     /* The call of an API token: its task waits here for the reply, and no
      * session owns or cancels the job. */
     SemaphoreHandle_t waiter;
@@ -376,7 +378,16 @@ static void worker(void *arg)
     rpc_job_t *job = start_next_locked(queue, !lingers);
     portEXIT_CRITICAL(&s_lock);
     while (job) {
+        const bool track_kvm = !job->waiter && job->counts_as_kvm;
+        if (track_kvm) {
+            webrtc_activity_kvm_call_enter();
+            webrtc_activity_note_kvm_interaction(0U);
+        }
         run_job(job, queue);
+        if (track_kvm) {
+            webrtc_activity_note_kvm_interaction(0U);
+            webrtc_activity_kvm_call_exit();
+        }
         portENTER_CRITICAL(&s_lock);
         job->done = true;
         bool cancelled = job->cancelled;
@@ -464,6 +475,8 @@ static rpc_job_t *admit(const uint8_t *input, size_t length,
     job->waiter = waiter;
     job->still_allowed = still_allowed;
     job->still_allowed_ctx = still_allowed_ctx;
+    job->counts_as_kvm = (queue != QUEUE_AUDIT) &&
+                         jetkvm_control_rpc_counts_as_activity(name);
     if (origin) {
         job->access_epoch = origin->access_epoch;
         job->cloud_authority = origin->cloud_authority;

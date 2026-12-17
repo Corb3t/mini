@@ -153,6 +153,8 @@ struct JetKVMLiveTransportAdapter: Sendable {
         req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        let activate = (cardPayload["activate"] as? Bool) ?? true
+        req.setValue(activate ? "1" : "0", forHTTPHeaderField: "X-Display-Activate")
         guard JSONSerialization.isValidJSONObject(cardPayload),
               let encoded = try? JSONSerialization.data(withJSONObject: cardPayload) else {
             throw JetKVMTransportError.invalidRequestEncoding
@@ -270,8 +272,15 @@ enum PureSwiftSelfTests {
             cardPayload: sampleCard.clampedWirePayload(activate: true),
             bearerToken: "jk_test_only"
         )
+        let bgCardReq = try armed.buildDisplayCardRequest(
+            baseURL: tsURL,
+            cardPayload: sampleCard.clampedWirePayload(activate: false),
+            bearerToken: "jk_test_only"
+        )
         guard cardReq.url?.path == "/api/display/card",
               cardReq.httpMethod == "POST",
+              cardReq.value(forHTTPHeaderField: "X-Display-Activate") == "1",
+              bgCardReq.value(forHTTPHeaderField: "X-Display-Activate") == "0",
               let cardBody = cardReq.httpBody,
               let cardJSON = try JSONSerialization.jsonObject(with: cardBody) as? [String: Any],
               (cardJSON["title"] as? String) == "Alexandria Array",

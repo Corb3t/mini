@@ -264,6 +264,8 @@ bool jetkvm_ota_build_releases_url(char *output, size_t capacity,
 /** Fill the JSON-RPC control-protocol context with this service's handlers. */
 void jetkvm_ota_fill_control_context(jetkvm_ota_context_t *context);
 
+bool jetkvm_ota_is_busy(void);
+
 #ifdef __cplusplus
 }
 #endif

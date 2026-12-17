@@ -9,6 +9,7 @@ struct LiveActionOutcome: Sendable {
     var screenshotHeight: Int?
     var capturedAt: Date?
     var personControlLocked: Bool = false
+    var deferred: Bool = false
 }
 
 // JetKVM Mini runs one API call at a time with queue depth 2 (docs/api.md:156).
@@ -667,7 +668,7 @@ actor JetKVMDeviceSession {
     func pushDisplayCard(_ card: DeskCardWidget, activate: Bool, token: String) async -> LiveActionOutcome {
         await withExclusiveTurn {
             if !activate, let until = widgetBusyBackoffUntil, Date() < until {
-                return LiveActionOutcome(ok: true, message: "Deferred background widget push while KVM is active")
+                return LiveActionOutcome(ok: true, message: "Deferred background widget push while KVM is active", deferred: true)
             }
             let payload = card.clampedWirePayload(activate: activate)
             let req: URLRequest
@@ -688,10 +689,12 @@ actor JetKVMDeviceSession {
                         busyBackoffUntil = nil
                         let deferred = (json?["deferred"] as? Bool) == true
                         let kvmBusy = (json?["kvmBusy"] as? Bool) == true || httpResp?.value(forHTTPHeaderField: "X-KVM-Busy") != nil
+                        let viewerThrottled = httpResp?.value(forHTTPHeaderField: "X-Display-Throttled") != nil
                         if deferred || kvmBusy {
                             let retryMs = (json?["retryAfterMs"] as? NSNumber)?.doubleValue ?? 5000.0
                             widgetBusyBackoffUntil = Date().addingTimeInterval(min(30.0, max(2.0, retryMs / 1000.0)))
-                            return LiveActionOutcome(ok: true, message: "Deferred \"\(card.title)\" while KVM is active")
+                            let reason = (viewerThrottled && !kvmBusy) ? "while video stream is active" : "while KVM is active"
+                            return LiveActionOutcome(ok: true, message: "Deferred \"\(card.title)\" \(reason)", deferred: true)
                         }
                         widgetBusyBackoffUntil = nil
                         return LiveActionOutcome(ok: true, message: "Pushed \"\(card.title)\" to physical display")

@@ -189,6 +189,7 @@ final class LiveFleetCoordinator: ObservableObject {
     private var mutationEpoch: [String: UInt64] = [:]
     private var lastInteractiveActionAt: [String: Date] = [:]
     private var lastBackgroundWidgetPushAt: [String: Date] = [:]
+    private var pendingDisplayActivation: Set<String> = []
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
@@ -361,8 +362,11 @@ final class LiveFleetCoordinator: ObservableObject {
     private func bumpEpoch(for deviceId: String) -> UInt64 {
         let next = (mutationEpoch[deviceId] ?? 0) &+ 1
         mutationEpoch[deviceId] = next
-        lastInteractiveActionAt[deviceId] = Date()
         return next
+    }
+
+    private func noteInteractiveKVMAction(for deviceId: String) {
+        lastInteractiveActionAt[deviceId] = Date()
     }
 
     private func shouldSkipBackgroundWidgetPush(for deviceId: String, snap: LiveDevicePollSnapshot) -> Bool {
@@ -604,6 +608,7 @@ final class LiveFleetCoordinator: ObservableObject {
         resolvedOpTokens.removeValue(forKey: removed.host.lowercased())
         overrides.removeValue(forKey: deviceId)
         pollSnapshots.removeValue(forKey: deviceId)
+        pendingDisplayActivation.remove(deviceId)
         sessions.removeValue(forKey: removed.host)
         persistConfig()
         rebuildProjectedModels()
@@ -655,6 +660,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.pressShortcut(keys: keys, token: token)
         applyActionOutcome(outcome, for: deviceId)
@@ -672,6 +678,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.releaseAllKeys(token: token)
         if outcome.ok {
@@ -694,6 +701,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.typeText(text, token: token)
         applyActionOutcome(outcome, for: deviceId)
@@ -708,6 +716,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.wakeHost(token: token)
         applyActionOutcome(outcome, for: deviceId)
@@ -726,6 +735,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         if var snap = pollSnapshots[deviceId], let existing = snap.media {
             snap.media = existing.map { m in
                 var copy = m
@@ -923,6 +933,17 @@ final class LiveFleetCoordinator: ObservableObject {
             let titleOv = (defaultHubTitle != nil && resolvedCard.title != defaultHubTitle) ? resolvedCard.title : ""
             let toneOv = (defaultHubTone != nil && resolvedCard.tone != defaultHubTone) ? resolvedCard.tone : 0
             await notifyDeskHubPin(for: dev, mode: normalizedMode, faceId: normalizedFace, titleOverride: titleOv, toneOverride: toneOv)
+            if outcome.deferred {
+                pendingDisplayActivation.insert(deviceId)
+                if let prev = previousCard {
+                    var pendingSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+                    pendingSnap.deskCard = prev
+                    pollSnapshots[deviceId] = pendingSnap
+                }
+                rebuildProjectedModels()
+                return (true, "Queued \"\(resolvedCard.title)\" for \(dev.name) (deferred while KVM is active)")
+            }
+            pendingDisplayActivation.remove(deviceId)
             if normalizedMode == "macface" {
                 let layoutId = DeskCardWidget.macFaceLayouts.contains(normalizedFace) ? normalizedFace : "pulse"
                 if var latest = deskHubCards["mac_\(layoutId)"] {
@@ -1559,6 +1580,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .success(let t): token = t
         case .failure(let err): return (false, err.message)
         }
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.sendWakeOnLan(macAddress: macAddress, broadcastIP: broadcastIP, token: token)
         return (outcome.ok, "\(dev.name): \(outcome.message)")
@@ -1579,6 +1601,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .success(let t): token = t
         case .failure(let err): return (false, err.message)
         }
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         return await session.fetchRegionScreenshotDataURL(
             x: x,
@@ -1599,6 +1622,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.clickRemoteScreen(x: x, y: y, rightClick: rightClick, doubleClick: doubleClick, token: token)
         applyActionOutcome(outcome, for: deviceId)
@@ -1614,6 +1638,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return err.message
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.dragRemoteScreen(x1: x1, y1: y1, x2: x2, y2: y2, token: token)
         applyActionOutcome(outcome, for: deviceId)
@@ -1628,6 +1653,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return err.message
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.scrollRemoteScreen(x: x, y: y, dx: dx, dy: dy, token: token)
         applyActionOutcome(outcome, for: deviceId)
@@ -1659,6 +1685,9 @@ final class LiveFleetCoordinator: ObservableObject {
         _ = bumpEpoch(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let res = await session.invokeAllowedRPC(method: method, params: params, token: token)
+        if res.isWrite {
+            noteInteractiveKVMAction(for: deviceId)
+        }
         if res.ok && res.isWrite && method != "reboot" && method != "factoryReset" {
             _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
         }
@@ -1702,6 +1731,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .failure(let err): return (false, err.message)
         }
         _ = bumpEpoch(for: deviceId)
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
         if outcome.ok {
@@ -1718,6 +1748,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .success(let t): token = t
         case .failure(let err): return (false, err.message)
         }
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let payload = command.isEmpty ? "" : (command.hasSuffix("\n") ? command : command + "\n")
         let outcome = await session.executeGuestTerminal(input: payload, token: token)
@@ -1732,6 +1763,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .success(let t): token = t
         case .failure(let err): return (false, err.message)
         }
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.pushGuestClipboard(text: text, token: token)
         return (outcome.ok, "\(dev.name): \(outcome.message)")
@@ -1744,6 +1776,7 @@ final class LiveFleetCoordinator: ObservableObject {
         case .success(let t): token = t
         case .failure(let err): return (false, err.message)
         }
+        noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let res = await session.pullGuestClipboard(token: token)
         if res.ok {
@@ -2013,6 +2046,8 @@ final class LiveFleetCoordinator: ObservableObject {
             let ov = overrides[dev.id]
             let wMode = ov?.widgetMode
             let wFace = ov?.widgetFaceId ?? "auto"
+            let needsActivate = pendingDisplayActivation.contains(dev.id)
+            var pushedThisTick = false
             if (wMode == "composite" || wMode == "ondevice"), let recipe = ov?.widgetRecipe {
                 let freshCard = evaluateWidgetRecipe(recipe, for: dev, snap: snap, mode: wMode ?? "composite", faceId: wFace)
                 snap.deskCard = freshCard
@@ -2021,8 +2056,12 @@ final class LiveFleetCoordinator: ObservableObject {
                    !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
                    case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-                    _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
-                    lastBackgroundWidgetPushAt[dev.id] = Date()
+                    let out = await session.pushDisplayCard(freshCard, activate: needsActivate, token: tok)
+                    pushedThisTick = true
+                    if out.ok && !out.deferred {
+                        lastBackgroundWidgetPushAt[dev.id] = Date()
+                        pendingDisplayActivation.remove(dev.id)
+                    }
                 }
             } else if wMode == "custom", let custom = ov?.customWidget {
                 snap.deskCard = custom
@@ -2041,12 +2080,17 @@ final class LiveFleetCoordinator: ObservableObject {
                    !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
                    case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-                    _ = await session.pushDisplayCard(freshCard, activate: false, token: tok)
-                    lastBackgroundWidgetPushAt[dev.id] = Date()
+                    let out = await session.pushDisplayCard(freshCard, activate: needsActivate, token: tok)
+                    pushedThisTick = true
+                    if out.ok && !out.deferred {
+                        lastBackgroundWidgetPushAt[dev.id] = Date()
+                        pendingDisplayActivation.remove(dev.id)
+                    }
                 }
             } else if wMode == "macface" {
                 var layoutId = DeskCardWidget.macFaceLayouts.contains(wFace) ? wFace : "pulse"
-                if let activeAuto = activeDeskHubCard(for: dev),
+                if !needsActivate,
+                   let activeAuto = activeDeskHubCard(for: dev),
                    let activeLayout = activeAuto.layout,
                    DeskCardWidget.macFaceLayouts.contains(activeLayout),
                    activeLayout != layoutId {
@@ -2072,7 +2116,8 @@ final class LiveFleetCoordinator: ObservableObject {
                 let validSet = isUnraid ? DeskCardWidget.unraidFaceLayouts : DeskCardWidget.bambuFaceLayouts
                 let defaultLayout = isUnraid ? "unraid_array_bay" : "bambu_build_plate"
                 var layoutId = validSet.contains(wFace) ? wFace : defaultLayout
-                if let activeAuto = activeDeskHubCard(for: dev),
+                if !needsActivate,
+                   let activeAuto = activeDeskHubCard(for: dev),
                    let activeLayout = activeAuto.layout,
                    validSet.contains(activeLayout),
                    activeLayout != layoutId {
@@ -2109,6 +2154,18 @@ final class LiveFleetCoordinator: ObservableObject {
             } else if let autoCard = activeDeskHubCard(for: dev) {
                 snap.deskCard = autoCard
                 pollSnapshots[dev.id] = snap
+            }
+            if needsActivate && !pushedThisTick,
+               let cardToActivate = pollSnapshots[dev.id]?.deskCard ?? ov?.customWidget,
+               dev.tailscaleOnline,
+               !shouldSkipBackgroundWidgetPush(for: dev.id, snap: snap),
+               case .success(let tok) = await activeToken(for: dev.host, deviceId: dev.id) {
+                let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+                let out = await session.pushDisplayCard(cardToActivate, activate: true, token: tok)
+                if out.ok && !out.deferred {
+                    lastBackgroundWidgetPushAt[dev.id] = Date()
+                    pendingDisplayActivation.remove(dev.id)
+                }
             }
         }
         summary.missingTokens = missingTok

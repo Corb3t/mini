@@ -712,6 +712,8 @@ static void test_kvm_busy_preemption_and_daemon_exclusion(void)
         "", "jetkvm-desk-hub", ""));
     assert(webrtc_activity_is_internal_daemon_actor(
         "", "", "JetKVM-Command-Center/2.2 (macOS)"));
+    assert(webrtc_activity_is_internal_daemon_actor(
+        "", "", "JetKVMCommandCenter/2.2 (macOS)"));
     assert(!webrtc_activity_is_internal_daemon_actor(
         "Claude Code", "antigravity-admin", "claude-code/1.0"));
 
@@ -769,6 +771,53 @@ static void test_kvm_busy_preemption_and_daemon_exclusion(void)
     webrtc_activity_note_kvm_interaction(9500U);
     assert(webrtc_activity_is_kvm_busy(12000U, &streaming));
     assert(!webrtc_activity_is_kvm_busy(13001U, &streaming));
+
+    webrtc_activity_record_t spoofed_mcp = {
+        .now_ms = 20000U,
+        .unix_sec = 1765900220LL,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-spoof",
+        .token_name = "antigravity-admin",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "admin",
+        .source = "tailscale",
+        .tool = "getDeviceHealth",
+        .action = "getDeviceHealth",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&spoofed_mcp, NULL) > 0U);
+    assert(webrtc_activity_is_kvm_busy(20100U, NULL));
+    assert(!webrtc_activity_is_kvm_busy(23600U, NULL));
+
+    webrtc_activity_record_t mutating_cc_rpc = {
+        .now_ms = 30000U,
+        .unix_sec = 1765900230LL,
+        .kind = "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-cc",
+        .token_name = "command-center",
+        .header_agent = "jetkvm-command-center",
+        .header_ua = "JetKVMCommandCenter/2.2 (macOS)",
+        .role = "control",
+        .source = "tailscale",
+        .tool = "wakeHost",
+        .action = "wakeHost",
+        .is_input = false,
+    };
+    assert(webrtc_activity_record(&mutating_cc_rpc, NULL) > 0U);
+    assert(webrtc_activity_is_kvm_busy(30100U, NULL));
+    assert(!webrtc_activity_is_kvm_busy(33600U, NULL));
+
+    webrtc_activity_note_kvm_interaction(0xFFFFF800ULL);
+    assert(webrtc_activity_is_kvm_busy(0x100000100ULL, NULL));
+    assert(!webrtc_activity_is_kvm_busy(0x100000600ULL, NULL));
+    assert(!webrtc_activity_is_kvm_busy(0x1FFFFF900ULL, NULL));
 }
 
 int main(void)
