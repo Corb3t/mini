@@ -4,7 +4,7 @@ Unified macOS SwiftUI menu bar application (`Swift/` + `ui/`) and cross-OS Tails
 
 ## Design
 
-- **Approved hybrid exception (`rules/swiftui.md`):** Preserves the established `jetkvm-caption-2026-12-16` local WebKit presentation layer inside SwiftUI `MenuBarExtra(.window)` (`620×478`), keeping the simultaneous 2×2 paired host + physical JetKVM display grid and WAAPI FLIP transitions while isolating all device I/O, Keychain/1Password auth, and window lifecycle in native Swift.
+- **Approved hybrid exception (`rules/swiftui.md`):** Preserves the established `jetkvm-caption-2026-12-16` local WebKit presentation layer inside SwiftUI `MenuBarExtra(.window)` (`620 px` wide, content-fitted height `~322 pt` for 1-row 1 to 2 device grids and `478 pt` for 2+ rows, full workspaces, and modal sheets so small fleets show zero dead whitespace), keeping the simultaneous paired host + physical JetKVM display grid and WAAPI FLIP transitions while isolating all device I/O, Keychain/1Password auth, and window lifecycle in native Swift.
 - **Users and cadence:** Technically proficient Mac operator managing 2 to 10+ local and remote hosts over Tailscale, SSH, JetKVM hardware, and MCP agents. Checked dozens of times daily in 2-second glances from the macOS menu bar, plus focused recovery and console sessions (`docs/jobs.yaml`).
 - **Primary job per surface:**
   - `MenuBarExtra` label: Pure state badge (`PureMenuBarRules.deriveBadge`) reporting online count, active MCP session count (`2 MCP`), or issue count (`3 issues`).

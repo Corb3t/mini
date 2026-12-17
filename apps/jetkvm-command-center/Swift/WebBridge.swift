@@ -13,6 +13,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     @Published var fleetMode: FleetSourceMode = .live
     @Published var appearance: AppearanceMode = .system
     @Published var demoScenariosVisible: Bool = AppOptions.current.demoUnlocked
+    @Published var popoverHeight: CGFloat = 478
     var onOpenDetachedConsole: ((String, String, String, String) -> Void)?
     private var liveListenerId: UUID?
     private var visListenerId: UUID?
@@ -177,6 +178,14 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     mode: .demo(demoSc)
                 )
             }
+        case "syncHeight":
+            if let hNum = body["height"] as? NSNumber {
+                let clamped = min(478.0, max(250.0, CGFloat(hNum.doubleValue)))
+                if abs(popoverHeight - clamped) >= 1.0 {
+                    popoverHeight = clamped
+                }
+            }
+
         case "openDetachedConsole":
             let id = body["id"] as? String ?? "mini"
             let name = body["name"] as? String ?? "JetKVM Console"
@@ -187,11 +196,18 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         case "liveRefresh":
             guard enableLiveBinding else { return }
             let onlyId = body["id"] as? String
+            let targetId = (onlyId?.isEmpty ?? true) ? nil : onlyId
+            if let targetId {
+                lastSentImageStampByDevice.removeValue(forKey: targetId)
+            } else {
+                lastSentImageStampByDevice.removeAll()
+            }
             Task {
                 let summary = await LiveFleetCoordinator.shared.refreshNow(
-                    onlyDeviceId: (onlyId?.isEmpty ?? true) ? nil : onlyId,
+                    onlyDeviceId: targetId,
                     includeScreenshots: true,
-                    forceMetadata: false
+                    forceMetadata: true,
+                    forceFresh: true
                 )
                 sendLiveNotice(summary.userNotice)
             }

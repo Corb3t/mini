@@ -185,7 +185,7 @@ function LiveMiniDisplay({ d, prefix }) {
     <rect x="17" y="17" width="342" height="342" rx="27" fill="#030304" stroke="#080809" stroke-width="3" />
     <rect x="25" y="25" width="326" height="326" rx="18" fill=${'url(#' + prefix + 'shine)'} stroke="#3c3d42" />
 
-    <g clip-path=${'url(#' + prefix + 'glassClip)'} opacity=${blOff ? '.42' : '1'} font-family="-apple-system,BlinkMacSystemFont,'Inter',system-ui,sans-serif">
+    <g aria-hidden="true" clip-path=${'url(#' + prefix + 'glassClip)'} opacity=${blOff ? '.42' : '1'} font-family="-apple-system,BlinkMacSystemFont,'Inter',system-ui,sans-serif">
       ${page === 0 && html`<g transform=${'translate(' + padX + ' ' + padY + ')'} fill="#ffffff">
         <rect width="30" height="30" rx="8.5" fill="#2c78ec" />
         <path d="M8.5 11.4a8.4 8.4 0 1 0 13 0M12.2 7.6h5.6" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2.8" />
@@ -264,7 +264,7 @@ function LiveMiniDisplay({ d, prefix }) {
       <${ButtonPillar} edge=${edge} isHome=${page === 0} showQr=${!!d.wifiHotspotActive} />
     </g>
 
-    ${blOff && html`<g transform="translate(190 190)">
+    ${blOff && html`<g aria-hidden="true" transform="translate(190 190)">
       <rect x="-58" y="-15" width="116" height="30" rx="8" fill="rgba(10,12,16,.86)" stroke="#444" />
       <text y="5" font-size="15" font-weight="600" fill="#cbd5e1" text-anchor="middle" font-family="system-ui,sans-serif">Backlight Off</text>
     </g>`}
@@ -311,7 +311,7 @@ function LiveStandardDisplay({ d, prefix }) {
         <stop offset="1" stop-color="#38383b" />
       </linearGradient>
     </defs>
-    <g>
+    <g aria-hidden="true">
       <path d="M46 93 62 16h256l19 77Z" fill="#44464a" />
       <path d="M9 137 38 54Q46 33 76 33H300Q330 33 342 59L372 148Z" fill=${'url(#' + prefix + 'metal)'} />
       <text x="190" y="60" text-anchor="middle" font-size="19" transform="translate(0 13) scale(1 .72)" font-weight="700" fill="#ceced0">JetKVM</text>
@@ -319,7 +319,7 @@ function LiveStandardDisplay({ d, prefix }) {
     <rect x="11" y="70" width="354" height="294" rx="64" fill=${'url(#' + prefix + 'rim)'} stroke="#111114" stroke-width="3" />
     <rect x="17" y="78" width="342" height="280" rx="58" fill="#040405" stroke="#080809" stroke-width="3" />
     <rect x="33" y="94" width="310" height="249" rx="45" fill=${'url(#' + prefix + 'shine)'} stroke="#424347" />
-    <g transform="translate(59 115)" fill="#f6f6f7" font-family="system-ui,sans-serif">
+    <g aria-hidden="true" transform="translate(59 115)" fill="#f6f6f7" font-family="system-ui,sans-serif">
       <rect width="32" height="32" rx="9" fill="#2c78ec" />
       <path d="M9 12a9 9 0 1 0 14 0M13 8h6" fill="none" stroke="white" stroke-linecap="round" stroke-width="3" />
       <circle cx="16" cy="16" r="3.2" />
@@ -394,7 +394,7 @@ export function Display({ d, t }) {
         <stop offset="1" stop-color="#38383b" />
       </linearGradient>
     </defs>
-    ${!mini && html`<g>
+    ${!mini && html`<g aria-hidden="true">
       <path d="M46 93 62 16h256l19 77Z" fill="#44464a" />
       <path d="M9 137 38 54Q46 33 76 33H300Q330 33 342 59L372 148Z" fill=${'url(#' + prefix + 'metal)'} />
       <text x="190" y="60" text-anchor="middle" font-size="19" transform="translate(0 13) scale(1 .72)" font-weight="700" fill="#ceced0">JetKVM</text>
@@ -403,7 +403,7 @@ export function Display({ d, t }) {
     <rect x="11" y=${mini ? 11 : 70} width="354" height=${mini ? 354 : 294} rx=${mini ? 32 : 64} fill=${'url(#' + prefix + 'rim)'} stroke="#111114" stroke-width="3" />
     <rect x="17" y=${mini ? 17 : 78} width="342" height=${mini ? 342 : 280} rx=${mini ? 27 : 58} fill="#040405" stroke="#080809" stroke-width="3" />
     <rect x=${mini ? 25 : 33} y=${mini ? 25 : 94} width=${mini ? 326 : 310} height=${mini ? 326 : 249} rx=${mini ? 18 : 45} fill=${'url(#' + prefix + 'shine)'} stroke="#424347" />
-    <g transform=${mini ? 'translate(56 78)' : 'translate(59 115)'} fill="#f6f6f7" font-family="system-ui,sans-serif">
+    <g aria-hidden="true" transform=${mini ? 'translate(56 78)' : 'translate(59 115)'} fill="#f6f6f7" font-family="system-ui,sans-serif">
       <rect width="32" height="32" rx="9" fill="#2c78ec" />
       <path d="M9 12a9 9 0 1 0 14 0M13 8h6" fill="none" stroke="white" stroke-linecap="round" stroke-width="3" />
       <circle cx="16" cy="16" r="3.2" />

@@ -7,7 +7,7 @@ html,body,#root,.desktop{background:var(--panel)}
   border-radius:0;box-shadow:none;border:0;background:none
 }
 .popover .body{flex:1;display:flex}
-.popover .grid{display:grid;align-content:start;flex:1;padding-bottom:8px}
+.popover .grid{display:grid;align-content:start;flex:0 1 auto;min-height:0;padding-bottom:8px}
 .popover .switch{max-height:198px;overflow:visible;min-height:110px;padding-top:0}
 .popover .titlebar{padding:10px var(--pad) 6px}
 .popover .titlebar h1{font-size:18px}

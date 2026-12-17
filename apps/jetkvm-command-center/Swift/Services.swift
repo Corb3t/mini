@@ -82,6 +82,8 @@ struct JetKVMLiveTransportAdapter: Sendable {
         }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")

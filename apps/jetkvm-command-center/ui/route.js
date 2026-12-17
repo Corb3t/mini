@@ -44,6 +44,9 @@ const readStoredLayout = () => {
     const saved = localStorage.getItem('jetkvm-cc-layout')
     if (saved === 'compact' || saved === 'wide') return saved
   } catch {}
+  if (typeof window !== 'undefined' && window.innerWidth <= 640 && window.innerHeight <= 520) {
+    return 'compact'
+  }
   return 'wide'
 }
 

@@ -1,7 +1,7 @@
 *{box-sizing:border-box}
 :root{
   color-scheme:light dark;
-  --accent:light-dark(#0067d6,#61b0ff);
+  --accent:light-dark(#0058b8,#70b5ff);
   --tint:light-dark(#007aff1c,#429fff40);
   --ring:light-dark(#007aff,#48a5ff);
   --ink:light-dark(#17181c,#fafafd);
@@ -43,7 +43,7 @@ input,select{min-width:0}
 button,select,input{-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:3px solid var(--ring);outline-offset:2px}
 [hidden]{display:none}
-.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;background:var(--panel);color:var(--ink)}
 p,h1,h2,h3{margin:0;overflow-wrap:anywhere;text-wrap:pretty}
 h1{font-size:18px;font-weight:660;line-height:1.21;letter-spacing:-.48px}
 h2{font-size:16px;letter-spacing:-.26px;font-weight:640}
@@ -74,6 +74,14 @@ p{color:var(--muted);line-height:1.45;margin:11px 0}
 :root[data-shell="web"] .web-root{display:flex;align-items:center;justify-content:center;padding:16px;height:100dvh;background:var(--canvas)}
 :root[data-shell="web"] .web-root .popover{position:relative;top:auto;right:auto;border-radius:20px}
 :root[data-shell="web"][data-layout="compact"] .web-root .popover{width:min(620px,100%);max-height:min(760px,calc(100dvh - 32px))}
+@media(max-height:520px){
+  :root[data-shell="web"][data-layout="compact"] .web-root{padding:0}
+  :root[data-shell="web"][data-layout="compact"] .web-root .popover{width:100%;height:100dvh;max-height:100dvh;border-radius:0;border:0;box-shadow:none}
+  :root[data-shell="web"][data-layout="compact"] .titlebar{padding:10px var(--pad) 6px}
+  :root[data-shell="web"][data-layout="compact"] .tools{padding:8px var(--pad) 10px}
+  :root[data-shell="web"][data-layout="compact"] .target{gap:6px;margin-bottom:5px}
+  :root[data-shell="web"][data-layout="compact"] footer{padding-top:5px;padding-bottom:6px}
+}
 :root[data-shell="web"][data-layout="wide"]{height:auto;min-height:100dvh;overflow-x:clip;overflow-y:auto}
 :root[data-shell="web"][data-layout="wide"] body,
 :root[data-shell="web"][data-layout="wide"] #root{height:auto;min-height:100dvh;overflow:visible}
@@ -95,11 +103,11 @@ p{color:var(--muted);line-height:1.45;margin:11px 0}
   :root[data-shell="web"][data-layout="wide"] .wide-popover .film{max-width:680px;margin:0 auto;width:100%}
 }
 .titlebar{padding:17px var(--pad) 13px;flex-shrink:0;gap:10px}
-.title{min-width:0}
+.title{min-width:0;overflow:hidden}
 .title-line{gap:8px;flex-wrap:wrap}
-.status-pill{font-size:11.5px;font-weight:600;padding:2px 8px;min-height:24px;border-radius:999px;background:var(--tint);color:var(--accent);gap:4px;flex:none}
+.status-pill{font-size:11.5px;font-weight:600;padding:2px 8px;min-height:24px;border-radius:999px;background:var(--tint);color:light-dark(#004fa8,#9bcaff);gap:4px;flex:none}
 .status-pill.alert{background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn)}
-.network{font-size:12px;font-weight:500;gap:5px;margin:2px -4px -2px;padding:0 4px;color:var(--muted);min-height:22px;font-variant-numeric:tabular-nums}
+.network{font-size:12px;font-weight:500;gap:5px;margin:2px 0 -2px;padding:0 4px;max-width:100%;overflow:hidden;color:var(--muted);min-height:22px;font-variant-numeric:tabular-nums}
 .network .symbol:first-child{color:var(--ink)}
 .icon{width:30px;height:30px;flex:none;border-radius:50%}
 .refresh,.back,.layout-btn,.bar .icon{background-color:var(--track)}
@@ -117,7 +125,8 @@ p{color:var(--muted);line-height:1.45;margin:11px 0}
 @keyframes notice{from{opacity:0;transform:translate(-50%,6px)}}
 .body{min-height:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .scroll{overflow:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent;overscroll-behavior:contain;min-height:85px}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:6px var(--pad) 12px;gap:12px var(--gap);align-items:start;min-height:130px;flex:1;align-content:start}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:6px var(--pad) 12px;gap:12px var(--gap);align-items:start;min-height:0;flex:0 1 auto;align-content:start}
+.body>[data-point="target"]{margin-top:auto;flex-shrink:0}
 .tile{position:relative;min-width:0;contain:layout style}
 .pick{width:100%;display:block;position:relative;border-radius:10px;min-width:0;white-space:normal}
 .pick:not(:disabled):hover{background:transparent}
@@ -129,7 +138,7 @@ p{color:var(--muted);line-height:1.45;margin:11px 0}
 .host-frame.faded img{opacity:.37;filter:saturate(.5)}
 .bezel{position:absolute;left:0;top:0;width:100%;aspect-ratio:16/9;z-index:3;pointer-events:none;border-radius:10px;outline:2.5px solid var(--ring);outline-offset:2px}
 .pick:not([aria-pressed=true]):hover .screen{outline:2px solid var(--border);outline-offset:2px}
-.pick:focus-visible{outline:none}
+.pick:focus-visible{outline:2.5px solid var(--ring);outline-offset:3px}
 .pick:focus-visible .identity-text{outline:2px solid var(--ring);outline-offset:2px;border-radius:4px}
 .pick[aria-pressed=true] .name{color:var(--accent)}
 .name{font-size:13.5px;font-weight:600;padding:0;min-height:0;gap:5px;letter-spacing:-.15px;overflow-wrap:anywhere}
@@ -515,80 +524,80 @@ footer .playback{margin-right:5px;color:var(--muted)}
   .identity .name{font-size:12px}
 }
 @media(max-width:767px){
-  :root[data-shell="web"]{--pad:14px;--gap:12px}
-  :root[data-shell="web"]:not([data-layout="detached"]){height:auto;min-height:100dvh;overflow-x:clip;overflow-y:auto;background:var(--panel)}
-  :root[data-shell="web"]:not([data-layout="detached"]) body,
-  :root[data-shell="web"]:not([data-layout="detached"]) #root{height:auto;min-height:100dvh;overflow:visible;background:var(--panel)}
-  :root[data-shell="web"]:not([data-layout="detached"]) .web-root{padding:0;height:auto;min-height:100dvh;overflow:visible;align-items:stretch;background:var(--panel)}
-  :root[data-shell="web"]:not([data-layout="detached"]) .web-root .popover{width:100%;height:auto;min-height:100dvh;max-height:none;overflow:visible;border-radius:0;border:0;box-shadow:none;background:var(--panel)}
-  :root[data-shell="web"]:not([data-layout="detached"]) .web-root .body,
-  :root[data-shell="web"]:not([data-layout="detached"]) .web-root .body>.scroll{overflow:visible;height:auto;max-height:none}
-  :root[data-shell="web"]:not([data-layout="detached"]) .web-root .body>[data-point="target"]{order:-1}
-  :root[data-shell="web"]:not([data-layout="detached"]) .web-root .body>[data-point="target"] .tools{border-top:0;border-bottom:1px solid var(--border);padding:8px var(--pad) 10px}
-  :root[data-shell="web"]:not([data-layout="detached"]) .notice:not(:empty){position:fixed;bottom:54px;z-index:var(--z-toast)}
-  :root[data-shell="web"] .layout-btn{display:none}
-  :root[data-shell="web"] .titlebar{padding:10px var(--pad) 8px;gap:8px}
-  :root[data-shell="web"] h1{font-size:17px}
-  :root[data-shell="web"] .grid.pairs{grid-template-columns:minmax(0,1fr);gap:10px;padding:6px var(--pad) 12px}
-  :root[data-shell="web"] button,
-  :root[data-shell="web"] select,
-  :root[data-shell="web"] input[type="text"],
-  :root[data-shell="web"] input[type="password"],
-  :root[data-shell="web"] input[type="search"]{min-height:44px}
-  :root[data-shell="web"] .icon,
-  :root[data-shell="web"] .mini-icon,
-  :root[data-shell="web"] .enlarge{width:44px;height:44px;min-width:44px;min-height:44px}
-  :root[data-shell="web"] .segment{padding:3px}
-  :root[data-shell="web"] .segment button{width:44px;height:44px;min-width:44px;min-height:44px}
-  :root[data-shell="web"] .segment:before{inset:3px auto 3px 3px;width:calc(50% - 3.5px)}
-  :root[data-shell="web"] .pairs .identity{height:auto;min-height:44px;padding:0 50px 0 4px}
-  :root[data-shell="web"] .pairs .enlarge{bottom:3px;right:4px}
-  :root[data-shell="web"] .search{height:46px}
-  :root[data-shell="web"] .search kbd{display:none}
-  :root[data-shell="web"] .switch{max-height:260px}
-  :root[data-shell="web"] .list .row{min-height:46px;padding:6px 10px}
-  :root[data-shell="web"] .tools{padding:10px var(--pad) 12px;background:var(--panel)}
-  :root[data-shell="web"] .target{flex-wrap:wrap;gap:6px;margin-bottom:8px}
-  :root[data-shell="web"] .target>span:last-child{width:100%;text-align:left}
-  :root[data-shell="web"] .actions{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-  :root[data-shell="web"] .actions button{flex-direction:column;gap:3px;height:54px;font-size:12px;padding:6px 4px}
-  :root[data-shell="web"] footer{padding:6px 8px calc(8px + env(safe-area-inset-bottom)) 12px;gap:3px}
-  :root[data-shell="web"] footer .foot-link{font-size:12.5px;gap:4px;margin:0;padding:3px 4px}
-  :root[data-shell="web"] footer .playback{padding:0 5px;margin-right:0}
-  :root[data-shell="web"] .playback .light{display:none}
-  :root[data-shell="web"] dialog.material{margin:auto 0 0 0;width:100vw;max-width:100vw;max-height:90dvh;border-radius:20px 20px 0 0}
-  :root[data-shell="web"] .sheet-core{padding:14px 15px calc(16px + env(safe-area-inset-bottom))}
-  :root[data-shell="web"] .lcd-inspector{grid-template-columns:minmax(0,1fr);justify-items:center}
-  :root[data-shell="web"] .lcd-controls{width:100%}
-  :root[data-shell="web"] .keys-grid{grid-template-columns:minmax(0,1fr)}
-  :root[data-shell="web"] .mask-toggle{min-height:44px;padding:0 6px}
-  :root[data-shell="web"] .mask-toggle input{width:24px;height:24px;min-width:24px;min-height:24px}
-  :root[data-shell="web"] .ds-pane input[type="url"],
-  :root[data-shell="web"] .ds-pane input[type="number"],
-  :root[data-shell="web"] .ds-pane input[type="time"],
-  :root[data-shell="web"] .ds-pane input[type="range"],
-  :root[data-shell="web"] .ds-pane textarea{min-height:44px}
-  :root[data-shell="web"] .ds-row>.ds-control>input[type="checkbox"],
-  :root[data-shell="web"] .ds-inline>input[type="checkbox"]{width:44px;height:44px;min-width:44px;min-height:44px}
-  :root[data-shell="web"] .ds-row{flex-direction:column;align-items:stretch;gap:6px;flex-wrap:nowrap}
-  :root[data-shell="web"] .ds-row:has(>.ds-control>input[type="checkbox"]:only-child){flex-direction:row;align-items:center;gap:12px}
-  :root[data-shell="web"] .ds-row:has(>.ds-control>input[type="checkbox"]:only-child)>.ds-label{flex:1 1 auto}
-  :root[data-shell="web"] .ds-row:has(>.ds-control>input[type="checkbox"]:only-child)>.ds-control{width:auto;flex:none}
-  :root[data-shell="web"] .ds-label{flex:0 0 auto;min-width:0}
-  :root[data-shell="web"] .ds-control,
-  :root[data-shell="web"] .ds-inline{justify-content:flex-start;width:100%;max-width:100%;flex-wrap:wrap}
-  :root[data-shell="web"] .ds-pane input[type="text"],
-  :root[data-shell="web"] .ds-pane input[type="password"],
-  :root[data-shell="web"] .ds-pane input[type="url"],
-  :root[data-shell="web"] .ds-pane input.ds-wide-input,
-  :root[data-shell="web"] .ds-pane select,
-  :root[data-shell="web"] .ds-textarea{width:100%}
-  :root[data-shell="web"] .ds-inline>input[type="text"],
-  :root[data-shell="web"] .ds-inline>input[type="password"],
-  :root[data-shell="web"] .ds-inline>input[type="url"],
-  :root[data-shell="web"] .ds-inline>input.ds-wide-input,
-  :root[data-shell="web"] .ds-inline>select{width:auto;flex:1 1 170px}
-  :root[data-shell="web"] .ds-pane input.ds-num-sm{width:116px}
+  :root[data-shell="web"]:not([data-layout="compact"]){--pad:14px;--gap:12px}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]){height:auto;min-height:100dvh;overflow-x:clip;overflow-y:auto;background:var(--panel)}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) body,
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) #root{height:auto;min-height:100dvh;overflow:visible;background:var(--panel)}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .web-root{padding:0;height:auto;min-height:100dvh;overflow:visible;align-items:stretch;background:var(--panel)}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .web-root .popover{width:100%;height:auto;min-height:100dvh;max-height:none;overflow:visible;border-radius:0;border:0;box-shadow:none;background:var(--panel)}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .web-root .body,
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .web-root .body>.scroll{overflow:visible;height:auto;max-height:none}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .web-root .body>[data-point="target"]{order:-1}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .web-root .body>[data-point="target"] .tools{border-top:0;border-bottom:1px solid var(--border);padding:8px var(--pad) 10px}
+  :root[data-shell="web"]:not([data-layout="detached"]):not([data-layout="compact"]) .notice:not(:empty){position:fixed;bottom:54px;z-index:var(--z-toast)}
+  :root[data-shell="web"]:not([data-layout="compact"]) .layout-btn{display:none}
+  :root[data-shell="web"]:not([data-layout="compact"]) .titlebar{padding:10px var(--pad) 8px;gap:8px}
+  :root[data-shell="web"]:not([data-layout="compact"]) h1{font-size:17px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .grid.pairs{grid-template-columns:minmax(0,1fr);gap:10px;padding:6px var(--pad) 12px}
+  :root[data-shell="web"]:not([data-layout="compact"]) button,
+  :root[data-shell="web"]:not([data-layout="compact"]) select,
+  :root[data-shell="web"]:not([data-layout="compact"]) input[type="text"],
+  :root[data-shell="web"]:not([data-layout="compact"]) input[type="password"],
+  :root[data-shell="web"]:not([data-layout="compact"]) input[type="search"]{min-height:44px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .icon,
+  :root[data-shell="web"]:not([data-layout="compact"]) .mini-icon,
+  :root[data-shell="web"]:not([data-layout="compact"]) .enlarge{width:44px;height:44px;min-width:44px;min-height:44px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .segment{padding:3px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .segment button{width:44px;height:44px;min-width:44px;min-height:44px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .segment:before{inset:3px auto 3px 3px;width:calc(50% - 3.5px)}
+  :root[data-shell="web"]:not([data-layout="compact"]) .pairs .identity{height:auto;min-height:44px;padding:0 50px 0 4px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .pairs .enlarge{bottom:3px;right:4px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .search{height:46px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .search kbd{display:none}
+  :root[data-shell="web"]:not([data-layout="compact"]) .switch{max-height:260px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .list .row{min-height:46px;padding:6px 10px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .tools{padding:10px var(--pad) 12px;background:var(--panel)}
+  :root[data-shell="web"]:not([data-layout="compact"]) .target{flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .target>span:last-child{width:100%;text-align:left}
+  :root[data-shell="web"]:not([data-layout="compact"]) .actions{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .actions button{flex-direction:column;gap:3px;height:54px;font-size:12px;padding:6px 4px}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer{padding:6px 8px calc(8px + env(safe-area-inset-bottom)) 12px;gap:3px}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer .foot-link{font-size:12.5px;gap:4px;margin:0;padding:3px 4px}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer .playback{padding:0 5px;margin-right:0}
+  :root[data-shell="web"]:not([data-layout="compact"]) .playback .light{display:none}
+  :root[data-shell="web"]:not([data-layout="compact"]) dialog.material{margin:auto 0 0 0;width:100vw;max-width:100vw;max-height:90dvh;border-radius:20px 20px 0 0}
+  :root[data-shell="web"]:not([data-layout="compact"]) .sheet-core{padding:14px 15px calc(16px + env(safe-area-inset-bottom))}
+  :root[data-shell="web"]:not([data-layout="compact"]) .lcd-inspector{grid-template-columns:minmax(0,1fr);justify-items:center}
+  :root[data-shell="web"]:not([data-layout="compact"]) .lcd-controls{width:100%}
+  :root[data-shell="web"]:not([data-layout="compact"]) .keys-grid{grid-template-columns:minmax(0,1fr)}
+  :root[data-shell="web"]:not([data-layout="compact"]) .mask-toggle{min-height:44px;padding:0 6px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .mask-toggle input{width:24px;height:24px;min-width:24px;min-height:24px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="url"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="number"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="time"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="range"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane textarea{min-height:44px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-row>.ds-control>input[type="checkbox"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline>input[type="checkbox"]{width:44px;height:44px;min-width:44px;min-height:44px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-row{flex-direction:column;align-items:stretch;gap:6px;flex-wrap:nowrap}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-row:has(>.ds-control>input[type="checkbox"]:only-child){flex-direction:row;align-items:center;gap:12px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-row:has(>.ds-control>input[type="checkbox"]:only-child)>.ds-label{flex:1 1 auto}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-row:has(>.ds-control>input[type="checkbox"]:only-child)>.ds-control{width:auto;flex:none}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-label{flex:0 0 auto;min-width:0}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-control,
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline{justify-content:flex-start;width:100%;max-width:100%;flex-wrap:wrap}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="text"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="password"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="url"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input.ds-wide-input,
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane select,
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-textarea{width:100%}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline>input[type="text"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline>input[type="password"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline>input[type="url"],
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline>input.ds-wide-input,
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-inline>select{width:auto;flex:1 1 170px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input.ds-num-sm{width:116px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media(prefers-reduced-transparency:reduce){.material{background:var(--panel)}}

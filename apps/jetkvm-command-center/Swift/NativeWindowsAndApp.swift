@@ -33,19 +33,31 @@ struct AppOptions {
 }
 
 struct WindowRegistrationProbe: NSViewRepresentable {
+    var isPopover: Bool = false
+
     final class ProbeView: NSView {
+        var isPopover: Bool = false
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let win = window {
+                let pop = isPopover
                 Task { @MainActor in
-                    LiveFleetCoordinator.shared.registerCommandCenterWindow(win)
+                    LiveFleetCoordinator.shared.registerCommandCenterWindow(win, isPopover: pop)
                 }
             }
         }
     }
 
-    func makeNSView(context: Context) -> NSView { ProbeView(frame: .zero) }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+        let v = ProbeView(frame: .zero)
+        v.isPopover = isPopover
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? ProbeView)?.isPopover = isPopover
+    }
 }
 
 @MainActor
@@ -134,8 +146,9 @@ struct MenuBarPopoverSurface: View {
 
     var body: some View {
         CommandCenterWebSurface(controller: controller)
-            .frame(width: 620, height: 478)
+            .frame(width: 620, height: controller.popoverHeight)
             .background(.regularMaterial)
+            .background(WindowRegistrationProbe(isPopover: true).frame(width: 0, height: 0))
             .preferredColorScheme(controller.appearance.colorScheme)
             .onAppear {
                 LiveFleetCoordinator.shared.setPopoverVisible(true)
@@ -152,7 +165,7 @@ struct ReviewWindowPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             CommandCenterWebSurface(controller: controller)
-                .frame(width: 620, height: 478)
+                .frame(width: 620, height: controller.popoverHeight)
                 .background(.regularMaterial)
                 .background(WindowRegistrationProbe().frame(width: 0, height: 0))
             if controller.demoScenariosVisible {
@@ -294,6 +307,8 @@ enum VerificationGate {
                     "window.setScenario('\(scenario.rawValue)'); document.documentElement.dataset.theme='\(themeName)'; true"
                 )
                 try await Task.sleep(for: .milliseconds(280))
+                window.setContentSize(NSSize(width: 620, height: controller.popoverHeight))
+                host.layoutSubtreeIfNeeded()
 
                 let checkJS = """
                 document.querySelectorAll('.pick').length === \(count) &&
@@ -378,6 +393,8 @@ enum VerificationGate {
         for step in steps {
             _ = try await controller.webView.evaluateJavaScript(step.js)
             try await Task.sleep(for: .milliseconds(430))
+            window.setContentSize(NSSize(width: 620, height: controller.popoverHeight))
+            host.layoutSubtreeIfNeeded()
             let dialogFitClause = step.mustFitDialogWithoutScroll
                 ? "(!document.querySelector('dialog') || document.querySelector('dialog').scrollHeight <= document.querySelector('dialog').clientHeight + 2)"
                 : "true"
@@ -487,16 +504,25 @@ enum VerificationGate {
         """
         _ = try await controller.webView.evaluateJavaScript(mockLivePayload)
         try await Task.sleep(for: .milliseconds(320))
+        window.setContentSize(NSSize(width: 620, height: controller.popoverHeight))
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        guard controller.popoverHeight < 370 else {
+            throw GateError.assertionFailed("live-onboarding-dark: expected compact 1-row popover height < 370, got \(controller.popoverHeight)")
+        }
         let liveGridOK = try await controller.webView.evaluateJavaScript(
-            "document.querySelectorAll('.pick').length === 2 && !document.querySelector('.feed-layer') && document.body.textContent.includes('80:F1:B2:DB:B4:EC') && document.body.textContent.includes('Connect token')"
+            "document.querySelectorAll('.pick').length === 2 && !document.querySelector('.feed-layer') && document.body.textContent.includes('80:F1:B2:DB:B4:EC') && document.body.textContent.includes('Connect token') && (document.querySelector('[data-point=target]').getBoundingClientRect().top - document.querySelector('.grid').getBoundingClientRect().bottom <= 6) && document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1"
         ) as? Bool ?? false
         guard liveGridOK else {
-            throw GateError.assertionFailed("live-onboarding-dark: expected 2 live Minis with real MAC and zero fake feed overlays")
+            throw GateError.assertionFailed("live-onboarding-dark: expected 2 live Minis with zero excess whitespace and real MAC")
         }
         try await captureWebView(controller.webView, "live-onboarding-dark")
 
         _ = try await controller.webView.evaluateJavaScript("document.querySelector('.actions .primary').click(); true")
         try await Task.sleep(for: .milliseconds(260))
+        window.setContentSize(NSSize(width: 620, height: controller.popoverHeight))
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
         let liveSettingsOK = try await controller.webView.evaluateJavaScript(
             "!!document.querySelector('dialog') && document.querySelector('dialog').textContent.includes('API token') && document.querySelector('dialog').scrollHeight <= document.querySelector('dialog').clientHeight + 2"
         ) as? Bool ?? false

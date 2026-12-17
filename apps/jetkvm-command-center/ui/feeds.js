@@ -92,8 +92,8 @@ export function Playback() {
   const isLiveMode = route.value.data === 'live'
   const activeText = isLiveMode ? 'Live poll' : 'Live demo'
   const pausedText = isLiveMode ? 'Poll paused' : 'Play demo'
-  return html`<button class="playback" data-playing=${playing ? 'true' : 'false'} aria-label=${playing ? 'Pause feeds' : 'Resume feeds'} title=${playing ? 'Pause updates (L)' : 'Resume updates (L)'} onClick=${toggle}>
-    ${playing && html`<span class="light"></span>`}${playing ? activeText : pausedText}${icon(playing ? 'pause' : 'play', 13)}
+  return html`<button class="playback" data-playing=${playing ? 'true' : 'false'} title=${playing ? 'Pause updates (L)' : 'Resume updates (L)'} onClick=${toggle}>
+    ${playing && html`<span class="light"></span>`}${playing ? activeText : pausedText}<span class="sr">${playing ? ' (pause feeds)' : ' (resume feeds)'}</span>${icon(playing ? 'pause' : 'play', 13)}
   </button>`
 }
 

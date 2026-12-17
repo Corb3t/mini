@@ -172,110 +172,25 @@ actor JetKVMDeviceSession {
             resetCachedValues()
         }
 
-        if !forceMetadata, let backoff = busyBackoffUntil, backoff > Date() {
+        if forceMetadata {
+            busyBackoffUntil = nil
+        } else if let backoff = busyBackoffUntil, backoff > Date() {
             snap.fault = "Busy"
             copyCachedFields(into: &snap)
             return snap
         }
 
-        // GET /api/screenshot wakes capture from its 30s idle sleep (docs/api.md:69) so getVideoState sees live dimensions.
-        var screenshotSucceeded = false
-        var screenshotError: RPCWireError?
-        if includeScreenshot {
-            let shotStart = ContinuousClock.now
-            let shotResult = await fetchScreenshot(token: token)
-            let shotElapsed = shotStart.duration(to: ContinuousClock.now)
-            let shotMs = Int(shotElapsed.components.seconds * 1000 + shotElapsed.components.attoseconds / 1_000_000_000_000_000)
-            snap.latencyMs = max(1, shotMs)
-            switch shotResult {
-            case .success(let shot):
-                snap.screenshotDataURL = shot.dataURL
-                snap.screenshotWidth = shot.width
-                snap.screenshotHeight = shot.height
-                snap.screenshotCapturedAt = Date()
-                cachedLastShotWidth = shot.width
-                cachedLastShotHeight = shot.height
-                snap.fault = nil
-                screenshotSucceeded = true
-            case .failure(let err):
-                screenshotError = err
-                if err.httpStatus == 401 || err.httpStatus == 403 || err.httpStatus == 0 || err.isTransportSecurityRejection || err.isBusyQueue {
-                    applyError(err, into: &snap)
-                    copyCachedFields(into: &snap)
-                    return snap
-                }
+        switch await callRPC(method: "getUSBState", params: nil, token: token, allowBusyRetry: true) {
+        case .success(let usbVal):
+            if let usbStr = usbVal as? String {
+                snap.usbState = usbStr
             }
-        }
-
-        let start = ContinuousClock.now
-        let videoResp = await callRPC(method: "getVideoState", params: nil, token: token, allowBusyRetry: true)
-        let elapsed = start.duration(to: ContinuousClock.now)
-        let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
-        snap.latencyMs = max(1, ms)
-
-        var specificVideoFault: String?
-        switch videoResp {
         case .failure(let err):
-            if !screenshotSucceeded {
+            if err.httpStatus == 401 || err.httpStatus == 403 || err.httpStatus == 0 || err.isTransportSecurityRejection || err.isBusyQueue {
                 applyError(err, into: &snap)
                 copyCachedFields(into: &snap)
                 return snap
             }
-        case .success(let resultObj):
-            if let dict = resultObj as? [String: Any] {
-                let ready = (dict["ready"] as? Bool) ?? false
-                let vErr = dict["error"] as? String
-                snap.videoError = vErr
-                snap.videoReady = ready || screenshotSucceeded
-                snap.streamingViewers = (dict["streaming"] as? NSNumber)?.intValue ?? 0
-                let w = (dict["width"] as? NSNumber)?.intValue ?? 0
-                let h = (dict["height"] as? NSNumber)?.intValue ?? 0
-                if w > 0 && h > 0 {
-                    snap.resolutionLabel = "\(w) × \(h)"
-                }
-                if let fpsNum = dict["fps"] as? NSNumber, fpsNum.doubleValue > 0 {
-                    snap.fps = Int(fpsNum.doubleValue.rounded())
-                }
-                if let guest = dict["guestClipboard"] as? [String: Any] {
-                    if let os = guest["os"] as? String, os != "unknown" {
-                        snap.guestOS = os
-                    }
-                    let canRead = (guest["read"] as? Bool) ?? false
-                    let canWrite = (guest["write"] as? Bool) ?? false
-                    snap.guestClipboardReady = canRead || canWrite
-                }
-                snap.guestTerminalReady = (dict["guestTerminal"] as? Bool) ?? false
-                if let osObj = dict["osServices"] as? [String: Any] {
-                    snap.osServicesConnected = (osObj["connected"] as? Bool) ?? false
-                    snap.osServicesVideoActive = (osObj["video"] as? Bool) ?? false
-                    if let sender = osObj["sender"] as? [String: Any] {
-                        snap.osServicesVersion = sender["version"] as? String
-                        if let displays = sender["displays"] as? [String] {
-                            snap.osServicesAvailableDisplays = displays
-                        }
-                    }
-                }
-                if !ready && !screenshotSucceeded {
-                    if vErr == "out_of_range" {
-                        specificVideoFault = "1080p60 refused"
-                    } else {
-                        specificVideoFault = "No HDMI"
-                    }
-                }
-            }
-        }
-
-        if !screenshotSucceeded {
-            if let specificVideoFault {
-                snap.fault = specificVideoFault
-            } else if let screenshotError {
-                applyError(screenshotError, into: &snap)
-            }
-        }
-
-        if case .success(let usbVal) = await callRPC(method: "getUSBState", params: nil, token: token),
-           let usbStr = usbVal as? String {
-            snap.usbState = usbStr
         }
 
         if (snap.usbState ?? "").lowercased() == "configured" {
@@ -513,6 +428,103 @@ actor JetKVMDeviceSession {
             }
             cachedMedia = await fetchStorageMedia(token: token)
             lastMediaRefresh = Date()
+        }
+
+        // GET /api/screenshot wakes capture from its 30s idle sleep (docs/api.md:69) immediately before getVideoState.
+        var screenshotSucceeded = false
+        var screenshotError: RPCWireError?
+        if includeScreenshot {
+            let shotStart = ContinuousClock.now
+            let shotResult = await fetchScreenshot(token: token, allowBusyRetry: true)
+            let shotElapsed = shotStart.duration(to: ContinuousClock.now)
+            let shotMs = Int(shotElapsed.components.seconds * 1000 + shotElapsed.components.attoseconds / 1_000_000_000_000_000)
+            snap.latencyMs = max(1, shotMs)
+            switch shotResult {
+            case .success(let shot):
+                snap.screenshotDataURL = shot.dataURL
+                snap.screenshotWidth = shot.width
+                snap.screenshotHeight = shot.height
+                snap.screenshotCapturedAt = Date()
+                cachedLastShotWidth = shot.width
+                cachedLastShotHeight = shot.height
+                snap.fault = nil
+                screenshotSucceeded = true
+            case .failure(let err):
+                screenshotError = err
+                if err.httpStatus == 401 || err.httpStatus == 403 || err.httpStatus == 0 || err.isTransportSecurityRejection || err.isBusyQueue {
+                    applyError(err, into: &snap)
+                    copyCachedFields(into: &snap)
+                    return snap
+                }
+            }
+        }
+
+        let start = ContinuousClock.now
+        let videoResp = await callRPC(method: "getVideoState", params: nil, token: token, allowBusyRetry: true)
+        let elapsed = start.duration(to: ContinuousClock.now)
+        let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        snap.latencyMs = max(1, ms)
+
+        var specificVideoFault: String?
+        switch videoResp {
+        case .failure(let err):
+            if !screenshotSucceeded {
+                applyError(err, into: &snap)
+                copyCachedFields(into: &snap)
+                return snap
+            }
+        case .success(let resultObj):
+            if let dict = resultObj as? [String: Any] {
+                let ready = (dict["ready"] as? Bool) ?? false
+                let vErr = dict["error"] as? String
+                snap.videoError = vErr
+                snap.videoReady = ready || screenshotSucceeded
+                snap.streamingViewers = (dict["streaming"] as? NSNumber)?.intValue ?? 0
+                let w = (dict["width"] as? NSNumber)?.intValue ?? 0
+                let h = (dict["height"] as? NSNumber)?.intValue ?? 0
+                if w > 0 && h > 0 {
+                    snap.resolutionLabel = "\(w) × \(h)"
+                } else if let sw = snap.screenshotWidth, let sh = snap.screenshotHeight, sw > 0 && sh > 0 {
+                    snap.resolutionLabel = "\(sw) × \(sh)"
+                }
+                if let fpsNum = dict["fps"] as? NSNumber, fpsNum.doubleValue > 0 {
+                    snap.fps = Int(fpsNum.doubleValue.rounded())
+                }
+                if let guest = dict["guestClipboard"] as? [String: Any] {
+                    if let os = guest["os"] as? String, os != "unknown" {
+                        snap.guestOS = os
+                    }
+                    let canRead = (guest["read"] as? Bool) ?? false
+                    let canWrite = (guest["write"] as? Bool) ?? false
+                    snap.guestClipboardReady = canRead || canWrite
+                }
+                snap.guestTerminalReady = (dict["guestTerminal"] as? Bool) ?? false
+                if let osObj = dict["osServices"] as? [String: Any] {
+                    snap.osServicesConnected = (osObj["connected"] as? Bool) ?? false
+                    snap.osServicesVideoActive = (osObj["video"] as? Bool) ?? false
+                    if let sender = osObj["sender"] as? [String: Any] {
+                        snap.osServicesVersion = sender["version"] as? String
+                        if let displays = sender["displays"] as? [String] {
+                            snap.osServicesAvailableDisplays = displays
+                        }
+                    }
+                }
+                if !ready && !screenshotSucceeded {
+                    if vErr == "out_of_range" {
+                        specificVideoFault = "1080p60 refused"
+                    } else {
+                        specificVideoFault = "No HDMI"
+                    }
+                }
+            }
+        }
+
+        if !screenshotSucceeded {
+            if let specificVideoFault {
+                snap.fault = specificVideoFault
+            } else if let screenshotError {
+                applyError(screenshotError, into: &snap)
+            }
         }
 
         copyCachedFields(into: &snap)
@@ -1251,7 +1263,7 @@ actor JetKVMDeviceSession {
         return items
     }
 
-    private func fetchScreenshot(token: String) async -> Result<DecodedScreenshot, RPCWireError> {
+    private func fetchScreenshot(token: String, allowBusyRetry: Bool = false) async -> Result<DecodedScreenshot, RPCWireError> {
         let req: URLRequest
         do {
             req = try transport.buildScreenshotRequest(baseURL: baseURL, region: nil, bearerToken: token)
@@ -1261,29 +1273,40 @@ actor JetKVMDeviceSession {
             return .failure(RPCWireError(httpStatus: 400, rpcCode: nil, userMessage: error.localizedDescription))
         }
 
-        do {
-            let (data, resp) = try await urlSession.data(for: req)
-            let httpResp = resp as? HTTPURLResponse
-            let status = httpResp?.statusCode ?? 200
-            let mime = httpResp?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-            if status == 200 && (mime.contains("image/jpeg") || (data.count > 4 && data[0] == 0xFF && data[1] == 0xD8)) {
-                busyBackoffUntil = nil
-                let dims = Self.decodeImageDimensions(data)
-                return .success(DecodedScreenshot(
-                    dataURL: "data:image/jpeg;base64,\(data.base64EncodedString())",
-                    width: dims.width,
-                    height: dims.height
-                ))
+        var attemptsLeft = allowBusyRetry ? 2 : 1
+        while attemptsLeft > 0 {
+            attemptsLeft -= 1
+            do {
+                let (data, resp) = try await urlSession.data(for: req)
+                let httpResp = resp as? HTTPURLResponse
+                let status = httpResp?.statusCode ?? 200
+                let mime = httpResp?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+                if status == 200 && (mime.contains("image/jpeg") || (data.count > 4 && data[0] == 0xFF && data[1] == 0xD8)) {
+                    busyBackoffUntil = nil
+                    let dims = Self.decodeImageDimensions(data)
+                    return .success(DecodedScreenshot(
+                        dataURL: "data:image/jpeg;base64,\(data.base64EncodedString())",
+                        width: dims.width,
+                        height: dims.height
+                    ))
+                }
+                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let errObj = json?["error"] as? [String: Any]
+                let code = (errObj?["code"] as? NSNumber)?.intValue
+                let retryAfter = parseRetryAfter(resp: httpResp, errObj: errObj)
+                let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
+                if status == 503 && attemptsLeft > 0 {
+                    let delaySec = retryAfter.map(Double.init) ?? 0.35
+                    let delayMs = Int(min(1.0, max(0.3, delaySec)) * 1000.0)
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    continue
+                }
+                return .failure(RPCWireError(httpStatus: status, rpcCode: code, retryAfterSeconds: retryAfter, userMessage: msg))
+            } catch {
+                return .failure(RPCWireError(httpStatus: 0, rpcCode: nil, userMessage: error.localizedDescription))
             }
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let errObj = json?["error"] as? [String: Any]
-            let code = (errObj?["code"] as? NSNumber)?.intValue
-            let retryAfter = parseRetryAfter(resp: httpResp, errObj: errObj)
-            let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
-            return .failure(RPCWireError(httpStatus: status, rpcCode: code, retryAfterSeconds: retryAfter, userMessage: msg))
-        } catch {
-            return .failure(RPCWireError(httpStatus: 0, rpcCode: nil, userMessage: error.localizedDescription))
         }
+        return .failure(RPCWireError(httpStatus: 503, rpcCode: nil, userMessage: "Busy"))
     }
 
     private func callMCPInputTool(

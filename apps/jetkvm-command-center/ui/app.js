@@ -7,7 +7,7 @@ import { icon } from './icons.js'
 import ideal from './data/ideal.js'
 import empty from './data/empty.js'
 import edge from './data/edge.js'
-import { device, online, available, connected, controlled, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge } from './data/model.js'
+import { device, online, available, connected, controlled, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec } from './data/model.js'
 import { Playback, flash, sample, wake, toggle } from './feeds.js'
 import { lcdReady } from './displays.js'
 import { endAll, afterRoute, refreshMotion, stampMotion, numberMotion, lcdPageMotion } from './motion.js'
@@ -18,6 +18,7 @@ import { getSimulatedCategory, applySimulatedRpc, applySimulatedLocalAuth } from
 import {
   writeClipboard,
   syncMenuBarState,
+  syncPopoverHeight,
   hasNativeHost,
   hasWebBackend,
   modKeyLabel,
@@ -104,6 +105,7 @@ const loading = signal(false)
 let toastTimer
 let refreshTimer
 let liveRefreshSafetyTimer
+let pendingManualRefreshIds = []
 
 function clearOpErrorFor(id) {
   if (!id || !opErrors.peek()[id]) return
@@ -143,7 +145,11 @@ function clearOpPending(id, op) {
 window.__receiveLiveFleet = payload => {
   if (!payload || !Array.isArray(payload.devices)) return
   clearTimeout(liveRefreshSafetyTimer)
+  const manualIds = pendingManualRefreshIds
+  pendingManualRefreshIds = []
+  let flashedIds = []
   batch(() => {
+    nowSec.value = Math.floor(Date.now() / 1000)
     if (payload.tailnet) liveTailnet.value = payload.tailnet
     if (payload.tokenStoreName) tokenStoreName.value = payload.tokenStoreName
     liveTailscaleError.value = payload.tailscaleError ? String(payload.tailscaleError) : ''
@@ -161,12 +167,20 @@ window.__receiveLiveFleet = payload => {
     if (prevSelStamp !== nextSelStamp) {
       regionZoomImage.value = ''
     }
+    if (manualIds.length) {
+      flashedIds = liveSource.peek().filter(d => manualIds.includes(d.id) && d.liveImage).map(d => d.id)
+      if (flashedIds.length) flash(flashedIds)
+    }
     loading.value = false
   })
+  if (flashedIds.length) {
+    requestAnimationFrame(() => stampMotion(flashedIds))
+  }
 }
 
 window.__receiveLiveNotice = text => {
   clearTimeout(liveRefreshSafetyTimer)
+  pendingManualRefreshIds = []
   loading.value = false
   if (text) notify(String(text))
 }
@@ -309,12 +323,16 @@ function refresh(one) {
   regionZoomImage.value = ''
   if (isLiveRoute.value) {
     const ids = rows.value.filter(d => (!target || d.id === target) && online(d)).map(d => d.id)
+    pendingManualRefreshIds = ids
     loading.value = true
     refreshMotion(ids)
-    notify('Polling live JetKVM state…')
+    notify('Reloading fresh dashboard snapshots…')
     requestLiveRefresh(target || '')
     clearTimeout(liveRefreshSafetyTimer)
-    liveRefreshSafetyTimer = setTimeout(() => { loading.value = false }, 15000)
+    liveRefreshSafetyTimer = setTimeout(() => {
+      pendingManualRefreshIds = []
+      loading.value = false
+    }, 15000)
     return
   }
 
@@ -1087,6 +1105,30 @@ function App() {
 
   useLayoutEffect(() => wake(!!isOpen && !!d && node !== 'agents'), [isOpen, !!d, node])
   useLayoutEffect(() => afterRoute(d?.id, node), [d?.id, v, node, data, isOpen, layout])
+
+  useLayoutEffect(() => {
+    if (!nativeHost || isDetached) return
+    const compactGrid = home && v === 'a' && !panel.value && list.length >= 1 && list.length <= 2
+    if (!compactGrid) {
+      syncPopoverHeight(478)
+      return
+    }
+    const compute = () => {
+      const titleEl = document.querySelector('.popover > .titlebar')
+      const bodyEl = document.querySelector('.popover > .body')
+      const footEl = document.querySelector('.popover > footer')
+      if (!titleEl || !bodyEl || !footEl) return
+      const bodyIntrinsic = [...bodyEl.children].reduce((sum, el) => sum + el.offsetHeight, 0)
+      const desired = Math.min(478, Math.max(250, Math.ceil(titleEl.offsetHeight + bodyIntrinsic + footEl.offsetHeight)))
+      syncPopoverHeight(desired)
+    }
+    compute()
+    const bodyEl = document.querySelector('.popover > .body')
+    if (!bodyEl || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(compute)
+    for (const child of bodyEl.children) ro.observe(child)
+    return () => ro.disconnect()
+  }, [nativeHost, isDetached, home, v, node, list.length, panel.value, d?.id])
 
   const netSub = isDetached && d
     ? d.ip + ' · ' + (online(d) ? (d.relay ? 'Relay' : 'Direct') + (d.latency != null ? ' · ' + d.latency + ' ms' : '') : 'Offline')

@@ -761,30 +761,39 @@ class JetKVMDeviceSession:
         result = parsed.get("result") if isinstance(parsed, dict) else None
         return True, result, None
 
-    def _fetch_screenshot_unlocked(self, token: str, region: tuple[int, int, int, int] | None = None) -> tuple[bool, str, dict | None]:
+    def _fetch_screenshot_unlocked(
+        self, token: str, region: tuple[int, int, int, int] | None = None, allow_busy_retry: bool = False
+    ) -> tuple[bool, str, dict | None]:
         path = "/api/screenshot"
         if region is not None:
             x, y, w, h = region
             path = f"/api/screenshot?region={max(0, x)},{max(0, y)},{max(32, w)},{max(32, h)}"
-        status, headers, raw, net_err = self._http_request("GET", path, token)
-        if status == 0:
-            return False, "", {"httpStatus": 0, "rpcCode": None, "message": net_err or "Unreachable"}
-        ctype = headers.get("content-type", "").lower()
-        if status == 200 and ("image/jpeg" in ctype or (len(raw) > 4 and raw[0] == 0xFF and raw[1] == 0xD8)):
-            b64 = base64.b64encode(raw).decode("ascii")
-            return True, f"data:image/jpeg;base64,{b64}", None
-        rpc_code = None
-        msg = f"HTTP {status}"
-        if raw:
-            try:
-                parsed = json.loads(raw.decode("utf-8", errors="replace"))
-                if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
-                    err_obj = parsed["error"]
-                    rpc_code = err_obj.get("code")
-                    msg = str(err_obj.get("data") or err_obj.get("message") or msg)
-            except Exception:
-                pass
-        return False, "", {"httpStatus": status, "rpcCode": rpc_code, "message": msg}
+        attempts = 2 if allow_busy_retry else 1
+        while attempts > 0:
+            attempts -= 1
+            status, headers, raw, net_err = self._http_request("GET", path, token)
+            if status == 0:
+                return False, "", {"httpStatus": 0, "rpcCode": None, "message": net_err or "Unreachable"}
+            ctype = headers.get("content-type", "").lower()
+            if status == 200 and ("image/jpeg" in ctype or (len(raw) > 4 and raw[0] == 0xFF and raw[1] == 0xD8)):
+                b64 = base64.b64encode(raw).decode("ascii")
+                return True, f"data:image/jpeg;base64,{b64}", None
+            if status == 503 and attempts > 0:
+                time.sleep(0.35)
+                continue
+            rpc_code = None
+            msg = f"HTTP {status}"
+            if raw:
+                try:
+                    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                    if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                        err_obj = parsed["error"]
+                        rpc_code = err_obj.get("code")
+                        msg = str(err_obj.get("data") or err_obj.get("message") or msg)
+                except Exception:
+                    pass
+            return False, "", {"httpStatus": status, "rpcCode": rpc_code, "message": msg}
+        return False, "", {"httpStatus": 503, "rpcCode": None, "message": "Busy"}
 
     def _detect_role_unlocked(self, token: str) -> str | None:
         payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -916,64 +925,10 @@ class JetKVMDeviceSession:
                 "authError": None,
             }
 
-            shot_ok = False
-            shot_err = None
-            if include_screenshot:
-                t0 = time.monotonic()
-                ok, data_url, err = self._fetch_screenshot_unlocked(token)
-                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
-                if ok:
-                    snap["screenshotDataURL"] = data_url
-                    snap["screenshotCapturedAt"] = time.time()
-                    shot_ok = True
-                else:
-                    shot_err = err
-                    if err and err.get("httpStatus") in (0, 401, 403):
-                        self._apply_error(err, snap)
-                        return self._attach_cached_unlocked(snap)
-
-            t1 = time.monotonic()
-            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
-            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
-            if not ok_vid:
-                if not shot_ok and vid_err:
-                    self._apply_error(vid_err, snap)
-                    return self._attach_cached_unlocked(snap)
-            elif isinstance(vid_val, dict):
-                ready = bool(vid_val.get("ready", False))
-                snap["videoReady"] = ready or shot_ok
-                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
-                w = int(vid_val.get("width") or 0)
-                h = int(vid_val.get("height") or 0)
-                if w > 0 and h > 0:
-                    snap["resolutionLabel"] = f"{w} × {h}"
-                fps_val = vid_val.get("fps")
-                if isinstance(fps_val, (int, float)) and fps_val > 0:
-                    snap["fps"] = int(round(fps_val))
-                guest = vid_val.get("guestClipboard")
-                if isinstance(guest, dict):
-                    g_os = guest.get("os")
-                    if isinstance(g_os, str) and g_os != "unknown":
-                        snap["guestOS"] = g_os
-                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
-                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
-                os_obj = vid_val.get("osServices")
-                if isinstance(os_obj, dict):
-                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
-                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
-                    sender = os_obj.get("sender")
-                    if isinstance(sender, dict):
-                        snap["osServicesVersion"] = sender.get("version")
-                        displays = sender.get("displays")
-                        if isinstance(displays, list):
-                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
-                if not ready and not shot_ok:
-                    snap["fault"] = "No HDMI"
-
-            if not shot_ok and shot_err:
-                self._apply_error(shot_err, snap)
-
-            ok_usb, usb_val, _ = self._call_rpc_unlocked("getUSBState", token)
+            ok_usb, usb_val, usb_err = self._call_rpc_unlocked("getUSBState", token)
+            if not ok_usb and usb_err and usb_err.get("httpStatus") in (0, 401, 403):
+                self._apply_error(usb_err, snap)
+                return self._attach_cached_unlocked(snap)
             if ok_usb and isinstance(usb_val, str):
                 snap["usbState"] = usb_val
 
@@ -981,7 +936,7 @@ class JetKVMDeviceSession:
             if force_metadata or self._role is None or (now - self._last_meta_refresh) > 15.0:
                 if self._role is None:
                     self._role = self._detect_role_unlocked(token)
-                if self._firmware is None:
+                if force_metadata or self._firmware is None:
                     ok_v, ver_val, _ = self._call_rpc_unlocked("getLocalVersion", token)
                     if ok_v and isinstance(ver_val, dict):
                         self._firmware = ver_val.get("appVersion") or ver_val.get("systemVersion")
@@ -1058,13 +1013,69 @@ class JetKVMDeviceSession:
                     ok_ts, ts_val, _ = self._call_rpc_unlocked("getTailscaleOnlyAccess", token)
                     if ok_ts and isinstance(ts_val, dict):
                         self._tailscale_only = bool(ts_val.get("enabled", False))
-                    if snap["osServicesConnected"]:
-                        ok_os, os_val, _ = self._call_rpc_unlocked("getOsServicesSettings", token)
-                        if ok_os and isinstance(os_val, dict):
-                            self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
-                            self._os_capture_display = os_val.get("capture_display")
+                    ok_os, os_val, _ = self._call_rpc_unlocked("getOsServicesSettings", token)
+                    if ok_os and isinstance(os_val, dict):
+                        self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
+                        self._os_capture_display = os_val.get("capture_display")
                 self._media = self._fetch_storage_media_unlocked(token)
                 self._last_meta_refresh = now
+
+            shot_ok = False
+            shot_err = None
+            if include_screenshot:
+                t0 = time.monotonic()
+                ok, data_url, err = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
+                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
+                if ok:
+                    snap["screenshotDataURL"] = data_url
+                    snap["screenshotCapturedAt"] = time.time()
+                    shot_ok = True
+                else:
+                    shot_err = err
+                    if err and err.get("httpStatus") in (0, 401, 403):
+                        self._apply_error(err, snap)
+                        return self._attach_cached_unlocked(snap)
+
+            t1 = time.monotonic()
+            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
+            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
+            if not ok_vid:
+                if not shot_ok and vid_err:
+                    self._apply_error(vid_err, snap)
+                    return self._attach_cached_unlocked(snap)
+            elif isinstance(vid_val, dict):
+                ready = bool(vid_val.get("ready", False))
+                snap["videoReady"] = ready or shot_ok
+                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
+                w = int(vid_val.get("width") or 0)
+                h = int(vid_val.get("height") or 0)
+                if w > 0 and h > 0:
+                    snap["resolutionLabel"] = f"{w} × {h}"
+                fps_val = vid_val.get("fps")
+                if isinstance(fps_val, (int, float)) and fps_val > 0:
+                    snap["fps"] = int(round(fps_val))
+                guest = vid_val.get("guestClipboard")
+                if isinstance(guest, dict):
+                    g_os = guest.get("os")
+                    if isinstance(g_os, str) and g_os != "unknown":
+                        snap["guestOS"] = g_os
+                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
+                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
+                os_obj = vid_val.get("osServices")
+                if isinstance(os_obj, dict):
+                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
+                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
+                    sender = os_obj.get("sender")
+                    if isinstance(sender, dict):
+                        snap["osServicesVersion"] = sender.get("version")
+                        displays = sender.get("displays")
+                        if isinstance(displays, list):
+                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
+                if not ready and not shot_ok:
+                    snap["fault"] = "No HDMI"
+
+            if not shot_ok and shot_err:
+                self._apply_error(shot_err, snap)
 
             return self._attach_cached_unlocked(snap)
 
@@ -2098,7 +2109,7 @@ class LiveFleetHub:
 
         if action_type == "liveRefresh":
             only = dev_id if dev_id else None
-            self.refresh_now(only_device_id=only, include_screenshots=True, force_metadata=False)
+            self.refresh_now(only_device_id=only, include_screenshots=True, force_metadata=True)
             with self._lock:
                 has_shots = any(d.get("liveImage") for d in self.devices)
             note = (

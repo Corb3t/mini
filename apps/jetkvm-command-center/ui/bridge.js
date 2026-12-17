@@ -209,6 +209,10 @@ export function syncMenuBarState(summary) {
   postNative('syncState', summary)
 }
 
+export function syncPopoverHeight(height) {
+  postNative('syncHeight', { height: Math.round(Number(height) || 478) })
+}
+
 export function openDetachedKVMWindow(device, currentRoute = {}) {
   if (postNative('openDetachedConsole', {
     id: device.id,
