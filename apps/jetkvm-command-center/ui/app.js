@@ -73,6 +73,7 @@ const privacyBlur = signal(false)
 const pendingOps = signal({})
 const opErrors = signal({})
 const pendingTimers = new Map()
+const queuedWidgetPushes = new Map()
 const demoAuditLog = signal([...(sets[route.value.data]?.audit || [])])
 const discoveredList = signal([...(sets[route.value.data]?.discovered || [])])
 const actorFilter = signal('all')
@@ -210,6 +211,11 @@ window.__receiveLiveOpDone = payload => {
       notify(String(payload.message))
     }
   })
+  if (payload.op === 'displayCard' && queuedWidgetPushes.has(payload.id)) {
+    const nextPush = queuedWidgetPushes.get(payload.id)
+    queuedWidgetPushes.delete(payload.id)
+    queueMicrotask(() => go('pushWidget', nextPush))
+  }
 }
 
 window.__receiveGuestTerminal = payload => {
@@ -588,7 +594,7 @@ function go(action, value) {
     }
     case 'pushWidget': {
       const x = rows.value.find(item => item.id === value?.id)
-      if (!x || pendingOps.peek()[x.id + ':displayCard']) return
+      if (!x) return
       const mode = value.mode || 'composite'
       const faceId = value.faceId || (mode === 'deskhub' ? 'auto' : mode === 'ondevice' ? 'link' : 'composite')
       const recipe = value.recipe && typeof value.recipe === 'object' ? value.recipe : null
@@ -604,13 +610,23 @@ function go(action, value) {
               .map(r => [String(r?.[0] ?? '').trim().slice(0, 12), String(r?.[1] ?? '').trim().slice(0, 16)])
               .filter(r => r[0] || r[1])
           : [],
-        ttlSec: 120,
+        ttlSec: Math.max(5, Number(value.card?.ttlSec || 120)),
         ageSec: 0,
         mode,
-        faceId
+        faceId,
+        ...(value.card?.layout
+          ? {
+              layout: String(value.card.layout),
+              ...(value.card?.telemetry ? { telemetry: value.card.telemetry } : {})
+            }
+          : {})
       }
       if (x.isLive) {
         patch(x.id, { deskCard: cleanCard, widgetMode: mode, widgetFaceId: faceId, widgetRecipe: recipe, lcdPage: 0 })
+        if (pendingOps.peek()[x.id + ':displayCard']) {
+          queuedWidgetPushes.set(x.id, value)
+          break
+        }
         markOpPending(x.id, 'displayCard', 12000)
         notify('Pushing "' + cleanCard.title + '" to ' + x.name + ' physical display…')
         addAudit('person', 'Operator', x.name, 'Pushed "' + cleanCard.title + '" widget to Mini display')

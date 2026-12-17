@@ -504,6 +504,10 @@ function padRowBindings(rows) {
 function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, busyOp, liveCtrl, totalLcdPages, go }) {
   const isMacHost = d.screen === 'mac' || /mac/i.test(d.name || '') || /mac/i.test(d.os || '')
   const inferInitialRecipe = () => {
+    if (d.deskCard?.layout && isMacFaceLayout(d.deskCard.layout)) {
+      const base = recipeForPreset(d, 'macface:' + d.deskCard.layout, deskHubCards)
+      return { ...base, rows: padRowBindings(base.rows) }
+    }
     if (d.widgetRecipe && d.widgetRecipe.primaryPoint) {
       return {
         preset: String(d.widgetRecipe.preset || 'composite:custom'),
@@ -514,9 +518,7 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
         rows: padRowBindings(d.widgetRecipe.rows)
       }
     }
-    const initialPreset = d.deskCard?.layout && isMacFaceLayout(d.deskCard.layout)
-      ? 'macface:' + d.deskCard.layout
-      : d.widgetMode && d.widgetFaceId && d.widgetMode !== 'custom'
+    const initialPreset = d.widgetMode && d.widgetFaceId && d.widgetMode !== 'custom'
       ? d.widgetMode + ':' + d.widgetFaceId
       : d.deskCard?.mode && d.deskCard.mode !== 'custom'
       ? d.deskCard.mode + ':' + (d.deskCard.faceId || 'auto')
@@ -555,6 +557,21 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
     }
   }, [deskHubConnected])
 
+  useLayoutEffect(() => {
+    if (!userTouched.value && d.deskCard?.layout && isMacFaceLayout(d.deskCard.layout)) {
+      const want = 'macface:' + d.deskCard.layout
+      if (presetKey.value !== want) {
+        const next = recipeForPreset(d, want, deskHubCards)
+        presetKey.value = next.preset
+        titleDraft.value = next.title || ''
+        toneDraft.value = next.tone || 0
+        primaryPoint.value = next.primaryPoint
+        sparkSource.value = next.sparkSource
+        rowBindings.value = padRowBindings(next.rows)
+      }
+    }
+  }, [d.deskCard?.layout])
+
   const currentRecipe = {
     preset: presetKey.value,
     title: titleDraft.value,
@@ -569,6 +586,9 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const autoHeader = primaryResolved?.sourceTitle || d.name || 'Desk Hub'
   const [curMode, curFace] = presetKey.value.split(':')
 
+  const needsAuth = d.isLive && (!d.tokenConfigured || isAuthFault(d) || !liveCtrl)
+  const canPush = !busyOp('displayCard') && (!d.isLive || (online(d) && !needsAuth))
+
   const applyTemplate = nextKey => {
     userTouched.value = true
     if (nextKey === 'composite:custom') {
@@ -577,14 +597,27 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
       return
     }
     const next = recipeForPreset(d, nextKey, deskHubCards)
+    const nextRows = padRowBindings(next.rows)
     presetKey.value = next.preset
     titleDraft.value = next.title || ''
     toneDraft.value = next.tone || 0
     primaryPoint.value = next.primaryPoint
     sparkSource.value = next.sparkSource
-    rowBindings.value = padRowBindings(next.rows)
+    rowBindings.value = nextRows
     if ((d.lcdPage || 0) !== 0) {
       go('setLcdPage', { id: d.id, page: 0 })
+    }
+    if (nextKey.startsWith('macface:') && d.isLive && online(d) && !needsAuth) {
+      const nextRecipe = {
+        preset: next.preset,
+        title: next.title || '',
+        tone: next.tone || 0,
+        primaryPoint: next.primaryPoint,
+        sparkSource: next.sparkSource,
+        rows: nextRows
+      }
+      const nextCard = evaluateWidgetRecipe(nextRecipe, d, deskHubCards)
+      go('pushWidget', { id: d.id, mode: nextCard.mode, faceId: nextCard.faceId, card: nextCard, recipe: nextRecipe })
     }
   }
 
@@ -621,8 +654,6 @@ function MiniWidgetInspector({ d, deskHubCards = {}, deskHubConnected = false, b
   const rowGroups = buildDataPointOptionGroups(d, deskHubCards, true)
   const sparkOptions = buildSparklineOptions(d, deskHubCards)
 
-  const needsAuth = d.isLive && (!d.tokenConfigured || isAuthFault(d) || !liveCtrl)
-  const canPush = !busyOp('displayCard') && (!d.isLive || (online(d) && !needsAuth))
   const curPage = (d.lcdPage || 0) % totalLcdPages
   const showWidgetPreview = lcdTab.value === 'widget' && curPage === 0
 

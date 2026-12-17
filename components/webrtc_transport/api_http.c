@@ -1090,12 +1090,22 @@ static void run_display_card(api_job_t *job, api_call_t *call)
         }
         cJSON_Delete(root);
         jetkvm_screen_set_mac_telemetry(&mt);
-        static const char ok_mac[] = "{\"ok\":true,\"view\":\"mac_face\"}";
+        const char *active_name = jetkvm_mac_face_name(jetkvm_screen_get_mac_face_layout());
+        if (active_name == NULL || active_name[0] == '\0') {
+            active_name = "pulse";
+        }
+        char ok_mac[96];
+        int ok_len = snprintf(ok_mac, sizeof(ok_mac),
+                              "{\"ok\":true,\"view\":\"mac_face\",\"layout\":\"%s\"}",
+                              active_name);
+        if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
+            ok_len = (int)strlen(ok_mac);
+        }
         (void)httpd_resp_set_status(job->req, "200 OK");
         (void)httpd_resp_set_type(job->req, "application/json");
         (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
-        (void)httpd_resp_send(job->req, ok_mac, (ssize_t)(sizeof(ok_mac) - 1U));
-        api_add_resp_bytes(call, sizeof(ok_mac) - 1U);
+        (void)httpd_resp_send(job->req, ok_mac, (ssize_t)ok_len);
+        api_add_resp_bytes(call, (size_t)ok_len);
         api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
                               "Updated Mac telemetry display face");
         return;
