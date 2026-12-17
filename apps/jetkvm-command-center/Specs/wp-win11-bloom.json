@@ -1,0 +1,12 @@
+{
+  "artifact": "photo-fast",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [768, 448],
+  "transparent": false,
+  "tile": false,
+  "palette": ["#0B101D", "#1E5AA8", "#18A6B8"],
+  "prompt": "Abstract modern desktop wallpaper of sculptural folded translucent blue and deep cyan glass petals blooming softly in the center against a deep obsidian dark navy background, subtle backlit rim highlights, smooth clean gradients, no text, no logos, no icons, no UI",
+  "name": "wp-win11-bloom",
+  "out": "apps/jetkvm-command-center/Art"
+}

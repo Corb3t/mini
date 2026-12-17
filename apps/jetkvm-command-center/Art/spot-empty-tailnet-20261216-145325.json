@@ -1,0 +1,39 @@
+{
+ "machine": "macbook",
+ "server": "http://127.0.0.1:7865",
+ "preset": "spot",
+ "final_size": [
+  640,
+  320
+ ],
+ "license": "Apache 2.0",
+ "personal_site": null,
+ "loras": [],
+ "client": "antigravity",
+ "prior": [
+  "hire-corbet/lab-og-dev-klein",
+  "hire-corbet/now-offline-klein",
+  "hire-corbet/lab-tunnel-bulkhead"
+ ],
+ "mode": "txt2img",
+ "made": "20261216-145325",
+ "files": [
+  "spot-empty-tailnet-20261216-145325.png"
+ ],
+ "request": {
+  "prompt": "Clean minimal matte studio illustration of a small square brushed aluminum KVM module resting beside an unplugged dark braided HDMI connector and USB-C cable neatly coiled, soft diffused light, calm uncluttered composition with wide empty space around the objects on a pure white background, no text, no logos, no labels, flat 2D illustration, not a photograph, no text, no people",
+  "steps": 4,
+  "guidance_scale": 1.0,
+  "sampler": "Euler A Trailing",
+  "shift": 3.0,
+  "resolution_dependent_shift": true,
+  "sharpness": 0.0,
+  "zero_negative_prompt": true,
+  "tea_cache": false,
+  "width": 640,
+  "height": 320,
+  "seed": 406800391,
+  "model": "flux_2_klein_4b_q8p.ckpt",
+  "loras": []
+ }
+}

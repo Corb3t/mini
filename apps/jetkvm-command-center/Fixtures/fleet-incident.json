@@ -1,0 +1,228 @@
+{
+  "scenarioId": "fleet-incident",
+  "scenarioTitle": "Incident & MCP Approval",
+  "simulatedNotice": "Simulated Incident · Missing HDMI, DERP relay & pending agent HID request",
+  "tailnet": {
+    "tailnetName": "dog-basilisk.ts.net",
+    "connected": true,
+    "magicDNSHealthy": true,
+    "activeDirectCount": 3,
+    "activeDERPCount": 1,
+    "exitNode": null,
+    "note": "Proxmox VE 01 fell back to DERP (nyc) after NAT rebind."
+  },
+  "hosts": [
+    {
+      "id": "win11-workstation",
+      "name": "Windows 11 Desktop",
+      "subtitle": "CAD, CUDA & Local Lab",
+      "os": "windows11",
+      "hardwareArt": "hw-win11-desktop",
+      "groupTag": "Desk",
+      "jetkvmModel": "standard",
+      "firmwareVersion": "0.5.3-rv",
+      "serialNumber": "JKV-STD-5190F",
+      "tailscaleIP": "100.84.12.31",
+      "magicDNS": "win11-desk.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.55",
+      "macAddress": "70:B3:D5:19:77:8A",
+      "sshUser": "corbet",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 7,
+      "signal": "noSignal",
+      "usb": "suspended",
+      "lastFrameSecondsAgo": 245,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": null,
+        "memoryPercent": null,
+        "storageSummary": "2 TB NVMe · last seen 4m ago",
+        "uptimeLabel": "3d 11h",
+        "videoMode": "No Signal",
+        "fps": 0,
+        "bitrateMbps": 0.0,
+        "deviceTempC": 37,
+        "activeWebSessions": 1,
+        "latencyHistoryMs": [6, 7, 7, 8, 6, 7, 7, 7, 6, 7, 8, 7]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.31:41641", "state": "selected", "detail": "KVM reachable · HDMI receiver unlocked", "latencyMs": 7 },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.55:443", "state": "standby", "detail": "Reachable on local VLAN", "latencyMs": 2 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-win-1", "filename": "win11-24h2-pe-recovery.iso", "sizeLabel": "4.9 GB", "sourceLabel": "microSD", "isMounted": false }
+      ]
+    },
+    {
+      "id": "mac-mini",
+      "name": "Mac mini M4",
+      "subtitle": "Xcode Runner & Build Host",
+      "os": "macOS",
+      "hardwareArt": "hw-mac-mini-m4",
+      "groupTag": "Desk",
+      "jetkvmModel": "miniEthernet",
+      "firmwareVersion": "0.4.8-p4",
+      "serialNumber": "JKM-P4-8821A",
+      "tailscaleIP": "100.84.12.14",
+      "magicDNS": "mac-mini.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.42",
+      "macAddress": "DC:A6:32:9F:14:0E",
+      "sshUser": "corbet",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 3,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 0,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": 64,
+        "memoryPercent": 71,
+        "storageSummary": "512 GB · 64% used",
+        "uptimeLabel": "14d 06h",
+        "videoMode": "1080p30",
+        "fps": 30,
+        "bitrateMbps": 3.6,
+        "deviceTempC": 43,
+        "activeWebSessions": 2,
+        "latencyHistoryMs": [3, 3, 4, 3, 3, 3, 4, 3, 2, 3, 3, 3]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.14:41641", "state": "selected", "detail": "WireGuard peer handshake 12s ago", "latencyMs": 3 },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.42:443", "state": "standby", "detail": "Same L2 subnet reachable", "latencyMs": 1 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-mac-1", "filename": "macos-recovery-27.img", "sizeLabel": "1.8 GB", "sourceLabel": "TF Card", "isMounted": false }
+      ]
+    },
+    {
+      "id": "pve-cluster-01",
+      "name": "Proxmox VE 01",
+      "subtitle": "Virtualization Node · 9 VMs",
+      "os": "proxmox",
+      "hardwareArt": "hw-proxmox-rack",
+      "groupTag": "Rack",
+      "jetkvmModel": "miniWiFi",
+      "firmwareVersion": "0.4.8-p4",
+      "serialNumber": "JKM-W-9341B",
+      "tailscaleIP": "100.84.12.40",
+      "magicDNS": "pve-01.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.12",
+      "macAddress": "DC:A6:32:A1:08:71",
+      "sshUser": "root",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDERP",
+      "derpRegion": "nyc",
+      "latencyMs": 54,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 34,
+      "lcdPage": 1,
+      "telemetry": {
+        "cpuPercent": 78,
+        "memoryPercent": 81,
+        "storageSummary": "ZFS Mirror · scrub active",
+        "uptimeLabel": "62d 04h",
+        "videoMode": "720p60",
+        "fps": 22,
+        "bitrateMbps": 1.2,
+        "deviceTempC": 49,
+        "activeWebSessions": 1,
+        "latencyHistoryMs": [11, 12, 14, 38, 49, 58, 52, 55, 61, 51, 56, 54]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.40:41641", "state": "failed", "detail": "UDP probe timed out · retrying in 14s", "latencyMs": null },
+        { "id": "t2", "name": "Tailscale DERP (nyc)", "endpoint": "derp-nyc.tailscale.com", "state": "selected", "detail": "Relayed WebRTC stream active", "latencyMs": 54 },
+        { "id": "t3", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.12:443", "state": "skipped", "detail": "Different subnet from client", "latencyMs": null }
+      ],
+      "virtualMedia": [
+        { "id": "vm-pve-1", "filename": "proxmox-ve_8.3-1.iso", "sizeLabel": "1.5 GB", "sourceLabel": "TF Card", "isMounted": false }
+      ]
+    },
+    {
+      "id": "alexandria",
+      "name": "Alexandria",
+      "subtitle": "Unraid NAS & Docker Host",
+      "os": "unraid",
+      "hardwareArt": "hw-alexandria-nas",
+      "groupTag": "Rack",
+      "jetkvmModel": "standardPoE",
+      "firmwareVersion": "0.5.3-rv",
+      "serialNumber": "JKV-POE-4019C",
+      "tailscaleIP": "100.84.12.20",
+      "magicDNS": "alexandria.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.10",
+      "macAddress": "70:B3:D5:18:44:C2",
+      "sshUser": "root",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 2,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 0,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": 28,
+        "memoryPercent": 74,
+        "storageSummary": "64 TB Array · 68% used",
+        "uptimeLabel": "41d 18h",
+        "videoMode": "1080p60",
+        "fps": 60,
+        "bitrateMbps": 4.7,
+        "deviceTempC": 38,
+        "activeWebSessions": 1,
+        "latencyHistoryMs": [2, 2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 2]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.20:41641", "state": "selected", "detail": "WireGuard peer handshake 7s ago", "latencyMs": 2 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-alx-1", "filename": "unraid-7.0.1-usb-rescue.img", "sizeLabel": "820 MB", "sourceLabel": "Internal eMMC", "isMounted": false }
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "id": "mcp-claude-pve",
+      "agentName": "Claude Code · infra-repair",
+      "modelLabel": "jetkvm_pve01 MCP",
+      "hostId": "pve-cluster-01",
+      "hostName": "Proxmox VE 01",
+      "permission": "awaitingApproval",
+      "requestsPerSecond": 0.4,
+      "lastAction": "Requested key_combo(Ctrl+Alt+Del) to exit hung console",
+      "pendingRequestSummary": "Agent wants to send hardware Ctrl+Alt+Del to Proxmox VE 01 via USB HID.",
+      "pendingActionCommand": "key_combo(\"Ctrl+Alt+Del\")",
+      "cursorX": 0.48,
+      "cursorY": 0.52
+    },
+    {
+      "id": "mcp-antigravity-mac",
+      "agentName": "Antigravity · Gemini 4",
+      "modelLabel": "jetkvm_mac-mini MCP",
+      "hostId": "mac-mini",
+      "hostName": "Mac mini M4",
+      "permission": "hidControl",
+      "requestsPerSecond": 1.4,
+      "lastAction": "screenshot() + verify SwiftUI snapshot",
+      "pendingRequestSummary": null,
+      "pendingActionCommand": null,
+      "cursorX": 0.66,
+      "cursorY": 0.39
+    }
+  ],
+  "auditLog": [
+    { "id": "inc-1", "hostId": "pve-cluster-01", "hostName": "Proxmox VE 01", "actorKind": "agent", "actorName": "Claude Code · infra-repair", "action": "approval.requested", "detail": "Requested elevated USB HID key_combo(Ctrl+Alt+Del)", "secondsAgo": 12, "severity": "warn" },
+    { "id": "inc-2", "hostId": "win11-workstation", "hostName": "Windows 11 Desktop", "actorKind": "agent", "actorName": "JetKVM Watchdog", "action": "hdmi.unlocked", "detail": "HDMI capture lost sync (TC358743 no clock)", "secondsAgo": 245, "severity": "bad" },
+    { "id": "inc-3", "hostId": "pve-cluster-01", "hostName": "Proxmox VE 01", "actorKind": "person", "actorName": "Corbet", "action": "tailnet.inspect", "detail": "Checked DERP fallback route via nyc", "secondsAgo": 410, "severity": "warn" }
+  ],
+  "discoveredDevices": []
+}

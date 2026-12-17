@@ -1,0 +1,342 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="Simulated Ubuntu desktop running a terminal process monitor">
+<title>Ubuntu terminal · simulated process monitor</title>
+<defs>
+  <pattern id="bars" width="8" height="17" patternUnits="userSpaceOnUse"><rect width="5.75" height="17" fill="white"/></pattern>
+  <mask id="stripes" maskUnits="userSpaceOnUse" x="0" y="0" width="1280" height="720"><rect width="1280" height="720" fill="url(#bars)"/></mask>
+  <linearGradient id="bg" x2=".82" y2="1"><stop stop-color="#2c1427"/><stop offset="1" stop-color="#1a1024"/></linearGradient>
+  <linearGradient id="header" x2="0" y2="1"><stop stop-color="#3d3a3c"/><stop offset="1" stop-color="#302e30"/></linearGradient>
+</defs>
+<rect width="1280" height="720" fill="url(#bg)"/>
+<g font-family="Ubuntu, Arial, sans-serif" font-size="17" font-weight="600" fill="#fdfdfd">
+<rect width="1280" height="36" fill="#111113"/>
+<rect x="16" y="14" width="26" height="8" rx="4"/><circle cx="54" cy="18" r="3" fill="#aaa"/>
+<text x="640" y="24" text-anchor="middle">Dec 16  12:08</text>
+<path d="M1162 14q11 -9 22 0l-11 12z M1194 15h5l7-6v18l-7-6h-5z"/>
+<g fill="none" stroke="white" stroke-width="2.3" stroke-linecap="round">
+<path d="M1209 13q5 5 0 10 M1213 10q8 8 0 16 M1251 9v9 M1246 12a8 8 0 1 0 10 0"/>
+</g>
+<rect y="36" width="1280" height="50" fill="url(#header)"/><path d="M0 36.5h1280" stroke="#555"/>
+<g fill="#464346" stroke="#211d22"><rect x="9" y="43" width="40" height="35" rx="6"/><rect x="1027" y="43" width="40" height="35" rx="6"/><rect x="1074" y="43" width="40" height="35" rx="6"/></g>
+<text x="640" y="67" text-anchor="middle">operator@ubuntu: ~</text>
+<g fill="none" stroke="#eee" stroke-width="2" stroke-linecap="round">
+<path d="M21 68V53H34V68z M33 58h8 M37 54v8 M1051 65l5 5 M1087 55h14 M1087 61h14 M1087 67h14 M1148 62h11 M1198 56h10v10h-10z"/>
+<circle cx="1046" cy="59" r="6"/><circle cx="1251" cy="61" r="13" stroke="none" fill="#ef6233"/><path d="M1247 57l8 8m-8 0 8-8"/>
+</g></g>
+<g font-family="Menlo, DejaVu Sans Mono, monospace" font-size="19" fill="#dddce6" xml:space="preserve">
+<text x="52" y="118" text-anchor="end" fill="#44e9ee" >1</text>
+<text x="63" y="118" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="613" y="118" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="80" y="103" width="16" height="18" fill="#689dff"/>
+<rect x="96" y="103" width="304" height="18" fill="#62fc78"/>
+<rect x="400" y="103" width="56" height="18" fill="#ff6373"/>
+</g>
+<text x="608" y="118" text-anchor="end" fill="#f6ecf8" >72.6%</text>
+<text x="52" y="143" text-anchor="end" fill="#44e9ee" >2</text>
+<text x="63" y="143" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="613" y="143" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="80" y="128" width="16" height="18" fill="#689dff"/>
+<rect x="96" y="128" width="96" height="18" fill="#62fc78"/>
+<rect x="192" y="128" width="16" height="18" fill="#ff6373"/>
+</g>
+<text x="608" y="143" text-anchor="end" fill="#f6ecf8" >24.8%</text>
+<text x="52" y="168" text-anchor="end" fill="#44e9ee" >3</text>
+<text x="63" y="168" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="613" y="168" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="80" y="153" width="16" height="18" fill="#689dff"/>
+<rect x="96" y="153" width="232" height="18" fill="#62fc78"/>
+<rect x="328" y="153" width="48" height="18" fill="#ff6373"/>
+</g>
+<text x="608" y="168" text-anchor="end" fill="#f6ecf8" >58.1%</text>
+<text x="52" y="193" text-anchor="end" fill="#44e9ee" >4</text>
+<text x="63" y="193" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="613" y="193" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="80" y="178" width="16" height="18" fill="#689dff"/>
+<rect x="96" y="178" width="40" height="18" fill="#62fc78"/>
+</g>
+<text x="608" y="193" text-anchor="end" fill="#f6ecf8" >11.4%</text>
+<text x="692" y="118" text-anchor="end" fill="#44e9ee" >5</text>
+<text x="703" y="118" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="1253" y="118" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="720" y="103" width="16" height="18" fill="#689dff"/>
+<rect x="736" y="103" width="136" height="18" fill="#62fc78"/>
+<rect x="872" y="103" width="16" height="18" fill="#ff6373"/>
+</g>
+<text x="1248" y="118" text-anchor="end" fill="#f6ecf8" >32.5%</text>
+<text x="692" y="143" text-anchor="end" fill="#44e9ee" >6</text>
+<text x="703" y="143" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="1253" y="143" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="720" y="128" width="16" height="18" fill="#689dff"/>
+<rect x="736" y="128" width="344" height="18" fill="#62fc78"/>
+<rect x="1080" y="128" width="72" height="18" fill="#ff6373"/>
+</g>
+<text x="1248" y="143" text-anchor="end" fill="#f6ecf8" >84.4%</text>
+<text x="692" y="168" text-anchor="end" fill="#44e9ee" >7</text>
+<text x="703" y="168" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="1253" y="168" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="720" y="153" width="16" height="18" fill="#689dff"/>
+<rect x="736" y="153" width="168" height="18" fill="#62fc78"/>
+<rect x="904" y="153" width="24" height="18" fill="#ff6373"/>
+</g>
+<text x="1248" y="168" text-anchor="end" fill="#f6ecf8" >41.0%</text>
+<text x="692" y="193" text-anchor="end" fill="#44e9ee" >8</text>
+<text x="703" y="193" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="1253" y="193" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="720" y="178" width="16" height="18" fill="#689dff"/>
+<rect x="736" y="178" width="64" height="18" fill="#62fc78"/>
+</g>
+<text x="1248" y="193" text-anchor="end" fill="#f6ecf8" >15.7%</text>
+<text x="52" y="218" text-anchor="end" fill="#44e9ee" >Mem</text>
+<text x="63" y="218" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="613" y="218" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="80" y="203" width="232" height="18" fill="#62fc78"/>
+<rect x="312" y="203" width="24" height="18" fill="#689dff"/>
+<rect x="336" y="203" width="48" height="18" fill="#ffdf66"/>
+<rect x="384" y="203" width="32" height="18" fill="#ec86ff"/>
+</g>
+<text x="608" y="218" text-anchor="end" fill="#f6ecf8" >10.1G/15.6G</text>
+<text x="52" y="243" text-anchor="end" fill="#44e9ee" >Swp</text>
+<text x="63" y="243" text-anchor="start" fill="#eae5ea" >[</text>
+<text x="613" y="243" text-anchor="start" fill="#eae5ea" >]</text>
+<g mask="url(#stripes)">
+<rect x="80" y="228" width="16" height="18" fill="#ff6373"/>
+</g>
+<text x="608" y="243" text-anchor="end" fill="#f6ecf8" >56.0M/2.00G</text>
+<text x="663" y="218">Tasks: <tspan fill="#44e9ee">146</tspan>, <tspan fill="#62fc78">502 thr</tspan>, 108 kthr; <tspan fill="#62fc78">3 running</tspan></text>
+<text x="663" y="243">Load average: <tspan fill="white">2.58</tspan> <tspan fill="#44e9ee">2.31</tspan> <tspan fill="#44e9ee">1.98</tspan></text>
+<text x="663" y="268">Uptime: <tspan fill="#44e9ee">12 days, 04:38:12</tspan></text>
+<rect x="0" y="283" width="1280" height="25" fill="#62fc78"/>
+<rect x="593" y="283" width="86" height="25" fill="#44e9ee"/>
+<text x="65" y="302" text-anchor="end" fill="#25132b" >PID</text>
+<text x="238" y="302" text-anchor="end" fill="#25132b" >PRI</text>
+<text x="294" y="302" text-anchor="end" fill="#25132b" >NI</text>
+<text x="393" y="302" text-anchor="end" fill="#25132b" >VIRT</text>
+<text x="484" y="302" text-anchor="end" fill="#25132b" >RES</text>
+<text x="552" y="302" text-anchor="end" fill="#25132b" >SHR</text>
+<text x="583" y="302" text-anchor="end" fill="#25132b" >S</text>
+<text x="654" y="302" text-anchor="end" fill="#25132b" >CPU%</text>
+<text x="750" y="302" text-anchor="end" fill="#25132b" >MEM%</text>
+<text x="876" y="302" text-anchor="end" fill="#25132b" >TIME+</text>
+<text x="81" y="302" text-anchor="start" fill="#25132b" >USER</text>
+<text x="892" y="302" text-anchor="start" fill="#25132b" >Command</text>
+<path d="M661 292h12l-6 8z" fill="#241027"/>
+<rect x="0" y="309" width="1280" height="24" fill="#48dadc"/>
+<text x="65" y="328" text-anchor="end" fill="#25132b" >8874</text>
+<text x="238" y="328" text-anchor="end" fill="#25132b" >20</text>
+<text x="294" y="328" text-anchor="end" fill="#25132b" >0</text>
+<text x="393" y="328" text-anchor="end" fill="#25132b" >11.18G</text>
+<text x="484" y="328" text-anchor="end" fill="#25132b" >190M</text>
+<text x="552" y="328" text-anchor="end" fill="#25132b" >18M</text>
+<text x="583" y="328" text-anchor="end" fill="#25132b" >R</text>
+<text x="654" y="328" text-anchor="end" fill="#25132b" >72.6</text>
+<text x="750" y="328" text-anchor="end" fill="#25132b" >1.2</text>
+<text x="876" y="328" text-anchor="end" fill="#25132b" >57:06.76</text>
+<text x="81" y="328" text-anchor="start" fill="#25132b" >operator</text>
+<text x="892" y="328" text-anchor="start" fill="#25132b" >ffmpeg -i test.mkv -f null -</text>
+<text x="65" y="352" text-anchor="end" fill="white" >8738</text>
+<text x="238" y="352" text-anchor="end" fill="white" >20</text>
+<text x="294" y="352" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="352" text-anchor="end" fill="#ec86ff" >12.02G</text>
+<text x="484" y="352" text-anchor="end" fill="#44e9ee" >333M</text>
+<text x="552" y="352" text-anchor="end" fill="#44e9ee" >19M</text>
+<text x="583" y="352" text-anchor="end" fill="#62fc78" >R</text>
+<text x="654" y="352" text-anchor="end" fill="#62fc78" >43.7</text>
+<text x="750" y="352" text-anchor="end" fill="white" >2.1</text>
+<text x="876" y="352" text-anchor="end" fill="white" >12:16.60</text>
+<text x="81" y="352" text-anchor="start" fill="#f3e9ee" >runner</text>
+<text x="892" y="352" text-anchor="start" fill="#62fc78" >python3 /opt/jobs/worker.py</text>
+<text x="65" y="376" text-anchor="end" fill="white" >2657</text>
+<text x="238" y="376" text-anchor="end" fill="white" >20</text>
+<text x="294" y="376" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="376" text-anchor="end" fill="#ec86ff" >8.30G</text>
+<text x="484" y="376" text-anchor="end" fill="#44e9ee" >826M</text>
+<text x="552" y="376" text-anchor="end" fill="#44e9ee" >14M</text>
+<text x="583" y="376" text-anchor="end" fill="white" >S</text>
+<text x="654" y="376" text-anchor="end" fill="#62fc78" >37.4</text>
+<text x="750" y="376" text-anchor="end" fill="white" >5.2</text>
+<text x="876" y="376" text-anchor="end" fill="white" >77:10.01</text>
+<text x="81" y="376" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="376" text-anchor="start" fill="#f5ecf0" >gnome-shell</text>
+<text x="65" y="400" text-anchor="end" fill="white" >5749</text>
+<text x="238" y="400" text-anchor="end" fill="white" >20</text>
+<text x="294" y="400" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="400" text-anchor="end" fill="#ec86ff" >4.03G</text>
+<text x="484" y="400" text-anchor="end" fill="#44e9ee" >333M</text>
+<text x="552" y="400" text-anchor="end" fill="#44e9ee" >22M</text>
+<text x="583" y="400" text-anchor="end" fill="#62fc78" >R</text>
+<text x="654" y="400" text-anchor="end" fill="#62fc78" >34.3</text>
+<text x="750" y="400" text-anchor="end" fill="white" >2.1</text>
+<text x="876" y="400" text-anchor="end" fill="white" >55:16.82</text>
+<text x="81" y="400" text-anchor="start" fill="#f3e9ee" >runner</text>
+<text x="892" y="400" text-anchor="start" fill="#62fc78" >python3 /opt/jobs/worker.py</text>
+<text x="65" y="424" text-anchor="end" fill="white" >18459</text>
+<text x="238" y="424" text-anchor="end" fill="white" >20</text>
+<text x="294" y="424" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="424" text-anchor="end" fill="#ec86ff" >4.34G</text>
+<text x="484" y="424" text-anchor="end" fill="#44e9ee" >270M</text>
+<text x="552" y="424" text-anchor="end" fill="#44e9ee" >8M</text>
+<text x="583" y="424" text-anchor="end" fill="white" >S</text>
+<text x="654" y="424" text-anchor="end" fill="white" >28.7</text>
+<text x="750" y="424" text-anchor="end" fill="white" >1.7</text>
+<text x="876" y="424" text-anchor="end" fill="white" >8:18.76</text>
+<text x="81" y="424" text-anchor="start" fill="#aba0b6" >root</text>
+<text x="892" y="424" text-anchor="start" fill="#f5ecf0" >/usr/bin/dockerd -H fd://</text>
+<text x="65" y="448" text-anchor="end" fill="white" >7244</text>
+<text x="238" y="448" text-anchor="end" fill="white" >20</text>
+<text x="294" y="448" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="448" text-anchor="end" fill="#ec86ff" >12.50G</text>
+<text x="484" y="448" text-anchor="end" fill="#44e9ee" >508M</text>
+<text x="552" y="448" text-anchor="end" fill="#44e9ee" >23M</text>
+<text x="583" y="448" text-anchor="end" fill="white" >S</text>
+<text x="654" y="448" text-anchor="end" fill="white" >25.6</text>
+<text x="750" y="448" text-anchor="end" fill="white" >3.2</text>
+<text x="876" y="448" text-anchor="end" fill="white" >90:52.48</text>
+<text x="81" y="448" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="448" text-anchor="start" fill="#f5ecf0" >/usr/lib/firefox/firefox</text>
+<text x="65" y="472" text-anchor="end" fill="white" >21799</text>
+<text x="238" y="472" text-anchor="end" fill="white" >20</text>
+<text x="294" y="472" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="472" text-anchor="end" fill="#ec86ff" >6.57G</text>
+<text x="484" y="472" text-anchor="end" fill="#44e9ee" >143M</text>
+<text x="552" y="472" text-anchor="end" fill="#44e9ee" >18M</text>
+<text x="583" y="472" text-anchor="end" fill="white" >S</text>
+<text x="654" y="472" text-anchor="end" fill="white" >20.2</text>
+<text x="750" y="472" text-anchor="end" fill="white" >0.9</text>
+<text x="876" y="472" text-anchor="end" fill="white" >81:56.64</text>
+<text x="81" y="472" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="472" text-anchor="start" fill="#f5ecf0" >/usr/bin/Xwayland :0</text>
+<text x="65" y="496" text-anchor="end" fill="white" >21978</text>
+<text x="238" y="496" text-anchor="end" fill="white" >20</text>
+<text x="294" y="496" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="496" text-anchor="end" fill="#ec86ff" >2.12G</text>
+<text x="484" y="496" text-anchor="end" fill="#44e9ee" >127M</text>
+<text x="552" y="496" text-anchor="end" fill="#44e9ee" >12M</text>
+<text x="583" y="496" text-anchor="end" fill="white" >S</text>
+<text x="654" y="496" text-anchor="end" fill="white" >17.9</text>
+<text x="750" y="496" text-anchor="end" fill="white" >0.8</text>
+<text x="876" y="496" text-anchor="end" fill="white" >89:33.69</text>
+<text x="81" y="496" text-anchor="start" fill="#aba0b6" >root</text>
+<text x="892" y="496" text-anchor="start" fill="#f5ecf0" >/usr/sbin/tailscaled</text>
+<text x="65" y="520" text-anchor="end" fill="white" >15333</text>
+<text x="238" y="520" text-anchor="end" fill="white" >20</text>
+<text x="294" y="520" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="520" text-anchor="end" fill="#ec86ff" >9.24G</text>
+<text x="484" y="520" text-anchor="end" fill="#44e9ee" >222M</text>
+<text x="552" y="520" text-anchor="end" fill="#44e9ee" >5M</text>
+<text x="583" y="520" text-anchor="end" fill="white" >S</text>
+<text x="654" y="520" text-anchor="end" fill="white" >16.2</text>
+<text x="750" y="520" text-anchor="end" fill="white" >1.4</text>
+<text x="876" y="520" text-anchor="end" fill="white" >30:05.93</text>
+<text x="81" y="520" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="520" text-anchor="start" fill="#62fc78" >/usr/lib/firefox/firefox</text>
+<text x="65" y="544" text-anchor="end" fill="white" >20355</text>
+<text x="238" y="544" text-anchor="end" fill="white" >20</text>
+<text x="294" y="544" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="544" text-anchor="end" fill="#ec86ff" >2.93G</text>
+<text x="484" y="544" text-anchor="end" fill="#44e9ee" >174M</text>
+<text x="552" y="544" text-anchor="end" fill="#44e9ee" >22M</text>
+<text x="583" y="544" text-anchor="end" fill="white" >S</text>
+<text x="654" y="544" text-anchor="end" fill="white" >11.2</text>
+<text x="750" y="544" text-anchor="end" fill="white" >1.1</text>
+<text x="876" y="544" text-anchor="end" fill="white" >48:06.86</text>
+<text x="81" y="544" text-anchor="start" fill="#f3e9ee" >postgres</text>
+<text x="892" y="544" text-anchor="start" fill="#62fc78" >postgres: checkpointer</text>
+<text x="65" y="568" text-anchor="end" fill="white" >2334</text>
+<text x="238" y="568" text-anchor="end" fill="white" >20</text>
+<text x="294" y="568" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="568" text-anchor="end" fill="#ec86ff" >7.34G</text>
+<text x="484" y="568" text-anchor="end" fill="#44e9ee" >79M</text>
+<text x="552" y="568" text-anchor="end" fill="#44e9ee" >24M</text>
+<text x="583" y="568" text-anchor="end" fill="white" >S</text>
+<text x="654" y="568" text-anchor="end" fill="white" >10.3</text>
+<text x="750" y="568" text-anchor="end" fill="white" >0.5</text>
+<text x="876" y="568" text-anchor="end" fill="white" >93:09.21</text>
+<text x="81" y="568" text-anchor="start" fill="#aba0b6" >root</text>
+<text x="892" y="568" text-anchor="start" fill="#62fc78" >/usr/bin/containerd</text>
+<text x="65" y="592" text-anchor="end" fill="white" >15944</text>
+<text x="238" y="592" text-anchor="end" fill="white" >20</text>
+<text x="294" y="592" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="592" text-anchor="end" fill="#ec86ff" >11.84G</text>
+<text x="484" y="592" text-anchor="end" fill="#44e9ee" >111M</text>
+<text x="552" y="592" text-anchor="end" fill="#44e9ee" >8M</text>
+<text x="583" y="592" text-anchor="end" fill="white" >S</text>
+<text x="654" y="592" text-anchor="end" fill="white" >8.6</text>
+<text x="750" y="592" text-anchor="end" fill="white" >0.7</text>
+<text x="876" y="592" text-anchor="end" fill="white" >58:14.17</text>
+<text x="81" y="592" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="592" text-anchor="start" fill="#f5ecf0" >/usr/bin/gnome-terminal-server</text>
+<text x="65" y="616" text-anchor="end" fill="white" >18984</text>
+<text x="238" y="616" text-anchor="end" fill="white" >20</text>
+<text x="294" y="616" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="616" text-anchor="end" fill="#ec86ff" >4.30G</text>
+<text x="484" y="616" text-anchor="end" fill="#44e9ee" >15M</text>
+<text x="552" y="616" text-anchor="end" fill="#44e9ee" >9M</text>
+<text x="583" y="616" text-anchor="end" fill="white" >S</text>
+<text x="654" y="616" text-anchor="end" fill="white" >5.2</text>
+<text x="750" y="616" text-anchor="end" fill="white" >0.1</text>
+<text x="876" y="616" text-anchor="end" fill="white" >3:24.44</text>
+<text x="81" y="616" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="616" text-anchor="start" fill="#62fc78" >/usr/bin/pipewire</text>
+<text x="65" y="640" text-anchor="end" fill="white" >4960</text>
+<text x="238" y="640" text-anchor="end" fill="white" >20</text>
+<text x="294" y="640" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="640" text-anchor="end" fill="#ec86ff" >9.33G</text>
+<text x="484" y="640" text-anchor="end" fill="#44e9ee" >31M</text>
+<text x="552" y="640" text-anchor="end" fill="#44e9ee" >8M</text>
+<text x="583" y="640" text-anchor="end" fill="white" >S</text>
+<text x="654" y="640" text-anchor="end" fill="white" >2.9</text>
+<text x="750" y="640" text-anchor="end" fill="white" >0.2</text>
+<text x="876" y="640" text-anchor="end" fill="white" >46:53.53</text>
+<text x="81" y="640" text-anchor="start" fill="#aba0b6" >root</text>
+<text x="892" y="640" text-anchor="start" fill="#f5ecf0" >/usr/bin/systemd-journald</text>
+<text x="65" y="664" text-anchor="end" fill="white" >6552</text>
+<text x="238" y="664" text-anchor="end" fill="white" >20</text>
+<text x="294" y="664" text-anchor="end" fill="#e6d5de" >0</text>
+<text x="393" y="664" text-anchor="end" fill="#ec86ff" >1.82G</text>
+<text x="484" y="664" text-anchor="end" fill="#44e9ee" >15M</text>
+<text x="552" y="664" text-anchor="end" fill="#44e9ee" >14M</text>
+<text x="583" y="664" text-anchor="end" fill="white" >S</text>
+<text x="654" y="664" text-anchor="end" fill="white" >1.8</text>
+<text x="750" y="664" text-anchor="end" fill="white" >0.1</text>
+<text x="876" y="664" text-anchor="end" fill="white" >91:44.09</text>
+<text x="81" y="664" text-anchor="start" fill="#f3e9ee" >operator</text>
+<text x="892" y="664" text-anchor="start" fill="#f5ecf0" >htop</text>
+<text x="1" y="714" text-anchor="start" fill="#eae5ea" >F1</text>
+<rect x="28" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="32" y="714" text-anchor="start" fill="#25132b" >Help</text>
+<text x="129" y="714" text-anchor="start" fill="#eae5ea" >F2</text>
+<rect x="156" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="160" y="714" text-anchor="start" fill="#25132b" >Setup</text>
+<text x="257" y="714" text-anchor="start" fill="#eae5ea" >F3</text>
+<rect x="284" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="288" y="714" text-anchor="start" fill="#25132b" >Search</text>
+<text x="385" y="714" text-anchor="start" fill="#eae5ea" >F4</text>
+<rect x="412" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="416" y="714" text-anchor="start" fill="#25132b" >Filter</text>
+<text x="513" y="714" text-anchor="start" fill="#eae5ea" >F5</text>
+<rect x="540" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="544" y="714" text-anchor="start" fill="#25132b" >Tree</text>
+<text x="641" y="714" text-anchor="start" fill="#eae5ea" >F6</text>
+<rect x="668" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="672" y="714" text-anchor="start" fill="#25132b" >SortBy</text>
+<text x="769" y="714" text-anchor="start" fill="#eae5ea" >F7</text>
+<rect x="796" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="800" y="714" text-anchor="start" fill="#25132b" >Nice -</text>
+<text x="897" y="714" text-anchor="start" fill="#eae5ea" >F8</text>
+<rect x="924" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="928" y="714" text-anchor="start" fill="#25132b" >Nice +</text>
+<text x="1025" y="714" text-anchor="start" fill="#eae5ea" >F9</text>
+<rect x="1052" y="693" width="100" height="27" fill="#44e9ee"/>
+<text x="1056" y="714" text-anchor="start" fill="#25132b" >Kill</text>
+<text x="1153" y="714" text-anchor="start" fill="#eae5ea" >F10</text>
+<rect x="1190" y="693" width="90" height="27" fill="#44e9ee"/>
+<text x="1194" y="714" text-anchor="start" fill="#25132b" >Quit</text>
+</g></svg>

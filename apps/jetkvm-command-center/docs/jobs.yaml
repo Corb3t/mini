@@ -1,0 +1,72 @@
+base_url: http://127.0.0.1:7890/
+jobs:
+  - id: desktop-open-console-and-shortcuts
+    says: Select a KVM on desktop, open its KVM Console, and launch Keyboard Shortcuts
+    width: desktop
+    start: "?data=ideal"
+    steps:
+      - tap: '[data-unit="alex"]'
+      - tap: '.actions .primary:visible'
+      - tap: '.console-actions button:has-text("Shortcuts")'
+    budget: { taps: 3, scrolls: 0 }
+    done:
+      - visible: "dialog.keys"
+      - text: "Type clipboard via USB HID"
+
+  - id: desktop-quick-switch-search
+    says: Switch to Quick Switch and filter KVMs by hostname or OS
+    width: desktop
+    start: "?data=ideal"
+    steps:
+      - tap: 'button[aria-label="Quick Switch"]'
+      - type: { into: "#search", text: "Unraid", clear: true }
+    budget: { taps: 2, scrolls: 0, words: 1 }
+    done:
+      - visible: '[data-unit="alex"]'
+      - text: "Alexandria"
+
+  - id: desktop-toggle-compact-twin
+    says: Toggle between Expanded WebUI and Compact 620px macOS menubar twin layout
+    width: desktop
+    start: "?data=ideal&layout=wide"
+    steps:
+      - tap: 'button[data-action="toggle-layout"]'
+    budget: { taps: 1, scrolls: 0 }
+    done:
+      - url_matches: "layout=compact"
+      - eval: "document.documentElement.dataset.layout === 'compact'"
+
+  - id: desktop-inspect-lcd-pages
+    says: Open the physical JetKVM display inspector and switch on-device LCD screen
+    width: desktop
+    start: "?data=ideal"
+    steps:
+      - tap: '.tools .lcd-pill:visible'
+      - tap: 'dialog.lcd .lcd-filter button:has-text("Video")'
+    budget: { taps: 2, scrolls: 0 }
+    done:
+      - visible: "dialog.lcd"
+      - eval: "document.querySelector('dialog.lcd .lcd-filter button[aria-pressed=\"true\"]')?.textContent.trim() === 'Video'"
+
+  - id: phone-select-and-recover-no-hdmi
+    says: Select a No HDMI host on a phone and trigger USB HID wake recovery
+    width: phone
+    start: "?data=edge"
+    steps:
+      - tap: '[data-unit="build"]'
+      - tap: '.actions .primary:visible'
+    budget: { taps: 2, scrolls: 2 }
+    done:
+      - text: "Builder"
+
+  - id: phone-review-mcp-activity
+    says: Open MCP activity on a phone and filter audit events to AI Agents
+    width: phone
+    start: "?data=edge"
+    steps:
+      - tap: 'footer .foot-link'
+      - tap: '.mini-filter button:has-text("AI Agents")'
+    budget: { taps: 2, scrolls: 1 }
+    done:
+      - visible: ".agents-page"
+      - eval: "document.querySelector('.mini-filter button[aria-pressed=\"true\"]')?.textContent.trim() === 'AI Agents'"

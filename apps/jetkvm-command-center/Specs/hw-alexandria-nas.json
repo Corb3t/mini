@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#23262C", "#4A515C", "#34C759"],
+  "prompt": "Studio product photograph of a matte charcoal black cube NAS storage server tower in three-quarter front elevation, exactly eight identical hot-swap hard drive bays arranged in two columns of four evenly spaced horizontal trays with small subtle latch handles and tiny green LED dots along the front bezel, chamfered dark aluminum front frame, centered with generous margin on a plain pure white seamless backdrop, crisp studio rim light, no text, no logos, no markings",
+  "name": "hw-alexandria-nas",
+  "out": "apps/jetkvm-command-center/Art"
+}

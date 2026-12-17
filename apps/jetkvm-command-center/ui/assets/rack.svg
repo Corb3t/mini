@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 124" width="320" height="248">
+<defs>
+<linearGradient id="top" x2=".8" y2="1"><stop stop-color="#a6acb2"/><stop offset="1" stop-color="#414652"/></linearGradient>
+<linearGradient id="face" x2="0" y2="1"><stop stop-color="#555967"/><stop offset="1" stop-color="#171922"/></linearGradient>
+<pattern id="tray" patternUnits="userSpaceOnUse" width="22" height="21"><rect width="20" height="20" rx="2" fill="#101318"/><path d="M2 2h16v14H2Z" fill="url(#face)"/><path d="M4 6h12m-12 3h12" stroke="#000"/><circle cx="6" cy="14" r="1.4" fill="#ff9a33"/></pattern>
+</defs>
+<ellipse cx="80" cy="98" rx="68" ry="11" fill="#0003"/>
+<g transform="translate(0 0)"><path fill="#272b33" d="M5 32 115 19l39 13v27L44 77 5 59Z"/>
+<path fill="url(#top)" d="M5 32 115 19l39 13L44 50Z"/>
+<g transform="matrix(1 -.16 0 1 44 50)"><rect width="110" height="27" fill="url(#face)"/><rect x="0" y="0" width="88" height="20" transform="translate(4 4)" fill="url(#tray)"/><circle cx="100" cy="8" r="2" fill="#67eaba"/><path d="M96 15h8m-8 5h8" stroke="#000" stroke-width="2"/></g></g><g transform="translate(0 29)"><path fill="#272b33" d="M5 32 115 19l39 13v27L44 77 5 59Z"/>
+<path fill="url(#top)" d="M5 32 115 19l39 13L44 50Z"/>
+<g transform="matrix(1 -.16 0 1 44 50)"><rect width="110" height="27" fill="url(#face)"/><rect x="0" y="0" width="88" height="20" transform="translate(4 4)" fill="url(#tray)"/><circle cx="100" cy="8" r="2" fill="#67eaba"/><path d="M96 15h8m-8 5h8" stroke="#000" stroke-width="2"/></g></g>
+</svg>

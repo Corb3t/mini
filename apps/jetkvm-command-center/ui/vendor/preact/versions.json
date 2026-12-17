@@ -1,0 +1,23 @@
+{
+  "vendored": "2026-11-19",
+  "source": "registry.npmjs.org",
+  "packages": {
+    "preact": "11.2.0",
+    "htm": "3.1.1",
+    "@preact/signals": "2.11.4",
+    "@preact/signals-core": "1.14.5",
+    "preact-iso": "2.12.2"
+  },
+  "sha256": {
+    "hooks.mjs": "86c7aecddbc493912b55a803b8f7709042e5d6aaa27f1ad85bcbb5cf34d18084",
+    "htm-preact.mjs": "b3f51db71c12eabba61819feb74ace7cadc2744af41866c3fcad2ab960415746",
+    "htm.mjs": "ab33dd3f38059b9be4d5f5350128eefb2356639c4e0bbe9d9e8b3ba75847e9e4",
+    "preact-iso/hydrate.js": "31c43228523a9c87b047030002ed66207219f364ef6e634aac2f26e1d1ed90bc",
+    "preact-iso/index.js": "55b5e2846cd76d98f7297666242d4f2e406d02f12a5d502098ac2887b8650742",
+    "preact-iso/lazy.js": "576de691f5ed991457389e0063b72b3d18426394399d7451fac9bbb6b4e65885",
+    "preact-iso/router.js": "d05b9029fb2c73a1ed52b5d5f2f137f19ce82bf78ea37db70bfd9d94e7c3206b",
+    "preact.mjs": "225d7a773766e6fb2cfcc45274fe41d2059f5782f3f2c4569aa5132a2d3a2902",
+    "signals-core.mjs": "147cdbe5e0e6e9cb35a27f2d4f496f8ba0fbd6beedf9e683e0297a976773b724",
+    "signals.mjs": "65ce40b5f95c226c2bb988bc01c1c3beab802d232f18d5d1b92773de1f21866f"
+  }
+}

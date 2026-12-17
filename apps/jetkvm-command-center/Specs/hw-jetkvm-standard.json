@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#262A30", "#68707C", "#0F1217"],
+  "prompt": "Studio product photograph of a compact rectangular dark gunmetal CNC zinc hardware KVM box in three-quarter elevated view, chamfered metallic enclosure with a slightly taller vertical dark glass touchscreen panel mounted flush on top, minimal industrial server hardware aesthetic, centered with generous margin on a plain pure white seamless backdrop, even studio lighting, no text, no logos, no cables",
+  "name": "hw-jetkvm-standard",
+  "out": "apps/jetkvm-command-center/Art"
+}

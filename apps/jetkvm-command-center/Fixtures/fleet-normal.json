@@ -1,0 +1,247 @@
+{
+  "scenarioId": "fleet-normal",
+  "scenarioTitle": "Normal Fleet (4 Hosts)",
+  "simulatedNotice": "Simulated Tailnet · Local demo data only",
+  "tailnet": {
+    "tailnetName": "dog-basilisk.ts.net",
+    "connected": true,
+    "magicDNSHealthy": true,
+    "activeDirectCount": 4,
+    "activeDERPCount": 0,
+    "exitNode": null,
+    "note": null
+  },
+  "hosts": [
+    {
+      "id": "mac-mini",
+      "name": "Mac mini M4",
+      "subtitle": "Xcode Runner & Build Host",
+      "os": "macOS",
+      "hardwareArt": "hw-mac-mini-m4",
+      "groupTag": "Desk",
+      "jetkvmModel": "miniEthernet",
+      "firmwareVersion": "0.4.8-p4",
+      "serialNumber": "JKM-P4-8821A",
+      "tailscaleIP": "100.84.12.14",
+      "magicDNS": "mac-mini.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.42",
+      "macAddress": "DC:A6:32:9F:14:0E",
+      "sshUser": "corbet",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 3,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 0,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": 38,
+        "memoryPercent": 61,
+        "storageSummary": "512 GB · 64% used",
+        "uptimeLabel": "14d 06h",
+        "videoMode": "1080p30",
+        "fps": 30,
+        "bitrateMbps": 3.4,
+        "deviceTempC": 41,
+        "activeWebSessions": 2,
+        "latencyHistoryMs": [3, 4, 3, 2, 3, 4, 3, 3, 2, 3, 3, 4]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.14:41641", "state": "selected", "detail": "WireGuard peer handshake 18s ago", "latencyMs": 3 },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.42:443", "state": "standby", "detail": "Same L2 subnet reachable", "latencyMs": 1 },
+        { "id": "t3", "name": "Tailscale DERP (ord)", "endpoint": "derp-ord.tailscale.com", "state": "skipped", "detail": "Direct path active", "latencyMs": 28 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-mac-1", "filename": "macos-recovery-27.img", "sizeLabel": "1.8 GB", "sourceLabel": "TF Card", "isMounted": false },
+        { "id": "vm-mac-2", "filename": "ubuntu-24.04.2-arm64.iso", "sizeLabel": "2.6 GB", "sourceLabel": "TF Card", "isMounted": false }
+      ]
+    },
+    {
+      "id": "alexandria",
+      "name": "Alexandria",
+      "subtitle": "Unraid NAS & Docker Host",
+      "os": "unraid",
+      "hardwareArt": "hw-alexandria-nas",
+      "groupTag": "Rack",
+      "jetkvmModel": "standardPoE",
+      "firmwareVersion": "0.5.3-rv",
+      "serialNumber": "JKV-POE-4019C",
+      "tailscaleIP": "100.84.12.20",
+      "magicDNS": "alexandria.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.10",
+      "macAddress": "70:B3:D5:18:44:C2",
+      "sshUser": "root",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 2,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 0,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": 24,
+        "memoryPercent": 72,
+        "storageSummary": "64 TB Array · 68% used",
+        "uptimeLabel": "41d 18h",
+        "videoMode": "1080p60",
+        "fps": 60,
+        "bitrateMbps": 4.8,
+        "deviceTempC": 38,
+        "activeWebSessions": 1,
+        "latencyHistoryMs": [2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 3, 2]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.20:41641", "state": "selected", "detail": "WireGuard peer handshake 9s ago", "latencyMs": 2 },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.10:443", "state": "standby", "detail": "PoE switch port 4 · 100 Mbps", "latencyMs": 1 },
+        { "id": "t3", "name": "Tailscale DERP (ord)", "endpoint": "derp-ord.tailscale.com", "state": "skipped", "detail": "Direct path active", "latencyMs": 26 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-alx-1", "filename": "unraid-7.0.1-usb-rescue.img", "sizeLabel": "820 MB", "sourceLabel": "Internal eMMC", "isMounted": false },
+        { "id": "vm-alx-2", "filename": "memtest86-pro-11.iso", "sizeLabel": "148 MB", "sourceLabel": "Internal eMMC", "isMounted": false }
+      ]
+    },
+    {
+      "id": "win11-workstation",
+      "name": "Windows 11 Desktop",
+      "subtitle": "CAD, CUDA & Local Lab",
+      "os": "windows11",
+      "hardwareArt": "hw-win11-desktop",
+      "groupTag": "Desk",
+      "jetkvmModel": "standard",
+      "firmwareVersion": "0.5.3-rv",
+      "serialNumber": "JKV-STD-5190F",
+      "tailscaleIP": "100.84.12.31",
+      "magicDNS": "win11-desk.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.55",
+      "macAddress": "70:B3:D5:19:77:8A",
+      "sshUser": "corbet",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 6,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 0,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": 47,
+        "memoryPercent": 54,
+        "storageSummary": "2 TB NVMe · 49% used",
+        "uptimeLabel": "3d 11h",
+        "videoMode": "1080p60",
+        "fps": 60,
+        "bitrateMbps": 5.2,
+        "deviceTempC": 43,
+        "activeWebSessions": 1,
+        "latencyHistoryMs": [5, 6, 7, 6, 5, 6, 6, 7, 6, 5, 6, 6]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.31:41641", "state": "selected", "detail": "WireGuard peer handshake 22s ago", "latencyMs": 6 },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.55:443", "state": "standby", "detail": "Reachable on local VLAN", "latencyMs": 2 },
+        { "id": "t3", "name": "Tailscale DERP (nyc)", "endpoint": "derp-nyc.tailscale.com", "state": "skipped", "detail": "Direct path active", "latencyMs": 32 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-win-1", "filename": "win11-24h2-pe-recovery.iso", "sizeLabel": "4.9 GB", "sourceLabel": "microSD", "isMounted": false },
+        { "id": "vm-win-2", "filename": "virtio-win-0.1.266.iso", "sizeLabel": "708 MB", "sourceLabel": "microSD", "isMounted": true }
+      ]
+    },
+    {
+      "id": "pve-cluster-01",
+      "name": "Proxmox VE 01",
+      "subtitle": "Virtualization Node · 9 VMs",
+      "os": "proxmox",
+      "hardwareArt": "hw-proxmox-rack",
+      "groupTag": "Rack",
+      "jetkvmModel": "miniWiFi",
+      "firmwareVersion": "0.4.8-p4",
+      "serialNumber": "JKM-W-9341B",
+      "tailscaleIP": "100.84.12.40",
+      "magicDNS": "pve-01.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.12",
+      "macAddress": "DC:A6:32:A1:08:71",
+      "sshUser": "root",
+      "sshPort": 22,
+      "sshReachable": true,
+      "routeKind": "tailscaleDirect",
+      "derpRegion": null,
+      "latencyMs": 11,
+      "signal": "locked",
+      "usb": "connected",
+      "lastFrameSecondsAgo": 1,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": 31,
+        "memoryPercent": 68,
+        "storageSummary": "ZFS Mirror · 1.4 TB free",
+        "uptimeLabel": "62d 04h",
+        "videoMode": "720p60",
+        "fps": 60,
+        "bitrateMbps": 2.1,
+        "deviceTempC": 44,
+        "activeWebSessions": 1,
+        "latencyHistoryMs": [10, 12, 11, 10, 13, 11, 11, 10, 12, 11, 10, 11]
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.40:41641", "state": "selected", "detail": "Wi-Fi 6 (5 GHz · -54 dBm)", "latencyMs": 11 },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.12:443", "state": "standby", "detail": "Reachable on rack WLAN", "latencyMs": 4 },
+        { "id": "t3", "name": "Tailscale DERP (ord)", "endpoint": "derp-ord.tailscale.com", "state": "skipped", "detail": "Direct path active", "latencyMs": 29 }
+      ],
+      "virtualMedia": [
+        { "id": "vm-pve-1", "filename": "proxmox-ve_8.3-1.iso", "sizeLabel": "1.5 GB", "sourceLabel": "TF Card", "isMounted": false },
+        { "id": "vm-pve-2", "filename": "debian-12.9-netinst.iso", "sizeLabel": "630 MB", "sourceLabel": "TF Card", "isMounted": false }
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "id": "mcp-antigravity-mac",
+      "agentName": "Antigravity · Gemini 4",
+      "modelLabel": "jetkvm_mac-mini MCP",
+      "hostId": "mac-mini",
+      "hostName": "Mac mini M4",
+      "permission": "hidControl",
+      "requestsPerSecond": 1.2,
+      "lastAction": "zoom(x: 420, y: 185, scale: 2x)",
+      "pendingRequestSummary": null,
+      "pendingActionCommand": null,
+      "cursorX": 0.62,
+      "cursorY": 0.44
+    },
+    {
+      "id": "mcp-claude-alx",
+      "agentName": "Claude Code · ops-audit",
+      "modelLabel": "jetkvm_alexandria MCP",
+      "hostId": "alexandria",
+      "hostName": "Alexandria",
+      "permission": "readOnly",
+      "requestsPerSecond": 0.3,
+      "lastAction": "screenshot(region: array_status)",
+      "pendingRequestSummary": null,
+      "pendingActionCommand": null,
+      "cursorX": 0.34,
+      "cursorY": 0.56
+    }
+  ],
+  "auditLog": [
+    { "id": "ev-1", "hostId": "mac-mini", "hostName": "Mac mini M4", "actorKind": "agent", "actorName": "Antigravity · Gemini 4", "action": "zoom", "detail": "Inspected Xcode build output pane (region 420,185)", "secondsAgo": 8, "severity": "ok" },
+    { "id": "ev-2", "hostId": "alexandria", "hostName": "Alexandria", "actorKind": "agent", "actorName": "Claude Code · ops-audit", "action": "screenshot", "detail": "Captured parity sync progress (99.4%)", "secondsAgo": 24, "severity": "ok" },
+    { "id": "ev-3", "hostId": "win11-workstation", "hostName": "Windows 11 Desktop", "actorKind": "person", "actorName": "Corbet", "action": "virtual_media.mount", "detail": "Mounted virtio-win-0.1.266.iso via microSD", "secondsAgo": 140, "severity": "ok" },
+    { "id": "ev-4", "hostId": "pve-cluster-01", "hostName": "Proxmox VE 01", "actorKind": "person", "actorName": "Corbet", "action": "ssh.launch", "detail": "Opened Terminal SSH session to pve-01.dog-basilisk.ts.net", "secondsAgo": 320, "severity": "ok" }
+  ],
+  "discoveredDevices": [
+    {
+      "id": "disc-lab-mini",
+      "name": "JetKVM Mini Lab Bench",
+      "model": "miniWiFi",
+      "tailscaleIP": "100.84.12.77",
+      "bonjourName": "jetkvm-mini-lab.local",
+      "firmwareVersion": "0.4.8-p4",
+      "claimed": false
+    }
+  ]
+}

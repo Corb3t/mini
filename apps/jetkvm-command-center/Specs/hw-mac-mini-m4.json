@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#D8DCE2", "#2B2F36", "#F2F4F7"],
+  "prompt": "Studio product photograph of a compact bead-blasted silver anodized aluminum square mini desktop computer in three-quarter front elevation, smooth blank flat top, two distinct narrow USB-C slots and one small round audio jack on the lower front face, recessed dark circular base foot, tiny soft white power LED, centered with generous margin on a plain pure white seamless backdrop, even diffused studio lighting, no text, no logos, no cables",
+  "name": "hw-mac-mini-m4",
+  "out": "apps/jetkvm-command-center/Art"
+}

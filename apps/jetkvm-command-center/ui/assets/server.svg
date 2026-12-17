@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="Simulated virtualization server console showing selected host activity">
+<title>Virtualization console · simulated host statistics</title>
+<defs>
+  <g id="vm">
+    <rect width="17" height="12" y="1" fill="none" rx="1" stroke="#35424c" stroke-width="1.6"/>
+    <path d="M8 13v4m-5 0h11" fill="none" stroke="#35424c" stroke-width="2"/>
+    <path d="M10 4v11l10-5.5z" stroke="white" stroke-width="1.2" fill="#2ca354"/>
+  </g>
+  <g id="disc" fill="#44525e"><ellipse cx="9" cy="3" rx="8" ry="3"/><path d="M1 5q8 5 16 0v4q-8 5-16 0z M1 11q8 5 16 0v4q-8 5-16 0z"/></g>
+  <g id="server">
+    <rect width="18" height="17" rx="2" fill="#394656"/>
+    <path d="M3 4h9M3 8h9M3 12h9" stroke="white" stroke-width="1.5"/>
+    <circle cx="15" cy="12" r="6" fill="#2aa34b" stroke="white" stroke-width="1"/><path d="M12 12l2 2 4-4" stroke="white" fill="none" stroke-width="1.5"/>
+  </g>
+  <g id="cluster">
+    <path d="M4 11V8h14v4 M11 8V4" stroke="#3c4550" stroke-width="2" fill="none"/>
+    <path d="M7 0h8v6H7z M0 11h8v6H0z M14 11h8v6h-8z" fill="#3c4550"/>
+  </g>
+</defs>
+<rect width="1280" height="720" fill="#f3f4f6"/>
+<g font-family="Helvetica Neue, Arial, sans-serif" font-size="15" fill="#26313a">
+<rect x="0" y="0" width="1280" height="50" fill="#fafafa" stroke="none" rx="0"/>
+<path d="M0 50L1280 50" stroke="#b5c0ca" stroke-width="1"/>
+<text x="14" y="35" text-anchor="start" font-size="29" font-weight="900" fill="#30353b">PROXMOX</text>
+<text x="171" y="33" text-anchor="start" font-size="18" font-weight="500" fill="#465260">Virtual Environment</text>
+<rect x="373" y="10" width="194" height="30" fill="#fff" stroke="#bac3cc" rx="3"/>
+<text x="384" y="30" text-anchor="start" font-size="15" font-weight="400" fill="#6c7680">Search</text>
+<g stroke="#677481" stroke-width="2" fill="none"><circle cx="548" cy="23" r="6"/><path d="M552 27l6 6"/></g>
+<rect x="690" y="10" width="140" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="760" y="30" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">Documentation</text>
+<rect x="839" y="10" width="124" height="30" fill="#307eb7" stroke="#307eb7" rx="3"/>
+<text x="901" y="30" text-anchor="middle" font-size="14" font-weight="500" fill="white">+  Create VM</text>
+<rect x="972" y="10" width="120" height="30" fill="#307eb7" stroke="#307eb7" rx="3"/>
+<text x="1032" y="30" text-anchor="middle" font-size="14" font-weight="500" fill="white">+  Create CT</text>
+<rect x="1101" y="10" width="166" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="1177" y="30" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">operator@pve</text>
+<path d="M1248 23h10l-5 5z" fill="#42484c"/>
+<rect x="0" y="51" width="242" height="503" fill="#fdfdfd" stroke="#c6cbd2" rx="0"/>
+<rect x="0" y="51" width="242" height="42" fill="#edf0f2" stroke="none" rx="0"/>
+<rect x="8" y="57" width="226" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="114" y="77" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">Server View</text>
+<path d="M215 70h10l-5 5z" fill="#42484c"/>
+<path d="M0 93L242 93" stroke="#d5dbe0" stroke-width="1"/>
+<path d="M11 110h10l-5 7z" fill="#4c5865"/>
+<use href="#cluster" x="28" y="105"/>
+<text x="57" y="120" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">Datacenter</text>
+<rect x="1" y="131" width="240" height="32" fill="#c7e4fb" stroke="none" rx="0"/>
+<path d="M30 144h10l-5 7z" fill="#4c5865"/>
+<use href="#server" x="48" y="138"/>
+<text x="77" y="153" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">pve-01</text>
+<use href="#vm" x="69" y="174"/>
+<text x="97" y="188" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">100 (debian)</text>
+<use href="#vm" x="69" y="205"/>
+<text x="97" y="219" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">101 (ubuntu)</text>
+<use href="#vm" x="69" y="236"/>
+<text x="97" y="250" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">102 (homebridge)</text>
+<use href="#vm" x="69" y="267"/>
+<text x="97" y="281" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">103 (media)</text>
+<use href="#vm" x="69" y="298"/>
+<text x="97" y="312" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">104 (dns)</text>
+<use href="#vm" x="69" y="329"/>
+<text x="97" y="343" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">105 (backup)</text>
+<use href="#disc" x="69" y="360"/>
+<text x="97" y="374" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">local (pve-01)</text>
+<use href="#disc" x="69" y="391"/>
+<text x="97" y="405" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">local-lvm (pve-01)</text>
+<use href="#disc" x="69" y="422"/>
+<text x="97" y="436" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">pool-ssd (pve-01)</text>
+<path d="M31 458v10l7-5z" fill="#4c5865"/>
+<use href="#server" x="48" y="454"/>
+<text x="77" y="468" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">pve-02</text>
+<path d="M31 491v10l7-5z" fill="#4c5865"/>
+<use href="#server" x="48" y="487"/>
+<text x="77" y="501" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">pve-03</text>
+<rect x="247" y="51" width="1033" height="42" fill="#e9ecef" stroke="#bcc6ce" rx="0"/>
+<text x="261" y="79" text-anchor="start" font-size="17" font-weight="600" fill="#26313a">Node ‘pve-01’</text>
+<rect x="834" y="57" width="91" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="879" y="77" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">Reboot</text>
+<rect x="934" y="57" width="131" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="999" y="77" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">Shutdown</text>
+<rect x="1074" y="57" width="86" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="1110" y="77" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">Shell</text>
+<path d="M1141 70h10l-5 5z" fill="#42484c"/>
+<rect x="1169" y="57" width="98" height="30" fill="#fff" stroke="#c3cbd2" rx="3"/>
+<text x="1218" y="77" text-anchor="middle" font-size="14" font-weight="500" fill="#253340">Help</text>
+<rect x="247" y="93" width="168" height="461" fill="#f4f6f7" stroke="#c6cbd2" rx="0"/>
+<text x="269" y="116" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">⌕</text>
+<text x="287" y="116" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Search</text>
+<rect x="248" y="129" width="166" height="35" fill="#3584ba" stroke="none" rx="0"/>
+<rect x="260" y="146" width="4" height="7" fill="white" stroke="none" rx="0"/>
+<rect x="266" y="136" width="4" height="17" fill="white" stroke="none" rx="0"/>
+<rect x="272" y="141" width="4" height="12" fill="white" stroke="none" rx="0"/>
+<text x="287" y="152" text-anchor="start" font-size="15" font-weight="400" fill="white">Summary</text>
+<text x="269" y="188" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">▤</text>
+<text x="287" y="188" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Notes</text>
+<text x="269" y="224" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">❯_</text>
+<text x="287" y="224" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Shell</text>
+<text x="269" y="260" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">⚙︎</text>
+<text x="287" y="260" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">System</text>
+<path d="M394 250v10l7-5z" fill="#4c5865"/>
+<text x="269" y="296" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">⟳</text>
+<text x="287" y="296" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Updates</text>
+<path d="M394 286v10l7-5z" fill="#4c5865"/>
+<text x="269" y="332" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">◈</text>
+<text x="287" y="332" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Firewall</text>
+<path d="M394 322v10l7-5z" fill="#4c5865"/>
+<text x="269" y="368" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">▰</text>
+<text x="287" y="368" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Disks</text>
+<path d="M394 358v10l7-5z" fill="#4c5865"/>
+<text x="269" y="404" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">◉</text>
+<text x="287" y="404" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Ceph</text>
+<path d="M394 394v10l7-5z" fill="#4c5865"/>
+<text x="269" y="440" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">⎘</text>
+<text x="287" y="440" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Replication</text>
+<text x="269" y="476" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">☰</text>
+<text x="287" y="476" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Task History</text>
+<text x="269" y="512" text-anchor="middle" font-size="17" font-weight="600" fill="#3e4d5d">◆</text>
+<text x="287" y="512" text-anchor="start" font-size="15" font-weight="400" fill="#3e4d5d">Subscription</text>
+<rect x="416" y="94" width="864" height="460" fill="#f0f1f3" stroke="none" rx="0"/>
+<rect x="424" y="102" width="846" height="122" fill="#fff" stroke="#cbd1d7" rx="0"/>
+<text x="437" y="126" text-anchor="start" font-size="17" font-weight="600" fill="#26313a">pve-01</text>
+<text x="1254" y="126" text-anchor="end" font-size="14" font-weight="400" fill="#45515a">Uptime  12 days 04:38:12</text>
+<path d="M424 137L1270 137" stroke="#d5dbe0" stroke-width="1"/>
+<text x="441" y="164" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">CPU usage</text>
+<rect x="441" y="175" width="243" height="11" fill="#e8edf0" stroke="none" rx="2"/>
+<rect x="441" y="175" width="84" height="11" fill="#3988bf" stroke="none" rx="2"/>
+<text x="441" y="208" text-anchor="start" font-size="14" font-weight="400" fill="#26313a">34.5% of 16 CPUs</text>
+<text x="720" y="164" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">Memory usage</text>
+<rect x="720" y="175" width="243" height="11" fill="#e8edf0" stroke="none" rx="2"/>
+<rect x="720" y="175" width="165" height="11" fill="#3988bf" stroke="none" rx="2"/>
+<text x="720" y="208" text-anchor="start" font-size="14" font-weight="400" fill="#26313a">68.1% of 64 GiB</text>
+<text x="999" y="164" text-anchor="start" font-size="15" font-weight="600" fill="#26313a">Root filesystem</text>
+<rect x="999" y="175" width="243" height="11" fill="#e8edf0" stroke="none" rx="2"/>
+<rect x="999" y="175" width="58" height="11" fill="#3988bf" stroke="none" rx="2"/>
+<text x="999" y="208" text-anchor="start" font-size="14" font-weight="400" fill="#26313a">23.9% of 128 GiB</text>
+<rect x="424" y="234" width="419" height="310" fill="white" stroke="#cbd1d7" rx="0"/>
+<text x="438" y="260" text-anchor="start" font-size="17" font-weight="600" fill="#26313a">CPU usage</text>
+<path d="M424 273L843 273" stroke="#d5dbe0" stroke-width="1"/>
+<text x="473" y="301" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">100%</text>
+<path d="M480 297L826 297" stroke="#dbe2e8" stroke-width="1"/>
+<text x="473" y="349" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">75%</text>
+<path d="M480 345L826 345" stroke="#dbe2e8" stroke-width="1"/>
+<text x="473" y="397" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">50%</text>
+<path d="M480 393L826 393" stroke="#dbe2e8" stroke-width="1"/>
+<text x="473" y="445" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">25%</text>
+<path d="M480 441L826 441" stroke="#dbe2e8" stroke-width="1"/>
+<text x="473" y="493" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">0%</text>
+<path d="M480 489L826 489" stroke="#dbe2e8" stroke-width="1"/>
+<path d="M480 297L480 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="480" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:08</text>
+<path d="M566 297L566 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="566" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:23</text>
+<path d="M652 297L652 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="652" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:38</text>
+<path d="M738 297L738 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="738" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:53</text>
+<path d="M824 297L824 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="824" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">12:08</text>
+<polygon points="480,489 480,461.1 482,460.9 484,452.2 486,435.8 488,435.6 490,457.4 492,454.3 494,461.1 496,454.6 498,437.9 500,441.3 502,438.2 504,454.6 506,457.6 508,448.3 510,439.8 512,413.1 514,431.6 516,438.9 518,451.4 520,450.7 522,389.9 524,394.5 526,409.3 528,406.1 530,384.7 532,401.5 534,416.2 536,351.8 538,404.7 540,401.5 542,398.3 544,409.9 546,428.5 548,360.1 550,411.6 552,406.8 554,429.9 556,417.8 558,408.9 560,412.3 562,419.6 564,399.7 566,404.5 568,416.7 570,417.1 572,406.7 574,418.5 576,466.2 578,471.8 580,455.3 582,459.5 584,450.7 586,462.2 588,447.2 590,460.7 592,443.7 594,453.3 596,408.3 598,446.0 600,458.5 602,446.1 604,442.9 606,444.4 608,438.9 610,438.0 612,435.2 614,456.1 616,441.2 618,435.1 620,462.0 622,433.0 624,462.9 626,446.1 628,428.4 630,446.4 632,404.5 634,453.7 636,452.9 638,449.0 640,470.5 642,459.5 644,480.1 646,478.3 648,465.5 650,466.5 652,465.5 654,468.1 656,478.0 658,452.2 660,482.5 662,450.9 664,460.6 666,466.3 668,474.5 670,474.1 672,337.9 674,342.6 676,389.6 678,362.7 680,406.8 682,344.3 684,398.9 686,377.3 688,381.7 690,340.2 692,327.0 694,395.2 696,376.4 698,388.5 700,372.6 702,376.1 704,313.9 706,374.0 708,370.9 710,392.5 712,396.3 714,383.5 716,391.2 718,382.8 720,396.2 722,378.2 724,388.2 726,385.6 728,447.9 730,433.9 732,440.3 734,451.8 736,475.4 738,473.1 740,467.4 742,449.9 744,459.5 746,479.3 748,483.2 750,456.4 752,465.2 754,462.4 756,415.9 758,478.7 760,470.2 762,483.4 764,461.6 766,431.7 768,439.2 770,423.7 772,434.0 774,440.2 776,415.7 778,434.0 780,412.2 782,421.8 784,408.0 786,428.9 788,435.3 790,421.0 792,433.3 794,334.8 796,412.1 798,339.2 800,395.3 802,426.5 804,419.5 806,399.2 808,412.3 810,423.1 812,346.7 814,396.2 816,408.1 818,419.5 820,415.1 822,404.9 824,422.8 824,489" fill="#88c4eb" fill-opacity=".8"/>
+<polyline points="480,461.1 482,460.9 484,452.2 486,435.8 488,435.6 490,457.4 492,454.3 494,461.1 496,454.6 498,437.9 500,441.3 502,438.2 504,454.6 506,457.6 508,448.3 510,439.8 512,413.1 514,431.6 516,438.9 518,451.4 520,450.7 522,389.9 524,394.5 526,409.3 528,406.1 530,384.7 532,401.5 534,416.2 536,351.8 538,404.7 540,401.5 542,398.3 544,409.9 546,428.5 548,360.1 550,411.6 552,406.8 554,429.9 556,417.8 558,408.9 560,412.3 562,419.6 564,399.7 566,404.5 568,416.7 570,417.1 572,406.7 574,418.5 576,466.2 578,471.8 580,455.3 582,459.5 584,450.7 586,462.2 588,447.2 590,460.7 592,443.7 594,453.3 596,408.3 598,446.0 600,458.5 602,446.1 604,442.9 606,444.4 608,438.9 610,438.0 612,435.2 614,456.1 616,441.2 618,435.1 620,462.0 622,433.0 624,462.9 626,446.1 628,428.4 630,446.4 632,404.5 634,453.7 636,452.9 638,449.0 640,470.5 642,459.5 644,480.1 646,478.3 648,465.5 650,466.5 652,465.5 654,468.1 656,478.0 658,452.2 660,482.5 662,450.9 664,460.6 666,466.3 668,474.5 670,474.1 672,337.9 674,342.6 676,389.6 678,362.7 680,406.8 682,344.3 684,398.9 686,377.3 688,381.7 690,340.2 692,327.0 694,395.2 696,376.4 698,388.5 700,372.6 702,376.1 704,313.9 706,374.0 708,370.9 710,392.5 712,396.3 714,383.5 716,391.2 718,382.8 720,396.2 722,378.2 724,388.2 726,385.6 728,447.9 730,433.9 732,440.3 734,451.8 736,475.4 738,473.1 740,467.4 742,449.9 744,459.5 746,479.3 748,483.2 750,456.4 752,465.2 754,462.4 756,415.9 758,478.7 760,470.2 762,483.4 764,461.6 766,431.7 768,439.2 770,423.7 772,434.0 774,440.2 776,415.7 778,434.0 780,412.2 782,421.8 784,408.0 786,428.9 788,435.3 790,421.0 792,433.3 794,334.8 796,412.1 798,339.2 800,395.3 802,426.5 804,419.5 806,399.2 808,412.3 810,423.1 812,346.7 814,396.2 816,408.1 818,419.5 820,415.1 822,404.9 824,422.8" fill="none" stroke="#1d7cb5" stroke-width="2" stroke-linejoin="round"/>
+<rect x="569" y="520" width="14" height="11" fill="#88c4eb" stroke="#1d7cb5" rx="0"/>
+<text x="590" y="530" text-anchor="start" font-size="13" font-weight="400" fill="#26313a">CPU usage</text>
+<rect x="851" y="234" width="419" height="310" fill="white" stroke="#cbd1d7" rx="0"/>
+<text x="865" y="260" text-anchor="start" font-size="17" font-weight="600" fill="#26313a">Memory usage</text>
+<path d="M851 273L1270 273" stroke="#d5dbe0" stroke-width="1"/>
+<text x="900" y="301" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">64G</text>
+<path d="M907 297L1253 297" stroke="#dbe2e8" stroke-width="1"/>
+<text x="900" y="349" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">48G</text>
+<path d="M907 345L1253 345" stroke="#dbe2e8" stroke-width="1"/>
+<text x="900" y="397" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">32G</text>
+<path d="M907 393L1253 393" stroke="#dbe2e8" stroke-width="1"/>
+<text x="900" y="445" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">16G</text>
+<path d="M907 441L1253 441" stroke="#dbe2e8" stroke-width="1"/>
+<text x="900" y="493" text-anchor="end" font-size="13" font-weight="400" fill="#54606d">0G</text>
+<path d="M907 489L1253 489" stroke="#dbe2e8" stroke-width="1"/>
+<path d="M907 297L907 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="907" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:08</text>
+<path d="M993 297L993 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="993" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:23</text>
+<path d="M1079 297L1079 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="1079" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:38</text>
+<path d="M1165 297L1165 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="1165" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">11:53</text>
+<path d="M1251 297L1251 489" stroke="#e8ebee" stroke-width="1"/>
+<text x="1251" y="509" text-anchor="middle" font-size="12" font-weight="400" fill="#54606d">12:08</text>
+<polygon points="907,489 907,423.5 909,423.8 911,424.0 913,421.8 915,420.6 917,423.9 919,420.0 921,419.6 923,420.5 925,419.6 927,418.7 929,422.5 931,421.0 933,419.2 935,422.0 937,419.8 939,421.8 941,420.3 943,419.2 945,422.5 947,422.5 949,422.2 951,420.8 953,422.0 955,423.9 957,395.7 959,394.4 961,397.0 963,397.2 965,397.2 967,398.0 969,395.8 971,397.6 973,399.2 975,396.3 977,398.7 979,396.3 981,397.8 983,400.3 985,400.2 987,397.5 989,397.7 991,398.9 993,395.7 995,397.1 997,396.3 999,395.3 1001,396.6 1003,396.4 1005,397.2 1007,397.0 1009,385.4 1011,388.1 1013,385.9 1015,385.3 1017,387.3 1019,385.4 1021,383.9 1023,384.6 1025,386.1 1027,384.5 1029,385.5 1031,382.6 1033,382.5 1035,383.4 1037,384.9 1039,384.7 1041,385.8 1043,386.2 1045,385.3 1047,385.4 1049,386.6 1051,385.5 1053,386.7 1055,385.1 1057,385.2 1059,386.0 1061,386.1 1063,386.8 1065,389.7 1067,389.4 1069,388.0 1071,391.3 1073,389.9 1075,388.7 1077,389.6 1079,405.4 1081,403.5 1083,407.8 1085,405.7 1087,403.8 1089,404.8 1091,404.1 1093,405.7 1095,406.5 1097,404.5 1099,402.3 1101,402.6 1103,405.1 1105,402.4 1107,403.4 1109,403.7 1111,402.1 1113,402.6 1115,400.0 1117,399.0 1119,401.9 1121,359.9 1123,357.6 1125,359.1 1127,358.0 1129,361.4 1131,358.5 1133,360.1 1135,360.1 1137,360.3 1139,360.2 1141,360.8 1143,358.1 1145,359.3 1147,360.8 1149,359.8 1151,359.5 1153,361.8 1155,363.9 1157,362.1 1159,360.8 1161,364.1 1163,365.1 1165,363.5 1167,362.4 1169,365.1 1171,362.6 1173,364.0 1175,366.4 1177,365.2 1179,366.6 1181,365.3 1183,365.0 1185,363.8 1187,364.3 1189,364.2 1191,365.2 1193,359.0 1195,359.0 1197,359.8 1199,360.2 1201,357.6 1203,355.7 1205,355.7 1207,357.5 1209,355.4 1211,354.7 1213,356.9 1215,354.1 1217,355.0 1219,355.3 1221,353.3 1223,353.7 1225,354.2 1227,354.6 1229,352.7 1231,353.3 1233,355.2 1235,354.3 1237,355.0 1239,353.4 1241,352.7 1243,355.1 1245,354.0 1247,352.9 1249,356.4 1251,358.2 1251,489" fill="#f6bb74" fill-opacity=".8"/>
+<polyline points="907,423.5 909,423.8 911,424.0 913,421.8 915,420.6 917,423.9 919,420.0 921,419.6 923,420.5 925,419.6 927,418.7 929,422.5 931,421.0 933,419.2 935,422.0 937,419.8 939,421.8 941,420.3 943,419.2 945,422.5 947,422.5 949,422.2 951,420.8 953,422.0 955,423.9 957,395.7 959,394.4 961,397.0 963,397.2 965,397.2 967,398.0 969,395.8 971,397.6 973,399.2 975,396.3 977,398.7 979,396.3 981,397.8 983,400.3 985,400.2 987,397.5 989,397.7 991,398.9 993,395.7 995,397.1 997,396.3 999,395.3 1001,396.6 1003,396.4 1005,397.2 1007,397.0 1009,385.4 1011,388.1 1013,385.9 1015,385.3 1017,387.3 1019,385.4 1021,383.9 1023,384.6 1025,386.1 1027,384.5 1029,385.5 1031,382.6 1033,382.5 1035,383.4 1037,384.9 1039,384.7 1041,385.8 1043,386.2 1045,385.3 1047,385.4 1049,386.6 1051,385.5 1053,386.7 1055,385.1 1057,385.2 1059,386.0 1061,386.1 1063,386.8 1065,389.7 1067,389.4 1069,388.0 1071,391.3 1073,389.9 1075,388.7 1077,389.6 1079,405.4 1081,403.5 1083,407.8 1085,405.7 1087,403.8 1089,404.8 1091,404.1 1093,405.7 1095,406.5 1097,404.5 1099,402.3 1101,402.6 1103,405.1 1105,402.4 1107,403.4 1109,403.7 1111,402.1 1113,402.6 1115,400.0 1117,399.0 1119,401.9 1121,359.9 1123,357.6 1125,359.1 1127,358.0 1129,361.4 1131,358.5 1133,360.1 1135,360.1 1137,360.3 1139,360.2 1141,360.8 1143,358.1 1145,359.3 1147,360.8 1149,359.8 1151,359.5 1153,361.8 1155,363.9 1157,362.1 1159,360.8 1161,364.1 1163,365.1 1165,363.5 1167,362.4 1169,365.1 1171,362.6 1173,364.0 1175,366.4 1177,365.2 1179,366.6 1181,365.3 1183,365.0 1185,363.8 1187,364.3 1189,364.2 1191,365.2 1193,359.0 1195,359.0 1197,359.8 1199,360.2 1201,357.6 1203,355.7 1205,355.7 1207,357.5 1209,355.4 1211,354.7 1213,356.9 1215,354.1 1217,355.0 1219,355.3 1221,353.3 1223,353.7 1225,354.2 1227,354.6 1229,352.7 1231,353.3 1233,355.2 1235,354.3 1237,355.0 1239,353.4 1241,352.7 1243,355.1 1245,354.0 1247,352.9 1249,356.4 1251,358.2" fill="none" stroke="#df751b" stroke-width="2" stroke-linejoin="round"/>
+<rect x="996" y="520" width="14" height="11" fill="#f6bb74" stroke="#df751b" rx="0"/>
+<text x="1017" y="530" text-anchor="start" font-size="13" font-weight="400" fill="#26313a">RAM usage</text>
+<rect x="0" y="556" width="1280" height="164" fill="white" stroke="#c6cbd2" rx="0"/>
+<rect x="0" y="556" width="1280" height="36" fill="#e7ebed" stroke="none" rx="0"/>
+<rect x="5" y="559" width="86" height="33" fill="#fff" stroke="none" rx="0"/>
+<rect x="5" y="557" width="86" height="4" fill="#3988bf" stroke="none" rx="0"/>
+<text x="48" y="581" text-anchor="middle" font-size="15" font-weight="600" fill="#226fa7">Tasks</text>
+<text x="110" y="581" text-anchor="start" font-size="15" font-weight="400" fill="#26313a">Cluster log</text>
+<rect x="0" y="592" width="1280" height="32" fill="#edf0f1" stroke="#c6cbd2" rx="0"/>
+<path d="M2 592L2 720" stroke="#d5dbe0" stroke-width="1"/>
+<text x="13" y="613" text-anchor="start" font-size="14" font-weight="600" fill="#26313a">Start Time</text>
+<path d="M213 592L213 720" stroke="#d5dbe0" stroke-width="1"/>
+<text x="224" y="613" text-anchor="start" font-size="14" font-weight="600" fill="#26313a">End Time</text>
+<path d="M420 592L420 720" stroke="#d5dbe0" stroke-width="1"/>
+<text x="431" y="613" text-anchor="start" font-size="14" font-weight="600" fill="#26313a">Node</text>
+<path d="M577 592L577 720" stroke="#d5dbe0" stroke-width="1"/>
+<text x="588" y="613" text-anchor="start" font-size="14" font-weight="600" fill="#26313a">User name</text>
+<path d="M757 592L757 720" stroke="#d5dbe0" stroke-width="1"/>
+<text x="768" y="613" text-anchor="start" font-size="14" font-weight="600" fill="#26313a">Description</text>
+<path d="M1120 592L1120 720" stroke="#d5dbe0" stroke-width="1"/>
+<text x="1131" y="613" text-anchor="start" font-size="14" font-weight="600" fill="#26313a">Status</text>
+<text x="13" y="645" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Dec 16, 2026  12:06:42</text>
+<text x="224" y="645" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Dec 16, 2026  12:06:46</text>
+<text x="431" y="645" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">pve-01</text>
+<text x="588" y="645" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">operator@pve</text>
+<text x="768" y="645" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">VM 101 · Start</text>
+<text x="1131" y="645" text-anchor="start" font-size="14" font-weight="400" fill="#178847">OK</text>
+<rect x="1" y="657" width="1279" height="32" fill="#f5f6f7" stroke="none" rx="0"/>
+<text x="13" y="677" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Dec 16, 2026  11:59:11</text>
+<text x="224" y="677" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Dec 16, 2026  11:59:15</text>
+<text x="431" y="677" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">pve-02</text>
+<text x="588" y="677" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">operator@pve</text>
+<text x="768" y="677" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Storage · Backup</text>
+<text x="1131" y="677" text-anchor="start" font-size="14" font-weight="400" fill="#178847">OK</text>
+<text x="13" y="709" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Dec 16, 2026  11:52:18</text>
+<text x="224" y="709" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">Dec 16, 2026  11:52:22</text>
+<text x="431" y="709" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">pve-01</text>
+<text x="588" y="709" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">operator@pve</text>
+<text x="768" y="709" text-anchor="start" font-size="14" font-weight="400" fill="#33414d">VM 105 · Console</text>
+<text x="1131" y="709" text-anchor="start" font-size="14" font-weight="400" fill="#178847">OK</text>
+</g></svg>

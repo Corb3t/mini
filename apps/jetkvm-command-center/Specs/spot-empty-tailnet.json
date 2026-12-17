@@ -1,0 +1,12 @@
+{
+  "artifact": "spot",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [640, 320],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#8E98A8", "#2B303A", "#3B82F6"],
+  "prompt": "Clean minimal matte studio illustration of a small square brushed aluminum KVM module resting beside an unplugged dark braided HDMI connector and USB-C cable neatly coiled, soft diffused light, calm uncluttered composition with wide empty space around the objects on a pure white background, no text, no logos, no labels",
+  "name": "spot-empty-tailnet",
+  "out": "apps/jetkvm-command-center/Art"
+}

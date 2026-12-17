@@ -1,0 +1,102 @@
+{
+  "scenarioId": "fleet-offline",
+  "scenarioTitle": "Tailnet Disconnected",
+  "simulatedNotice": "Simulated Outage · Tailscale client offline",
+  "tailnet": {
+    "tailnetName": "dog-basilisk.ts.net",
+    "connected": false,
+    "magicDNSHealthy": false,
+    "activeDirectCount": 0,
+    "activeDERPCount": 0,
+    "exitNode": null,
+    "note": "Tailscale daemon stopped or no upstream internet route. Last fleet sync 6m ago."
+  },
+  "hosts": [
+    {
+      "id": "mac-mini",
+      "name": "Mac mini M4",
+      "subtitle": "Xcode Runner & Build Host",
+      "os": "macOS",
+      "hardwareArt": "hw-mac-mini-m4",
+      "groupTag": "Desk",
+      "jetkvmModel": "miniEthernet",
+      "firmwareVersion": "0.4.8-p4",
+      "serialNumber": "JKM-P4-8821A",
+      "tailscaleIP": "100.84.12.14",
+      "magicDNS": "mac-mini.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.42",
+      "macAddress": "DC:A6:32:9F:14:0E",
+      "sshUser": "corbet",
+      "sshPort": 22,
+      "sshReachable": false,
+      "routeKind": "disconnected",
+      "derpRegion": null,
+      "latencyMs": null,
+      "signal": "hostOffline",
+      "usb": "detached",
+      "lastFrameSecondsAgo": 360,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": null,
+        "memoryPercent": null,
+        "storageSummary": null,
+        "uptimeLabel": null,
+        "videoMode": null,
+        "fps": null,
+        "bitrateMbps": null,
+        "deviceTempC": null,
+        "activeWebSessions": 0,
+        "latencyHistoryMs": []
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.14:41641", "state": "failed", "detail": "Tailscale interface utun down", "latencyMs": null },
+        { "id": "t2", "name": "LAN Bonjour (_jetkvm._tcp)", "endpoint": "192.168.10.42:443", "state": "failed", "detail": "No local mDNS response", "latencyMs": null }
+      ],
+      "virtualMedia": []
+    },
+    {
+      "id": "alexandria",
+      "name": "Alexandria",
+      "subtitle": "Unraid NAS & Docker Host",
+      "os": "unraid",
+      "hardwareArt": "hw-alexandria-nas",
+      "groupTag": "Rack",
+      "jetkvmModel": "standardPoE",
+      "firmwareVersion": "0.5.3-rv",
+      "serialNumber": "JKV-POE-4019C",
+      "tailscaleIP": "100.84.12.20",
+      "magicDNS": "alexandria.dog-basilisk.ts.net",
+      "lanIP": "192.168.10.10",
+      "macAddress": "70:B3:D5:18:44:C2",
+      "sshUser": "root",
+      "sshPort": 22,
+      "sshReachable": false,
+      "routeKind": "disconnected",
+      "derpRegion": null,
+      "latencyMs": null,
+      "signal": "hostOffline",
+      "usb": "detached",
+      "lastFrameSecondsAgo": 360,
+      "lcdPage": 0,
+      "telemetry": {
+        "cpuPercent": null,
+        "memoryPercent": null,
+        "storageSummary": null,
+        "uptimeLabel": null,
+        "videoMode": null,
+        "fps": null,
+        "bitrateMbps": null,
+        "deviceTempC": null,
+        "activeWebSessions": 0,
+        "latencyHistoryMs": []
+      },
+      "failoverLadder": [
+        { "id": "t1", "name": "Tailscale Direct UDP", "endpoint": "100.84.12.20:41641", "state": "failed", "detail": "Tailscale interface utun down", "latencyMs": null }
+      ],
+      "virtualMedia": []
+    }
+  ],
+  "agents": [],
+  "auditLog": [],
+  "discoveredDevices": []
+}

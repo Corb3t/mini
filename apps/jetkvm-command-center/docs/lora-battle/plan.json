@@ -1,0 +1,129 @@
+{
+ "project": "jetkvm-menubar-codex",
+ "personal_site": null,
+ "made": "2026-12-16",
+ "subjects": {
+  "summit": {
+   "title": "Summit",
+   "subtitle": "",
+   "kind": "hero",
+   "seed": 48231,
+   "text": "Panoramic landscape photograph. Dramatic granite peaks on the left catch coral alpenglow above a perfectly still blue alpine lake, dark pines, layered ultramarine ridges fading right, clear periwinkle twilight sky. No buildings, text or logos."
+  },
+  "coral": {
+   "title": "Coral",
+   "subtitle": "",
+   "kind": "hero",
+   "seed": 48232,
+   "text": "Abstract wallpaper of three fluid curved translucent glass ribbons sweeping diagonally across deep wine shadows. Vivid coral, warm peach, vermilion and soft violet, luminous edges, perfectly smooth gradients. No text, logos or UI."
+  },
+  "blue": {
+   "title": "Blue",
+   "subtitle": "",
+   "kind": "hero",
+   "seed": 48233,
+   "text": "Abstract wallpaper, sweeping sculpture of sinuous layered ribbons of electric blue silk in broad folds, cyan rim light, deep ultramarine background. Luminous smooth edges, quiet left margin. No text, logos or UI."
+  }
+ },
+ "contenders": [
+  {
+   "id": "summit-hero",
+   "subject": "summit",
+   "preset": "hero",
+   "loras": [],
+   "variant": "text",
+   "label": "FLUX.2 [klein] 4B",
+   "use_case": "Klein 4B default, unmeasured at 1472 x 832"
+  },
+  {
+   "id": "summit-hero-zimage+zi-dejpeg",
+   "subject": "summit",
+   "preset": "hero-zimage",
+   "loras": [
+    "zi-dejpeg"
+   ],
+   "variant": "text",
+   "label": "Z-Image Turbo + zi-dejpeg",
+   "use_case": "Matrix pick: Z-Image + DeJPEG v3"
+  },
+  {
+   "id": "summit-hero-zimage+zi-reversal",
+   "subject": "summit",
+   "preset": "hero-zimage",
+   "loras": [
+    "zi-reversal"
+   ],
+   "variant": "text",
+   "label": "Z-Image Turbo + zi-reversal",
+   "use_case": "Z-Image + Reversal Film"
+  },
+  {
+   "id": "coral-hero",
+   "subject": "coral",
+   "preset": "hero",
+   "loras": [],
+   "variant": "text",
+   "label": "FLUX.2 [klein] 4B",
+   "use_case": "Klein 4B default, unmeasured at 1472 x 832"
+  },
+  {
+   "id": "coral-hero-zimage+zi-dejpeg",
+   "subject": "coral",
+   "preset": "hero-zimage",
+   "loras": [
+    "zi-dejpeg"
+   ],
+   "variant": "text",
+   "label": "Z-Image Turbo + zi-dejpeg",
+   "use_case": "Matrix pick: Z-Image + DeJPEG v3"
+  },
+  {
+   "id": "coral-hero-zimage+zi-reversal",
+   "subject": "coral",
+   "preset": "hero-zimage",
+   "loras": [
+    "zi-reversal"
+   ],
+   "variant": "text",
+   "label": "Z-Image Turbo + zi-reversal",
+   "use_case": "Z-Image + Reversal Film"
+  },
+  {
+   "id": "blue-hero",
+   "subject": "blue",
+   "preset": "hero",
+   "loras": [],
+   "variant": "text",
+   "label": "FLUX.2 [klein] 4B",
+   "use_case": "Klein 4B default, unmeasured at 1472 x 832"
+  },
+  {
+   "id": "blue-hero-zimage+zi-dejpeg",
+   "subject": "blue",
+   "preset": "hero-zimage",
+   "loras": [
+    "zi-dejpeg"
+   ],
+   "variant": "text",
+   "label": "Z-Image Turbo + zi-dejpeg",
+   "use_case": "Matrix pick: Z-Image + DeJPEG v3"
+  },
+  {
+   "id": "blue-hero-zimage+zi-reversal",
+   "subject": "blue",
+   "preset": "hero-zimage",
+   "loras": [
+    "zi-reversal"
+   ],
+   "variant": "text",
+   "label": "Z-Image Turbo + zi-reversal",
+   "use_case": "Z-Image + Reversal Film"
+  }
+ ],
+ "winners": {
+  "summit": "summit-hero",
+  "coral": "coral-hero",
+  "blue": "blue-hero"
+ },
+ "notes": "Codex agent review, see selection.md. No person review. Local prototype only."
+}

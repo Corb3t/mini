@@ -1,0 +1,35 @@
+/* Only the menu content is presented in the SwiftUI MenuBarExtra. */
+:root{--pad:18px;--gap:16px}
+html,body,#root,.desktop{background:var(--panel)}
+.desktop{height:100%;background-image:none}
+.mac,.reopen{display:none}
+.desktop .popover{
+  position:relative;inset:0;max-height:100%;height:100%;width:100%;
+  border-radius:0;box-shadow:none;border:0;background:none
+}
+.popover .body{flex:1;display:flex}
+.popover .grid{display:grid;align-content:start;flex:1;padding-bottom:8px}
+.popover .switch{max-height:198px;overflow:visible;min-height:110px;padding-top:0}
+.popover .titlebar{padding:10px var(--pad) 6px}
+.popover .titlebar h1{font-size:18px}
+.popover .grid,.popover .list,.popover .page{overflow:auto}
+.popover .actions{grid-template-columns:1.2fr .77fr 1.1fr 1.02fr;gap:7px}
+.popover .actions button{flex-direction:row;height:34px;gap:6px;font-size:13px}
+.popover .film{max-width:396px;margin:auto;width:100%}
+.popover .name{font-size:13px}
+.popover .target{gap:6px;margin-bottom:5px}
+.popover .demo{display:none}
+.popover .empty{margin:auto}
+.popover .network{color:var(--muted)}
+.popover footer{padding-top:5px;padding-bottom:6px}
+dialog.preview .actions{gap:5px}
+dialog::backdrop{background:#10172442}
+.popover .grid:has(.tile:nth-child(5)){row-gap:8px;min-height:180px}
+.popover .grid:has(.tile:nth-child(5)) + div .tools{border-top:1px solid var(--border);padding:5px var(--pad) 9px}
+.popover .grid:has(.tile:nth-child(5)) + div .target{margin-bottom:4px}
+.popover .grid:has(.tile:nth-child(5)) + div .warning{margin-bottom:7px}
+.popover .tools{padding:8px var(--pad) 10px;border-top:1px solid var(--border)}
+.popover .switch .list{min-height:58px}
+.popover .list .row{padding:2px 7px;min-height:29px}
+.popover .switch .search{margin-bottom:3px}
+.popover.compact .film{padding:5px var(--pad) 7px;max-width:374px}

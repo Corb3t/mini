@@ -1,0 +1,2368 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import base64
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+UI_DIR = HERE / "ui"
+KEYCHAIN_SERVICE = "com.corbet.jetkvm.commandcenter.apitoken"
+
+MIME_OVERRIDES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def iso_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    units = ["KB", "MB", "GB", "TB"]
+    val = float(size)
+    for unit in units:
+        val /= 1024.0
+        if val < 1024.0 or unit == units[-1]:
+            return f"{val:.1f} {unit}" if val < 100 else f"{int(round(val))} {unit}"
+    return f"{size} B"
+
+
+def extract_hardware_mac(hostname: str) -> str | None:
+    lower = hostname.lower()
+    if not lower.startswith("jetkvm-") or len(lower) < 19:
+        return None
+    hex_part = lower[7:19]
+    if len(hex_part) != 12 or not all(c in "0123456789abcdef" for c in hex_part):
+        return None
+    upper = hex_part.upper()
+    return ":".join(upper[i : i + 2] for i in range(0, 12, 2))
+
+
+def parse_tailscale_status_json(raw: bytes | str) -> tuple[str, list[dict]]:
+    decoded = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
+    suffix = decoded.get("MagicDNSSuffix") or "ts.net"
+    peer_map = decoded.get("Peer") or {}
+    normalized = []
+    for peer in peer_map.values():
+        raw_dns = (peer.get("DNSName") or "").strip(".")
+        if not raw_dns:
+            continue
+        first_label = raw_dns.split(".")[0] if "." in raw_dns else raw_dns
+        ips = peer.get("TailscaleIPs") or []
+        ipv4 = next((ip for ip in ips if ":" not in ip), ips[0] if ips else "")
+        normalized.append(
+            {
+                "hostName": peer.get("HostName") or first_label,
+                "dnsName": raw_dns,
+                "firstLabel": first_label,
+                "os": peer.get("OS") or "",
+                "ipv4": ipv4,
+                "online": bool(peer.get("Online", False)),
+                "curAddr": peer.get("CurAddr") or "",
+                "relay": peer.get("Relay") or "",
+            }
+        )
+
+    host_by_label = {p["firstLabel"].lower(): p for p in normalized}
+    results = []
+    for peer in normalized:
+        lower_host = peer["hostName"].lower()
+        lower_label = peer["firstLabel"].lower()
+        is_kvm = (
+            lower_host.startswith("jetkvm")
+            or lower_label.endswith("-kvm")
+            or lower_label.startswith("jetkvm")
+        )
+        if not is_kvm:
+            continue
+        base_slug = lower_label[:-4] if lower_label.endswith("-kvm") else lower_label
+        paired = host_by_label.get(base_slug)
+        mac = extract_hardware_mac(peer["hostName"])
+        is_mini = lower_host.startswith("jetkvm-") or not peer["os"]
+
+        if paired:
+            friendly = paired["hostName"]
+            os_lower = paired["os"].lower()
+            name_lower = paired["hostName"].lower()
+            if "mac" in os_lower or "darwin" in os_lower or "mac" in name_lower:
+                default_screen = "mac"
+                default_ssh = paired["dnsName"]
+            elif any(k in name_lower for k in ("alexandria", "unraid", "nas")):
+                default_screen = "unraid"
+                default_ssh = f"root@{paired['dnsName']}"
+            elif "windows" in os_lower:
+                default_screen = "windows"
+                default_ssh = paired["dnsName"]
+            elif "pve" in name_lower or "proxmox" in name_lower:
+                default_screen = "server"
+                default_ssh = f"root@{paired['dnsName']}"
+            else:
+                default_screen = "linux"
+                default_ssh = paired["dnsName"]
+        else:
+            friendly = " ".join(part.capitalize() for part in base_slug.split("-") if part)
+            if "mac" in base_slug:
+                default_screen = "mac"
+            elif any(k in base_slug for k in ("alexandria", "unraid", "nas")):
+                default_screen = "unraid"
+            else:
+                default_screen = "linux"
+            default_ssh = ""
+
+        results.append(
+            {
+                "id": lower_label,
+                "defaultName": friendly or peer["firstLabel"],
+                "host": peer["dnsName"],
+                "ip": peer["ipv4"],
+                "macAddress": mac,
+                "model": "JetKVM Mini" if is_mini else "JetKVM",
+                "online": peer["online"],
+                "directAddr": peer["curAddr"] or None,
+                "relayCode": peer["relay"] or None,
+                "pairedSSHHost": default_ssh,
+                "defaultScreen": default_screen,
+                "magicDNSSuffix": suffix,
+            }
+        )
+
+    results.sort(key=lambda item: (not item["online"], item["defaultName"].lower()))
+    return suffix, results
+
+
+def fetch_tailscale_status(fixture_path: str | None = None) -> tuple[str, list[dict]]:
+    if fixture_path:
+        return parse_tailscale_status_json(Path(fixture_path).read_bytes())
+
+    candidates = [
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/usr/bin/tailscale",
+    ]
+    for bin_path in candidates:
+        if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
+            proc = subprocess.run(
+                [bin_path, "status", "--json"],
+                capture_output=True,
+                timeout=6,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return parse_tailscale_status_json(proc.stdout)
+
+    sock_path = os.environ.get("TAILSCALE_SOCKET", "/var/run/tailscale/tailscaled.sock")
+    if os.path.exists(sock_path):
+        raw = _unix_socket_http_get(sock_path, "/localapi/v0/status")
+        if raw:
+            return parse_tailscale_status_json(raw)
+
+    raise RuntimeError("Tailscale daemon unavailable")
+
+
+def _unix_socket_http_get(sock_path: str, path: str) -> bytes:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(4.0)
+        sock.connect(sock_path)
+        req = f"GET {path} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
+        sock.sendall(req.encode("ascii"))
+        chunks = []
+        while True:
+            buf = sock.recv(16384)
+            if not buf:
+                break
+            chunks.append(buf)
+    data = b"".join(chunks)
+    header_end = data.find(b"\r\n\r\n")
+    if header_end == -1:
+        return b""
+    headers = data[:header_end].decode("iso-8859-1", errors="replace")
+    if " 200 " not in headers.splitlines()[0]:
+        return b""
+    body = data[header_end + 4 :]
+    if "transfer-encoding: chunked" in headers.lower():
+        return _decode_chunked(body)
+    return body
+
+
+def _decode_chunked(raw: bytes) -> bytes:
+    out = bytearray()
+    pos = 0
+    while pos < len(raw):
+        line_end = raw.find(b"\r\n", pos)
+        if line_end == -1:
+            break
+        size_hex = raw[pos:line_end].split(b";")[0].strip()
+        if not size_hex:
+            break
+        size = int(size_hex, 16)
+        if size == 0:
+            break
+        start = line_end + 2
+        out.extend(raw[start : start + size])
+        pos = start + size + 2
+    return bytes(out)
+
+
+class TokenVault:
+    def __init__(self, state_dir: Path, use_macos_keychain: bool = True) -> None:
+        self.state_dir = state_dir
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.tokens_path = self.state_dir / "tokens.json"
+        self.use_macos_keychain = (
+            use_macos_keychain
+            and sys.platform == "darwin"
+            and os.path.isfile("/usr/bin/security")
+        )
+        self._lock = threading.Lock()
+        self._op_cache: dict[str, str] = {}
+
+    def _read_local_vault(self) -> dict[str, str]:
+        if not self.tokens_path.is_file():
+            return {}
+        try:
+            data = json.loads(self.tokens_path.read_text("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_local_vault(self, mapping: dict[str, str]) -> None:
+        fd, tmp_name = tempfile.mkstemp(dir=str(self.state_dir), prefix=".tokens-")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(mapping, fh, indent=2, sort_keys=True)
+            os.replace(tmp_name, self.tokens_path)
+            os.chmod(self.tokens_path, 0o600)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+    def _env_token(self, host: str, device_id: str) -> str | None:
+        raw_map = os.environ.get("JETKVM_TOKENS_JSON", "").strip()
+        if raw_map:
+            try:
+                parsed = json.loads(raw_map)
+                if isinstance(parsed, dict):
+                    hit = parsed.get(host) or parsed.get(host.lower()) or parsed.get(device_id)
+                    if isinstance(hit, str) and hit.strip():
+                        return hit.strip()
+            except Exception:
+                pass
+        slug_env = re.sub(r"[^A-Z0-9]", "_", device_id.upper())
+        host_env = re.sub(r"[^A-Z0-9]", "_", host.split(".")[0].upper())
+        for key in (f"JETKVM_TOKEN_{slug_env}", f"JETKVM_TOKEN_{host_env}", "JETKVM_DEFAULT_TOKEN"):
+            val = os.environ.get(key, "").strip()
+            if val:
+                return val
+        return None
+
+    def _read_keychain(self, host: str) -> str | None:
+        if not self.use_macos_keychain:
+            return None
+        proc = subprocess.run(
+            [
+                "/usr/bin/security",
+                "find-generic-password",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                host.lower(),
+                "-w",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode == 0:
+            token = proc.stdout.strip()
+            if token:
+                return token
+        return None
+
+    def _save_keychain(self, host: str, token: str) -> bool:
+        if not self.use_macos_keychain:
+            return False
+        proc = subprocess.run(
+            [
+                "/usr/bin/security",
+                "add-generic-password",
+                "-U",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                host.lower(),
+                "-w",
+                token,
+            ],
+            capture_output=True,
+            timeout=4,
+            check=False,
+        )
+        return proc.returncode == 0
+
+    def _delete_keychain(self, host: str) -> None:
+        if not self.use_macos_keychain:
+            return
+        subprocess.run(
+            [
+                "/usr/bin/security",
+                "delete-generic-password",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                host.lower(),
+            ],
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+
+    def resolve_op_ref(self, ref: str) -> tuple[bool, str]:
+        for bin_path in ("/opt/homebrew/bin/op", "/usr/local/bin/op", "/usr/bin/op"):
+            if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
+                proc = subprocess.run(
+                    [bin_path, "read", "--no-newline", ref],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    val = proc.stdout.strip()
+                    with self._lock:
+                        self._op_cache[ref] = val
+                    return True, val
+                err = (proc.stderr or "op read failed").strip()
+                return False, err
+        return False, "1Password CLI (op) not installed"
+
+    def token_meta(self, host: str, device_id: str, op_ref: str | None) -> tuple[bool, str | None]:
+        if self._env_token(host, device_id):
+            return True, "Environment"
+        if self._read_keychain(host):
+            return True, "Keychain"
+        with self._lock:
+            vault = self._read_local_vault()
+            if vault.get(host.lower()):
+                return True, "Server Vault"
+        if op_ref:
+            return True, "1Password"
+        return False, None
+
+    def active_token(self, host: str, device_id: str, op_ref: str | None) -> str | None:
+        env_hit = self._env_token(host, device_id)
+        if env_hit:
+            return env_hit
+        kc_hit = self._read_keychain(host)
+        if kc_hit:
+            return kc_hit
+        with self._lock:
+            vault = self._read_local_vault()
+            hit = vault.get(host.lower())
+            if hit:
+                return hit
+            if op_ref and op_ref in self._op_cache:
+                return self._op_cache[op_ref]
+        if op_ref:
+            ok, val = self.resolve_op_ref(op_ref)
+            if ok:
+                return val
+        return None
+
+    def save_secret(self, host: str, token: str) -> tuple[bool, str]:
+        cleaned = token.strip()
+        if not cleaned:
+            return False, "Empty token"
+        if self.use_macos_keychain and self._save_keychain(host, cleaned):
+            return True, "Keychain"
+        with self._lock:
+            vault = self._read_local_vault()
+            vault[host.lower()] = cleaned
+            self._write_local_vault(vault)
+        return True, "Server Vault"
+
+    def clear_secret(self, host: str, op_ref: str | None = None) -> None:
+        self._delete_keychain(host)
+        with self._lock:
+            if op_ref:
+                self._op_cache.pop(op_ref, None)
+            vault = self._read_local_vault()
+            if host.lower() in vault:
+                del vault[host.lower()]
+                self._write_local_vault(vault)
+
+
+class JetKVMDeviceSession:
+    """Serializes all HTTP/RPC/MCP calls per Mini to respect ESP32-P4 httpd queue depth 2."""
+
+    def __init__(self, host: str, base_url: str) -> None:
+        self.host = host
+        self.base_url = base_url.rstrip("/")
+        self._lock = threading.Lock()
+        self._token_digest: str | None = None
+        self._role: str | None = None
+        self._firmware: str | None = None
+        self._sku: str | None = None
+        self._keyboard_layout: str | None = None
+        self._lan_ip: str | None = None
+        self._ipv6: str | None = None
+        self._interface: str | None = None
+        self._device_id: str | None = None
+        self._mac: str | None = None
+        self._wifi_connected = False
+        self._wifi_ssid: str | None = None
+        self._wifi_rssi: int | None = None
+        self._hotspot_active = False
+        self._hotspot_ssid: str | None = None
+        self._hotspot_stations = 0
+        self._cloud_connected = False
+        self._cloud_domain: str | None = None
+        self._display_rotation = "270"
+        self._backlight_brightness = 35
+        self._backlight_dim_after = 0
+        self._backlight_off_after = 0
+        self._usb_debugging = False
+        self._tailscale_only = False
+        self._jiggler_enabled = False
+        self._wol_devices: list[dict] = []
+        self._os_video_enabled_setting = False
+        self._os_capture_display: str | None = None
+        self._media: list[dict] = []
+        self._last_meta_refresh = 0.0
+
+    def invalidate_static_cache(self) -> None:
+        with self._lock:
+            self._token_digest = None
+            self._role = None
+            self._last_meta_refresh = 0.0
+
+    def _reset_cache_unlocked(self, digest: str) -> None:
+        self._token_digest = digest
+        self._role = None
+        self._firmware = None
+        self._sku = None
+        self._keyboard_layout = None
+        self._lan_ip = None
+        self._ipv6 = None
+        self._interface = None
+        self._device_id = None
+        self._mac = None
+        self._wifi_connected = False
+        self._wifi_ssid = None
+        self._wifi_rssi = None
+        self._hotspot_active = False
+        self._hotspot_ssid = None
+        self._hotspot_stations = 0
+        self._cloud_connected = False
+        self._cloud_domain = None
+        self._display_rotation = "270"
+        self._backlight_brightness = 35
+        self._backlight_dim_after = 0
+        self._backlight_off_after = 0
+        self._usb_debugging = False
+        self._tailscale_only = False
+        self._jiggler_enabled = False
+        self._wol_devices = []
+        self._os_video_enabled_setting = False
+        self._os_capture_display = None
+        self._media = []
+        self._last_meta_refresh = 0.0
+
+    def _http_request(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        json_body: dict | None = None,
+        timeout: float = 11.0,
+    ) -> tuple[int, dict[str, str], bytes, str | None]:
+        url = f"{self.base_url}{path}"
+        headers = {"Authorization": f"Bearer {token}"}
+        body_bytes = None
+        if json_body is not None:
+            headers["Content-Type"] = "application/json"
+            body_bytes = json.dumps(json_body).encode("utf-8")
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                return status, resp_headers, resp.read(), None
+        except urllib.error.HTTPError as err:
+            resp_headers = {k.lower(): v for k, v in (err.headers.items() if err.headers else [])}
+            raw = err.read() if err.fp else b""
+            return err.code, resp_headers, raw, None
+        except Exception as exc:
+            return 0, {}, b"", str(exc)
+
+    def _call_rpc_unlocked(
+        self, method: str, token: str, params: dict | None = None
+    ) -> tuple[bool, object, dict | None]:
+        payload: dict[str, object] = {"jsonrpc": "2.0", "id": 1, "method": method}
+        if params is not None:
+            payload["params"] = params
+        status, _, raw, net_err = self._http_request("POST", "/api/rpc", token, payload)
+        if status == 0:
+            return False, None, {"httpStatus": 0, "rpcCode": None, "message": net_err or "Unreachable"}
+        parsed = None
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            except Exception:
+                parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+            err_obj = parsed["error"]
+            msg = err_obj.get("data") or err_obj.get("message") or f"HTTP {status}"
+            return False, None, {"httpStatus": status, "rpcCode": err_obj.get("code"), "message": str(msg)}
+        if status >= 400:
+            return False, None, {"httpStatus": status, "rpcCode": None, "message": f"HTTP {status}"}
+        result = parsed.get("result") if isinstance(parsed, dict) else None
+        return True, result, None
+
+    def _fetch_screenshot_unlocked(self, token: str, region: tuple[int, int, int, int] | None = None) -> tuple[bool, str, dict | None]:
+        path = "/api/screenshot"
+        if region is not None:
+            x, y, w, h = region
+            path = f"/api/screenshot?region={max(0, x)},{max(0, y)},{max(32, w)},{max(32, h)}"
+        status, headers, raw, net_err = self._http_request("GET", path, token)
+        if status == 0:
+            return False, "", {"httpStatus": 0, "rpcCode": None, "message": net_err or "Unreachable"}
+        ctype = headers.get("content-type", "").lower()
+        if status == 200 and ("image/jpeg" in ctype or (len(raw) > 4 and raw[0] == 0xFF and raw[1] == 0xD8)):
+            b64 = base64.b64encode(raw).decode("ascii")
+            return True, f"data:image/jpeg;base64,{b64}", None
+        rpc_code = None
+        msg = f"HTTP {status}"
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                    err_obj = parsed["error"]
+                    rpc_code = err_obj.get("code")
+                    msg = str(err_obj.get("data") or err_obj.get("message") or msg)
+            except Exception:
+                pass
+        return False, "", {"httpStatus": status, "rpcCode": rpc_code, "message": msg}
+
+    def _detect_role_unlocked(self, token: str) -> str | None:
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        status, _, raw, _ = self._http_request("POST", "/api/mcp", token, payload)
+        if status != 200 or not raw:
+            return None
+        try:
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            tools = ((parsed.get("result") or {}).get("tools")) or []
+            names = {t.get("name") for t in tools if isinstance(t, dict)}
+            if "call_method" in names:
+                return "Admin"
+            if "press_key" in names:
+                return "Control"
+            if "screenshot" in names:
+                return "View"
+        except Exception:
+            return None
+        return None
+
+    def _call_mcp_tool_unlocked(self, name: str, arguments: dict, token: str) -> dict:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+        status, _, raw, net_err = self._http_request("POST", "/api/mcp", token, payload)
+        if status == 0:
+            return {"ok": False, "message": net_err or "Unreachable", "shot": None}
+        try:
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        except Exception:
+            return {"ok": False, "message": f"HTTP {status}", "shot": None}
+        if isinstance(parsed.get("error"), dict):
+            return {"ok": False, "message": str(parsed["error"].get("message") or f"HTTP {status}"), "shot": None}
+        result = parsed.get("result")
+        if not isinstance(result, dict):
+            return {"ok": False, "message": "Empty response", "shot": None}
+        is_error = bool(result.get("isError", False))
+        content = result.get("content") or []
+        text_part = next((c.get("text") for c in content if isinstance(c, dict) and c.get("type") == "text"), None)
+        img_part = next((c.get("data") for c in content if isinstance(c, dict) and c.get("type") == "image"), None)
+        shot_url = f"data:image/jpeg;base64,{img_part}" if img_part else None
+        if is_error:
+            return {"ok": False, "message": str(text_part or "Action refused by JetKVM"), "shot": None}
+        return {"ok": True, "message": str(text_part or "Completed"), "shot": shot_url}
+
+    @staticmethod
+    def _apply_error(err: dict, snap: dict) -> None:
+        http_status = err.get("httpStatus", 0)
+        rpc_code = err.get("rpcCode")
+        msg = str(err.get("message") or "")
+        if http_status == 401 or rpc_code == -32001:
+            snap["fault"] = "Token invalid"
+            snap["authError"] = msg
+        elif http_status == 403 or rpc_code in (-32004, -32002):
+            snap["fault"] = "API off"
+            snap["authError"] = msg
+        elif http_status == 503:
+            lower = msg.lower()
+            if any(w in lower for w in ("busy", "wait", "place")):
+                snap["fault"] = "Busy"
+            else:
+                snap["fault"] = "No HDMI"
+        elif http_status == 0:
+            snap["fault"] = "Offline"
+        else:
+            snap["fault"] = "No HDMI"
+
+    def _fetch_storage_media_unlocked(self, token: str) -> list[dict]:
+        mounted_name = None
+        ok_vm, vm_val, _ = self._call_rpc_unlocked("getVirtualMediaState", token)
+        if ok_vm and isinstance(vm_val, dict):
+            mounted_name = vm_val.get("filename") or vm_val.get("url")
+        ok_list, list_val, _ = self._call_rpc_unlocked("listStorageFiles", token)
+        if not ok_list or not isinstance(list_val, dict) or not isinstance(list_val.get("files"), list):
+            if mounted_name:
+                return [
+                    {
+                        "id": mounted_name,
+                        "filename": mounted_name,
+                        "size": "Mounted",
+                        "source": "Virtual Media",
+                        "mounted": True,
+                    }
+                ]
+            return []
+        items = []
+        for entry in list_val["files"]:
+            if not isinstance(entry, dict) or not entry.get("filename"):
+                continue
+            fname = str(entry["filename"])
+            size_bytes = int(entry.get("size") or 0)
+            items.append(
+                {
+                    "id": fname,
+                    "filename": fname,
+                    "size": format_bytes(size_bytes),
+                    "source": "TF Card",
+                    "mounted": mounted_name == fname,
+                }
+            )
+        return items
+
+    def poll(self, token: str, include_screenshot: bool, force_metadata: bool = False) -> dict:
+        with self._lock:
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            if self._token_digest != digest:
+                self._reset_cache_unlocked(digest)
+
+            snap: dict[str, object] = {
+                "latencyMs": None,
+                "videoReady": False,
+                "streamingViewers": 0,
+                "resolutionLabel": None,
+                "fps": None,
+                "guestOS": None,
+                "usbState": None,
+                "guestClipboardReady": False,
+                "guestTerminalReady": False,
+                "osServicesConnected": False,
+                "osServicesVersion": None,
+                "osServicesVideoActive": False,
+                "osServicesAvailableDisplays": [],
+                "screenshotDataURL": None,
+                "screenshotCapturedAt": None,
+                "fault": None,
+                "authError": None,
+            }
+
+            shot_ok = False
+            shot_err = None
+            if include_screenshot:
+                t0 = time.monotonic()
+                ok, data_url, err = self._fetch_screenshot_unlocked(token)
+                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
+                if ok:
+                    snap["screenshotDataURL"] = data_url
+                    snap["screenshotCapturedAt"] = time.time()
+                    shot_ok = True
+                else:
+                    shot_err = err
+                    if err and err.get("httpStatus") in (0, 401, 403):
+                        self._apply_error(err, snap)
+                        return self._attach_cached_unlocked(snap)
+
+            t1 = time.monotonic()
+            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
+            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
+            if not ok_vid:
+                if not shot_ok and vid_err:
+                    self._apply_error(vid_err, snap)
+                    return self._attach_cached_unlocked(snap)
+            elif isinstance(vid_val, dict):
+                ready = bool(vid_val.get("ready", False))
+                snap["videoReady"] = ready or shot_ok
+                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
+                w = int(vid_val.get("width") or 0)
+                h = int(vid_val.get("height") or 0)
+                if w > 0 and h > 0:
+                    snap["resolutionLabel"] = f"{w} × {h}"
+                fps_val = vid_val.get("fps")
+                if isinstance(fps_val, (int, float)) and fps_val > 0:
+                    snap["fps"] = int(round(fps_val))
+                guest = vid_val.get("guestClipboard")
+                if isinstance(guest, dict):
+                    g_os = guest.get("os")
+                    if isinstance(g_os, str) and g_os != "unknown":
+                        snap["guestOS"] = g_os
+                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
+                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
+                os_obj = vid_val.get("osServices")
+                if isinstance(os_obj, dict):
+                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
+                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
+                    sender = os_obj.get("sender")
+                    if isinstance(sender, dict):
+                        snap["osServicesVersion"] = sender.get("version")
+                        displays = sender.get("displays")
+                        if isinstance(displays, list):
+                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
+                if not ready and not shot_ok:
+                    snap["fault"] = "No HDMI"
+
+            if not shot_ok and shot_err:
+                self._apply_error(shot_err, snap)
+
+            ok_usb, usb_val, _ = self._call_rpc_unlocked("getUSBState", token)
+            if ok_usb and isinstance(usb_val, str):
+                snap["usbState"] = usb_val
+
+            now = time.monotonic()
+            if force_metadata or self._role is None or (now - self._last_meta_refresh) > 15.0:
+                if self._role is None:
+                    self._role = self._detect_role_unlocked(token)
+                if self._firmware is None:
+                    ok_v, ver_val, _ = self._call_rpc_unlocked("getLocalVersion", token)
+                    if ok_v and isinstance(ver_val, dict):
+                        self._firmware = ver_val.get("appVersion") or ver_val.get("systemVersion")
+                        self._sku = ver_val.get("sku")
+                if self._device_id is None:
+                    ok_id, id_val, _ = self._call_rpc_unlocked("getDeviceID", token)
+                    if ok_id and isinstance(id_val, str):
+                        self._device_id = id_val
+                if self._keyboard_layout is None:
+                    ok_lay, lay_val, _ = self._call_rpc_unlocked("getKeyboardLayout", token)
+                    if ok_lay and isinstance(lay_val, str):
+                        self._keyboard_layout = lay_val
+                ok_jig, jig_val, _ = self._call_rpc_unlocked("getJigglerState", token)
+                if ok_jig and isinstance(jig_val, bool):
+                    self._jiggler_enabled = jig_val
+                if self._role in ("Control", "Admin"):
+                    ok_wol, wol_val, _ = self._call_rpc_unlocked("getWakeOnLanDevices", token)
+                    if ok_wol and isinstance(wol_val, list):
+                        self._wol_devices = [
+                            {
+                                "name": str(item["name"]),
+                                "macAddress": str(item["macAddress"]),
+                                "broadcastIP": item.get("broadcastIP"),
+                            }
+                            for item in wol_val
+                            if isinstance(item, dict) and item.get("name") and item.get("macAddress")
+                        ]
+                if self._role == "Admin":
+                    ok_net, net_val, _ = self._call_rpc_unlocked("getNetworkState", token)
+                    if ok_net and isinstance(net_val, dict):
+                        ipv4 = (
+                            net_val.get("ipv4_address")
+                            or ((net_val.get("ipv4_addresses") or [None])[0])
+                            or net_val.get("ipv4")
+                        )
+                        if isinstance(ipv4, str) and ipv4:
+                            self._lan_ip = ipv4
+                        v6_arr = net_val.get("ipv6_addresses")
+                        if isinstance(v6_arr, list) and v6_arr and isinstance(v6_arr[0], dict):
+                            self._ipv6 = v6_arr[0].get("address") or None
+                        else:
+                            self._ipv6 = None
+                        if net_val.get("interface_name"):
+                            self._interface = str(net_val["interface_name"])
+                        if net_val.get("mac_address"):
+                            self._mac = str(net_val["mac_address"]).upper()
+                    if self._sku == "jetkvm-mini-wireless":
+                        ok_w, w_val, _ = self._call_rpc_unlocked("getWifiSettings", token)
+                        if ok_w and isinstance(w_val, dict):
+                            self._wifi_connected = bool(w_val.get("connected", False))
+                            self._wifi_ssid = w_val.get("ssid")
+                            rssi = w_val.get("rssi")
+                            self._wifi_rssi = int(rssi) if isinstance(rssi, (int, float)) else None
+                        ok_ap, ap_val, _ = self._call_rpc_unlocked("getWifiAccessPoint", token)
+                        if ok_ap and isinstance(ap_val, dict):
+                            self._hotspot_active = bool(ap_val.get("enabled")) and bool(ap_val.get("active"))
+                            self._hotspot_ssid = ap_val.get("ssid")
+                            self._hotspot_stations = int(ap_val.get("stations") or 0)
+                    ok_c, c_val, _ = self._call_rpc_unlocked("getCloudState", token)
+                    if ok_c and isinstance(c_val, dict):
+                        self._cloud_connected = bool(c_val.get("connected", False))
+                        self._cloud_domain = c_val.get("url")
+                    ok_rot, rot_val, _ = self._call_rpc_unlocked("getDisplayRotation", token)
+                    if ok_rot and isinstance(rot_val, dict) and rot_val.get("rotation") is not None:
+                        self._display_rotation = str(rot_val["rotation"])
+                    ok_bl, bl_val, _ = self._call_rpc_unlocked("getBacklightSettings", token)
+                    if ok_bl and isinstance(bl_val, dict):
+                        self._backlight_brightness = int(bl_val.get("max_brightness", 35))
+                        self._backlight_dim_after = int(bl_val.get("dim_after", 0))
+                        self._backlight_off_after = int(bl_val.get("off_after", 0))
+                    ok_dbg, dbg_val, _ = self._call_rpc_unlocked("getUsbDebuggingState", token)
+                    if ok_dbg and isinstance(dbg_val, dict):
+                        self._usb_debugging = bool(dbg_val.get("active", dbg_val.get("enabled", False)))
+                    ok_ts, ts_val, _ = self._call_rpc_unlocked("getTailscaleOnlyAccess", token)
+                    if ok_ts and isinstance(ts_val, dict):
+                        self._tailscale_only = bool(ts_val.get("enabled", False))
+                    if snap["osServicesConnected"]:
+                        ok_os, os_val, _ = self._call_rpc_unlocked("getOsServicesSettings", token)
+                        if ok_os and isinstance(os_val, dict):
+                            self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
+                            self._os_capture_display = os_val.get("capture_display")
+                self._media = self._fetch_storage_media_unlocked(token)
+                self._last_meta_refresh = now
+
+            return self._attach_cached_unlocked(snap)
+
+    def _attach_cached_unlocked(self, snap: dict) -> dict:
+        snap["tokenRole"] = self._role
+        snap["firmware"] = self._firmware
+        snap["sku"] = self._sku
+        snap["deviceID"] = self._device_id
+        snap["keyboardLayout"] = self._keyboard_layout
+        snap["lanIP"] = self._lan_ip
+        snap["ipv6Address"] = self._ipv6
+        snap["networkInterface"] = self._interface
+        snap["macAddress"] = self._mac
+        snap["wifiConnected"] = self._wifi_connected
+        snap["wifiSSID"] = self._wifi_ssid
+        snap["wifiRSSI"] = self._wifi_rssi
+        snap["wifiHotspotActive"] = self._hotspot_active
+        snap["wifiHotspotSSID"] = self._hotspot_ssid
+        snap["wifiHotspotStations"] = self._hotspot_stations
+        snap["cloudConnected"] = self._cloud_connected
+        snap["cloudDomain"] = self._cloud_domain
+        snap["displayRotation"] = self._display_rotation
+        snap["backlightBrightness"] = self._backlight_brightness
+        snap["backlightDimAfter"] = self._backlight_dim_after
+        snap["backlightOffAfter"] = self._backlight_off_after
+        snap["usbDebuggingActive"] = self._usb_debugging
+        snap["tailscaleOnlyEnabled"] = self._tailscale_only
+        snap["jigglerEnabled"] = self._jiggler_enabled
+        snap["wolDevices"] = list(self._wol_devices)
+        snap["osServicesVideoEnabledSetting"] = self._os_video_enabled_setting
+        snap["osServicesCaptureDisplay"] = self._os_capture_display
+        snap["media"] = list(self._media)
+        return snap
+
+    def press_shortcut(self, keys: str, token: str) -> dict:
+        with self._lock:
+            return self._call_mcp_tool_unlocked("press_key", {"keys": keys}, token)
+
+    def type_text(self, text: str, token: str) -> dict:
+        with self._lock:
+            return self._call_mcp_tool_unlocked("type_text", {"text": text}, token)
+
+    def wake_host(self, token: str) -> dict:
+        with self._lock:
+            res = self._call_mcp_tool_unlocked("power", {"action": "wake"}, token)
+            if res["ok"]:
+                return res
+            ok, _, err = self._call_rpc_unlocked("wakeHost", token)
+            if ok:
+                return {"ok": True, "message": "Sent USB wake signal", "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "Wake failed"), "shot": None}
+
+    def toggle_media(self, filename: str, mount: bool, token: str) -> dict:
+        with self._lock:
+            if mount:
+                mode = "CDROM" if filename.lower().endswith(".iso") else "Disk"
+                ok, _, err = self._call_rpc_unlocked(
+                    "mountWithStorage", token, {"filename": filename, "mode": mode}
+                )
+            else:
+                ok, _, err = self._call_rpc_unlocked("unmountImage", token)
+            self._last_meta_refresh = 0.0
+            if ok:
+                return {"ok": True, "message": ("Mounted " if mount else "Ejected ") + filename, "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "Media action failed"), "shot": None}
+
+    def set_display_rotation(self, rotation: str, token: str) -> dict:
+        with self._lock:
+            # rpc_display_settings.c requires double-nested params: {"params": {"rotation": "0"|"90"|"180"|"270"}}.
+            ok, _, err = self._call_rpc_unlocked(
+                "setDisplayRotation", token, {"params": {"rotation": rotation}}
+            )
+            if ok:
+                self._display_rotation = rotation
+                self._last_meta_refresh = 0.0
+                return {"ok": True, "message": f"Rotated physical display to {rotation}°", "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "Rotation failed"), "shot": None}
+
+    def set_backlight(self, brightness: int, token: str) -> dict:
+        with self._lock:
+            clamped = max(0, min(255, int(brightness)))
+            inner = {
+                "max_brightness": clamped,
+                "dim_after": self._backlight_dim_after,
+                "off_after": self._backlight_off_after,
+            }
+            ok, _, err = self._call_rpc_unlocked("setBacklightSettings", token, {"params": inner})
+            if ok:
+                self._backlight_brightness = clamped
+                self._last_meta_refresh = 0.0
+                msg = "Turned off physical display backlight" if clamped == 0 else f"Set physical display brightness to {clamped}/255"
+                return {"ok": True, "message": msg, "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "Backlight update failed"), "shot": None}
+
+    def set_jiggler(self, enabled: bool, token: str) -> dict:
+        with self._lock:
+            ok, _, err = self._call_rpc_unlocked("setJigglerState", token, {"enabled": bool(enabled)})
+            if ok:
+                self._jiggler_enabled = bool(enabled)
+                self._last_meta_refresh = 0.0
+                return {
+                    "ok": True,
+                    "message": "Enabled USB mouse jiggler" if enabled else "Disabled USB mouse jiggler",
+                    "shot": None,
+                }
+            return {"ok": False, "message": str((err or {}).get("message") or "Jiggler update failed"), "shot": None}
+
+    def send_wol(self, mac_address: str, broadcast_ip: str | None, token: str) -> dict:
+        with self._lock:
+            params: dict[str, object] = {"macAddress": mac_address}
+            if broadcast_ip:
+                params["broadcastIP"] = broadcast_ip
+            ok, _, err = self._call_rpc_unlocked("sendWOLMagicPacket", token, params)
+            if ok:
+                return {"ok": True, "message": f"Sent Wake-on-LAN magic packet to {mac_address}", "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "WOL failed"), "shot": None}
+
+    def fetch_region_zoom(self, x: int, y: int, width: int, height: int, token: str) -> tuple[bool, str]:
+        with self._lock:
+            ok, data_url, err = self._fetch_screenshot_unlocked(token, (x, y, width, height))
+            if ok:
+                return True, data_url
+            return False, str((err or {}).get("message") or "Region capture failed")
+
+    def remote_click(self, x: int, y: int, right_click: bool, double_click: bool, token: str) -> dict:
+        with self._lock:
+            args: dict[str, object] = {
+                "x": max(0, int(x)),
+                "y": max(0, int(y)),
+                "button": "right" if right_click else "left",
+            }
+            if double_click:
+                args["double"] = True
+            return self._call_mcp_tool_unlocked("click", args, token)
+
+    def set_os_services_video(self, display_id: str | None, enabled: bool, token: str) -> dict:
+        with self._lock:
+            settings: dict[str, object] = {"video_enabled": bool(enabled)}
+            if display_id:
+                settings["capture_display"] = display_id
+            self._last_meta_refresh = 0.0
+            ok, _, err = self._call_rpc_unlocked("setOsServicesSettings", token, {"settings": settings})
+            if ok:
+                self._os_video_enabled_setting = bool(enabled)
+                if display_id:
+                    self._os_capture_display = display_id
+                msg = f"OS Services capture set to Display {display_id or 'default'}" if enabled else "Switched video source to physical HDMI"
+                return {"ok": True, "message": msg, "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "OS Services update failed"), "shot": None}
+
+    def guest_terminal(self, command: str, token: str) -> tuple[bool, str]:
+        with self._lock:
+            payload = "" if not command else (command if command.endswith("\n") else command + "\n")
+            res = self._call_mcp_tool_unlocked("terminal", {"input": payload}, token)
+            return bool(res["ok"]), str(res["message"])
+
+    def push_guest_clipboard(self, text: str, token: str) -> dict:
+        with self._lock:
+            ok, obj, err = self._call_rpc_unlocked("guestClipboardSet", token, {"text": text})
+            if ok:
+                st = obj.get("status", "ok") if isinstance(obj, dict) else "ok"
+                if st == "ok":
+                    return {
+                        "ok": True,
+                        "message": f"Copied {len(text)} chars to host clipboard via OS Services",
+                        "shot": None,
+                    }
+                return {"ok": False, "message": f"Host clipboard returned {st}", "shot": None}
+            return {"ok": False, "message": str((err or {}).get("message") or "Clipboard set failed"), "shot": None}
+
+    def pull_guest_clipboard(self, token: str) -> tuple[bool, str]:
+        with self._lock:
+            ok, obj, err = self._call_rpc_unlocked("guestClipboardGet", token)
+            if ok:
+                if isinstance(obj, dict) and obj.get("status") == "ok" and isinstance(obj.get("text"), str):
+                    return True, obj["text"]
+                st = obj.get("status", "empty") if isinstance(obj, dict) else "empty"
+                return False, f"Host clipboard is {st}"
+            return False, str((err or {}).get("message") or "Clipboard read failed")
+
+
+class LiveFleetHub:
+    def __init__(
+        self,
+        state_dir: Path,
+        tailscale_fixture: str | None = None,
+        use_macos_keychain: bool = True,
+        start_background: bool = True,
+    ) -> None:
+        self.state_dir = state_dir
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.state_dir / "config.json"
+        self.vault = TokenVault(state_dir, use_macos_keychain=use_macos_keychain)
+        self.tailscale_fixture = tailscale_fixture
+
+        self._lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
+        self.tailnet_suffix = "ts.net"
+        self.tailscale_error: str | None = None
+        self.discovered: list[dict] = []
+        self.manual_entries: list[dict] = []
+        self.overrides: dict[str, dict] = {}
+        self.poll_snapshots: dict[str, dict] = {}
+        self.sessions: dict[str, JetKVMDeviceSession] = {}
+        self.lcd_pages: dict[str, int] = {}
+        self.devices: list[dict] = []
+        self.polling_paused = False
+
+        self._subscribers: set[queue.Queue] = set()
+        self._last_viewer_touch = 0.0
+        self._idempotency: OrderedDict[str, dict] = OrderedDict()
+        self._stop_event = threading.Event()
+        self._load_config()
+        self._rebuild_projected()
+
+        if start_background:
+            self._thread = threading.Thread(target=self._poll_loop, name="jetkvm-poll", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def _load_config(self) -> None:
+        if not self.config_path.is_file():
+            return
+        try:
+            raw = json.loads(self.config_path.read_text("utf-8"))
+            if isinstance(raw, dict):
+                self.overrides = raw.get("overrides") if isinstance(raw.get("overrides"), dict) else {}
+                self.manual_entries = raw.get("manualEntries") if isinstance(raw.get("manualEntries"), list) else []
+        except Exception:
+            pass
+
+    def _persist_config(self) -> None:
+        payload = {"overrides": self.overrides, "manualEntries": self.manual_entries}
+        fd, tmp_name = tempfile.mkstemp(dir=str(self.state_dir), prefix=".cfg-")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, sort_keys=True)
+            os.replace(tmp_name, self.config_path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=16)
+        was_idle = False
+        with self._lock:
+            was_idle = len(self._subscribers) == 0
+            self._subscribers.add(q)
+            self._last_viewer_touch = time.monotonic()
+            q.put_nowait(("fleet", self.envelope()))
+        if was_idle and not self.polling_paused:
+            threading.Thread(
+                target=self.refresh_now,
+                kwargs={"include_screenshots": True, "force_metadata": True},
+                daemon=True,
+            ).start()
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(q)
+
+    def touch_viewer(self) -> None:
+        with self._lock:
+            self._last_viewer_touch = time.monotonic()
+
+    def has_active_viewers(self) -> bool:
+        with self._lock:
+            return len(self._subscribers) > 0 or (time.monotonic() - self._last_viewer_touch) < 12.0
+
+    def _broadcast(self, event: str, payload: dict) -> None:
+        with self._lock:
+            dead = []
+            for q in self._subscribers:
+                try:
+                    q.put_nowait((event, payload))
+                except queue.Full:
+                    try:
+                        q.get_nowait()
+                        q.put_nowait((event, payload))
+                    except Exception:
+                        dead.append(q)
+            for q in dead:
+                self._subscribers.discard(q)
+
+    def envelope(self) -> dict:
+        with self._lock:
+            return {
+                "tailnet": self.tailnet_suffix,
+                "devices": list(self.devices),
+                "pollingPaused": self.polling_paused,
+                "tokenStoreName": "Keychain" if self.vault.use_macos_keychain else "Server Vault",
+            }
+
+    def status_report(self) -> dict:
+        with self._lock:
+            checks = []
+            total = len(self.devices)
+            online_devs = [d for d in self.devices if d.get("fault") != "Offline"]
+            authed = [
+                d
+                for d in online_devs
+                if d.get("tokenConfigured") and d.get("fault") not in ("Needs token", "Token invalid", "API off")
+            ]
+            bad_auth = [d for d in online_devs if d.get("fault") in ("Token invalid", "API off")]
+            needs_tok = [d for d in online_devs if not d.get("tokenConfigured") or d.get("fault") == "Needs token"]
+            offline = [d for d in self.devices if d.get("fault") == "Offline"]
+
+            if self.tailscale_error and not self.manual_entries:
+                checks.append(
+                    {
+                        "id": "tailscale",
+                        "level": "warn",
+                        "says": "Tailscale daemon unavailable",
+                        "why": f"Live discovery could not read tailscale status ({self.tailscale_error}).",
+                        "action": "Start Tailscale on the server or add a KVM endpoint manually.",
+                    }
+                )
+            elif total == 0:
+                checks.append(
+                    {
+                        "id": "tailscale",
+                        "level": "warn",
+                        "says": f"Tailscale up · 0 KVMs on {self.tailnet_suffix}",
+                        "why": "Connected to Tailscale, but no peers matched jetkvm* or *-kvm.",
+                        "action": "Add a Tailscale KVM endpoint manually or connect a Mini to your tailnet.",
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "id": "tailscale",
+                        "level": "ok",
+                        "says": f"Tailscale up · {len(online_devs)} of {total} KVMs online",
+                    }
+                )
+
+            if bad_auth:
+                names = ", ".join(d["name"] for d in bad_auth[:3])
+                checks.append(
+                    {
+                        "id": "auth",
+                        "level": "bad",
+                        "says": f"{len(bad_auth)} KVM token error",
+                        "why": f"Authentication rejected or API disabled on {names}.",
+                        "action": "Open Settings on the affected KVM and paste a valid jk_… token.",
+                    }
+                )
+            elif needs_tok:
+                checks.append(
+                    {
+                        "id": "auth",
+                        "level": "warn",
+                        "says": f"{len(needs_tok)} of {len(online_devs)} KVMs await API token",
+                        "why": "Bearer tokens are required to capture live screens and physical display telemetry.",
+                        "action": "Select Connect token on each unauthenticated KVM.",
+                    }
+                )
+            elif total > 0:
+                checks.append(
+                    {
+                        "id": "auth",
+                        "level": "ok",
+                        "says": f"{len(authed)} authenticated in {'Keychain' if self.vault.use_macos_keychain else 'Server Vault'}",
+                    }
+                )
+
+            if offline:
+                names = ", ".join(d["name"] for d in offline[:3])
+                checks.append(
+                    {
+                        "id": "fleet",
+                        "level": "warn",
+                        "says": f"{len(offline)} KVM offline",
+                        "why": f"{names} did not answer on Tailscale.",
+                        "action": "Verify power and Tailscale connectivity on the offline unit.",
+                    }
+                )
+            elif total > 0:
+                no_hdmi = [d for d in authed if d.get("fault") == "No HDMI"]
+                if no_hdmi:
+                    names = ", ".join(d["name"] for d in no_hdmi[:3])
+                    checks.append(
+                        {
+                            "id": "fleet",
+                            "level": "warn",
+                            "says": f"{len(no_hdmi)} host without HDMI signal",
+                            "why": f"{names} reported no active video signal.",
+                            "action": "Send Wake USB or switch to OS Services display capture.",
+                        }
+                    )
+                else:
+                    checks.append({"id": "fleet", "level": "ok", "says": "All online KVMs nominal"})
+
+            return {"checks": checks, "checked_at": iso_now()}
+
+    def _poll_loop(self) -> None:
+        self.refresh_tailscale_only()
+        tick = 0
+        while not self._stop_event.wait(4.5):
+            tick += 1
+            if self.has_active_viewers() and not self.polling_paused:
+                self.refresh_now(include_screenshots=True, force_metadata=(tick % 6 == 0))
+            elif tick % 4 == 0:
+                self.refresh_tailscale_only()
+
+    def refresh_tailscale_only(self) -> None:
+        try:
+            suffix, found = fetch_tailscale_status(self.tailscale_fixture)
+            with self._lock:
+                self.tailnet_suffix = suffix
+                self.discovered = found
+                self.tailscale_error = None
+                self._rebuild_projected()
+            self._broadcast("fleet", self.envelope())
+        except Exception as exc:
+            with self._lock:
+                self.tailscale_error = str(exc)
+                self._rebuild_projected()
+
+    def _session_for(self, host: str, base_url: str) -> JetKVMDeviceSession:
+        with self._lock:
+            sess = self.sessions.get(host)
+            if sess is None or sess.base_url != base_url.rstrip("/"):
+                sess = JetKVMDeviceSession(host, base_url)
+                self.sessions[host] = sess
+            return sess
+
+    def refresh_now(
+        self,
+        only_device_id: str | None = None,
+        include_screenshots: bool = True,
+        force_metadata: bool = False,
+    ) -> None:
+        if only_device_id is None and not self._refresh_lock.acquire(blocking=False):
+            with self._refresh_lock:
+                return
+        try:
+            if only_device_id is None:
+                try:
+                    suffix, found = fetch_tailscale_status(self.tailscale_fixture)
+                    with self._lock:
+                        self.tailnet_suffix = suffix
+                        self.discovered = found
+                        self.tailscale_error = None
+                except Exception as exc:
+                    with self._lock:
+                        self.tailscale_error = str(exc)
+
+            with self._lock:
+                self._rebuild_projected()
+                targets = [
+                    d
+                    for d in self.devices
+                    if (not only_device_id or d["id"] == only_device_id) and d.get("fault") != "Offline"
+                ]
+
+            tasks = []
+            for dev in targets:
+                op_ref = (self.overrides.get(dev["id"]) or {}).get("opTokenRef")
+                token = self.vault.active_token(dev["host"], dev["id"], op_ref)
+                if not token:
+                    continue
+                sess = self._session_for(dev["host"], dev["baseURL"])
+                tasks.append((dev["id"], sess, token))
+
+            if tasks:
+                with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+                    futures = [
+                        (
+                            dev_id,
+                            pool.submit(sess.poll, token, include_screenshots, force_metadata),
+                        )
+                        for dev_id, sess, token in tasks
+                    ]
+                    for dev_id, fut in futures:
+                        try:
+                            snap = fut.result(timeout=18)
+                        except Exception:
+                            continue
+                        with self._lock:
+                            prev = self.poll_snapshots.get(dev_id)
+                            if snap.get("screenshotDataURL") is None and prev:
+                                snap["screenshotDataURL"] = prev.get("screenshotDataURL")
+                                snap["screenshotCapturedAt"] = prev.get("screenshotCapturedAt")
+                            self.poll_snapshots[dev_id] = snap
+
+            with self._lock:
+                self._rebuild_projected()
+            self._broadcast("fleet", self.envelope())
+        finally:
+            if only_device_id is None and self._refresh_lock.locked():
+                try:
+                    self._refresh_lock.release()
+                except RuntimeError:
+                    pass
+
+    def _rebuild_projected(self) -> None:
+        now = time.time()
+        built = []
+        seen_hosts = set()
+        for item in self.discovered:
+            seen_hosts.add(item["host"].lower())
+            built.append(
+                self._project_device(
+                    dev_id=item["id"],
+                    default_name=item["defaultName"],
+                    host=item["host"],
+                    ip=item["ip"],
+                    default_mac=item.get("macAddress"),
+                    default_model=item["model"],
+                    online=bool(item["online"]),
+                    direct_addr=item.get("directAddr"),
+                    relay_code=item.get("relayCode"),
+                    default_ssh=item["pairedSSHHost"],
+                    default_screen=item["defaultScreen"],
+                    now=now,
+                )
+            )
+        for manual in self.manual_entries:
+            h_low = str(manual.get("host", "")).lower()
+            if not h_low or h_low in seen_hosts:
+                continue
+            seen_hosts.add(h_low)
+            built.append(
+                self._project_device(
+                    dev_id=str(manual["id"]),
+                    default_name=str(manual["name"]),
+                    host=str(manual["host"]),
+                    ip=str(manual.get("ip") or manual["host"]),
+                    default_mac=None,
+                    default_model=str(manual.get("model") or "JetKVM Mini"),
+                    online=True,
+                    direct_addr=None,
+                    relay_code=None,
+                    default_ssh=str(manual.get("ssh") or ""),
+                    default_screen=str(manual.get("screen") or "mac"),
+                    now=now,
+                )
+            )
+        self.devices = built
+
+    def _project_device(
+        self,
+        dev_id: str,
+        default_name: str,
+        host: str,
+        ip: str,
+        default_mac: str | None,
+        default_model: str,
+        online: bool,
+        direct_addr: str | None,
+        relay_code: str | None,
+        default_ssh: str,
+        default_screen: str,
+        now: float,
+    ) -> dict:
+        ov = self.overrides.get(dev_id) or {}
+        op_ref = ov.get("opTokenRef")
+        has_token, token_source = self.vault.token_meta(host, dev_id, op_ref)
+        snap = self.poll_snapshots.get(dev_id) or {}
+        model = ov.get("model") or default_model
+        explicit_scheme = ov.get("scheme")
+        if explicit_scheme in ("http", "https"):
+            base_scheme = explicit_scheme
+        else:
+            base_scheme = (
+                "http"
+                if (
+                    model == "JetKVM Mini"
+                    or host.endswith(".ts.net")
+                    or host.startswith("100.")
+                    or host.startswith("127.")
+                    or host.startswith("localhost")
+                )
+                else "https"
+            )
+        base_url = f"{base_scheme}://{host}"
+
+        screen = ov.get("screen") or default_screen
+        if not ov.get("screen") and snap.get("guestOS"):
+            if snap["guestOS"] == "macos":
+                screen = "mac"
+            elif snap["guestOS"] == "windows":
+                screen = "windows"
+
+        is_relay = bool(online and not direct_addr and relay_code)
+        if not online:
+            fault = "Offline"
+        elif not has_token:
+            fault = "Needs token"
+        else:
+            fault = snap.get("fault")
+
+        cap_ts = snap.get("screenshotCapturedAt")
+        if isinstance(cap_ts, (int, float)):
+            age_seconds = max(0, int(round(now - cap_ts)))
+            captured_ms = cap_ts * 1000.0
+        else:
+            age_seconds = None
+            captured_ms = None
+
+        latency = snap.get("latencyMs")
+        ladder = []
+        if not online:
+            ladder.append(
+                {
+                    "id": "ts-down",
+                    "tier": "Tailscale WireGuard",
+                    "endpoint": ip,
+                    "state": "Failed",
+                    "detail": "Peer offline in tailnet",
+                }
+            )
+        elif direct_addr:
+            rtt_text = f"{latency} ms HTTP RTT" if latency is not None else "Direct UDP active"
+            ladder.append(
+                {
+                    "id": "ts-direct",
+                    "tier": "Tailscale Direct UDP",
+                    "endpoint": direct_addr,
+                    "state": "Selected",
+                    "detail": rtt_text,
+                }
+            )
+            if relay_code:
+                ladder.append(
+                    {
+                        "id": "ts-derp",
+                        "tier": f"Tailscale DERP ({relay_code})",
+                        "endpoint": f"derp-{relay_code}",
+                        "state": "Standby",
+                        "detail": "Fallback relay ready",
+                    }
+                )
+        else:
+            code = relay_code or "derp"
+            ladder.append(
+                {
+                    "id": "ts-direct",
+                    "tier": "Tailscale Direct UDP",
+                    "endpoint": ip,
+                    "state": "Skipped",
+                    "detail": "No direct UDP path",
+                }
+            )
+            ladder.append(
+                {
+                    "id": "ts-derp",
+                    "tier": f"Tailscale DERP ({code})",
+                    "endpoint": f"derp-{code}",
+                    "state": "Selected",
+                    "detail": f"{latency} ms relayed" if latency is not None else "Relayed",
+                }
+            )
+
+        api_state = (
+            "Selected"
+            if (has_token and fault not in ("Token invalid", "API off"))
+            else ("Failed" if has_token else "Standby")
+        )
+        api_detail = (
+            (f"{snap['tokenRole']} token authenticated" if snap.get("tokenRole") else (snap.get("authError") or "Authenticated"))
+            if has_token
+            else "Awaiting API token"
+        )
+        ladder.append(
+            {
+                "id": "api-http",
+                "tier": f"JetKVM API ({base_scheme.upper()})",
+                "endpoint": f"{host}/api/rpc",
+                "state": api_state,
+                "detail": api_detail,
+            }
+        )
+        lan_ip = snap.get("lanIP")
+        if isinstance(lan_ip, str) and lan_ip:
+            iface = f" ({snap['networkInterface']})" if snap.get("networkInterface") else ""
+            ladder.append(
+                {
+                    "id": "lan-ip",
+                    "tier": f"Local LAN{iface}",
+                    "endpoint": lan_ip,
+                    "state": "Standby",
+                    "detail": "Physical Mini display IP",
+                }
+            )
+
+        return {
+            "id": dev_id,
+            "name": ov.get("name") or default_name,
+            "screen": screen,
+            "age": age_seconds,
+            "capturedAtMs": captured_ms,
+            "liveImage": snap.get("screenshotDataURL"),
+            "model": model,
+            "ip": ip,
+            "lanIP": lan_ip or ip,
+            "ipv6Address": snap.get("ipv6Address"),
+            "networkInterface": snap.get("networkInterface"),
+            "sku": snap.get("sku"),
+            "deviceID": snap.get("deviceID"),
+            "macAddress": snap.get("macAddress") or default_mac,
+            "wifiConnected": bool(snap.get("wifiConnected", False)),
+            "wifiSSID": snap.get("wifiSSID"),
+            "wifiRSSI": snap.get("wifiRSSI"),
+            "wifiHotspotActive": bool(snap.get("wifiHotspotActive", False)),
+            "wifiHotspotSSID": snap.get("wifiHotspotSSID"),
+            "wifiHotspotStations": int(snap.get("wifiHotspotStations") or 0),
+            "cloudConnected": bool(snap.get("cloudConnected", False)),
+            "cloudDomain": snap.get("cloudDomain"),
+            "displayRotation": str(snap.get("displayRotation") or "270"),
+            "backlightBrightness": int(snap.get("backlightBrightness", 35)),
+            "backlightDimAfter": int(snap.get("backlightDimAfter", 0)),
+            "backlightOffAfter": int(snap.get("backlightOffAfter", 0)),
+            "usbDebuggingActive": bool(snap.get("usbDebuggingActive", False)),
+            "tailscaleOnlyEnabled": bool(snap.get("tailscaleOnlyEnabled", False)),
+            "jigglerEnabled": bool(snap.get("jigglerEnabled", False)),
+            "wolDevices": snap.get("wolDevices") or [],
+            "host": host,
+            "baseURL": base_url,
+            "ssh": ov.get("ssh") if ov.get("ssh") is not None else default_ssh,
+            "latency": latency,
+            "relay": is_relay,
+            "relayCode": relay_code,
+            "layout": snap.get("keyboardLayout") or "en-US",
+            "quality": "Auto",
+            "resolutionLabel": snap.get("resolutionLabel"),
+            "fps": snap.get("fps"),
+            "streamingViewers": snap.get("streamingViewers"),
+            "usbState": snap.get("usbState"),
+            "firmware": snap.get("firmware"),
+            "osServicesConnected": bool(snap.get("osServicesConnected", False)),
+            "osServicesVersion": snap.get("osServicesVersion"),
+            "osServicesVideoActive": bool(snap.get("osServicesVideoActive", False)),
+            "osServicesVideoEnabledSetting": bool(snap.get("osServicesVideoEnabledSetting", False)),
+            "osServicesCaptureDisplay": snap.get("osServicesCaptureDisplay"),
+            "osServicesAvailableDisplays": snap.get("osServicesAvailableDisplays") or [],
+            "guestClipboardReady": bool(snap.get("guestClipboardReady", False)),
+            "guestTerminalReady": bool(snap.get("guestTerminalReady", False)),
+            "tokenConfigured": has_token,
+            "tokenSource": token_source,
+            "tokenRole": snap.get("tokenRole"),
+            "authError": snap.get("authError"),
+            "fault": fault,
+            "lcdPage": int(self.lcd_pages.get(dev_id, 0)),
+            "media": snap.get("media") or [],
+            "ladder": ladder,
+            "isLive": True,
+        }
+
+    def _find_device(self, dev_id: str) -> dict | None:
+        with self._lock:
+            return next((d for d in self.devices if d["id"] == dev_id), None)
+
+    def _token_for_device(self, dev: dict) -> str | None:
+        op_ref = (self.overrides.get(dev["id"]) or {}).get("opTokenRef")
+        return self.vault.active_token(dev["host"], dev["id"], op_ref)
+
+    def _apply_shot_outcome(self, dev_id: str, shot: str | None) -> None:
+        if not shot:
+            return
+        with self._lock:
+            snap = dict(self.poll_snapshots.get(dev_id) or {})
+            snap["screenshotDataURL"] = shot
+            snap["screenshotCapturedAt"] = time.time()
+            snap["fault"] = None
+            self.poll_snapshots[dev_id] = snap
+            self._rebuild_projected()
+        self._broadcast("fleet", self.envelope())
+
+    def handle_action(self, body: dict, idem_key: str | None = None) -> dict:
+        if idem_key:
+            with self._lock:
+                cached = self._idempotency.get(idem_key)
+                if cached is not None:
+                    return cached
+
+        result = self._execute_action(body)
+
+        if idem_key:
+            with self._lock:
+                self._idempotency[idem_key] = result
+                while len(self._idempotency) > 128:
+                    self._idempotency.popitem(last=False)
+        return result
+
+    def _execute_action(self, body: dict) -> dict:
+        action_type = str(body.get("type") or "")
+        dev_id = str(body.get("id") or "")
+        self.touch_viewer()
+
+        if action_type == "liveRefresh":
+            only = dev_id if dev_id else None
+            self.refresh_now(only_device_id=only, include_screenshots=True, force_metadata=False)
+            with self._lock:
+                has_shots = any(d.get("liveImage") for d in self.devices)
+            note = (
+                "Refreshed live Tailscale snapshots"
+                if has_shots
+                else "Tailscale refreshed · add API token to capture screenshots"
+            )
+            return {"ok": True, "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveSetPollPaused":
+            paused = bool(body.get("paused", False))
+            with self._lock:
+                self.polling_paused = paused
+            if not paused:
+                self.refresh_now(include_screenshots=True, force_metadata=False)
+            return {"ok": True, "fleet": self.envelope()}
+
+        if action_type == "liveCycleLcd":
+            with self._lock:
+                self.lcd_pages[dev_id] = (self.lcd_pages.get(dev_id, 0) + 1) % 4
+                self._rebuild_projected()
+            self._broadcast("fleet", self.envelope())
+            return {"ok": True, "fleet": self.envelope()}
+
+        if action_type == "liveSaveSettings":
+            dev = self._find_device(dev_id)
+            if not dev:
+                return {"ok": False, "notice": "Device not found"}
+            with self._lock:
+                ov = dict(self.overrides.get(dev_id) or {})
+                name = str(body.get("name") or "").strip()
+                if name:
+                    ov["name"] = name
+                if "ssh" in body and body.get("ssh") is not None:
+                    ov["ssh"] = str(body.get("ssh")).strip()
+                if body.get("screen"):
+                    ov["screen"] = str(body["screen"])
+                if body.get("model"):
+                    ov["model"] = str(body["model"])
+                note = f"Saved settings for {ov.get('name') or dev['name']}"
+                token_in = str(body.get("token") or "").strip()
+                if token_in:
+                    if token_in.startswith("op://"):
+                        ov["opTokenRef"] = token_in
+                        self.vault.clear_secret(dev["host"])
+                        ok_op, msg_op = self.vault.resolve_op_ref(token_in)
+                        note = (
+                            f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
+                            if ok_op
+                            else f"Saved op:// ref, but op read failed: {msg_op}"
+                        )
+                    else:
+                        ov.pop("opTokenRef", None)
+                        _, store_name = self.vault.save_secret(dev["host"], token_in)
+                        note = f"API token saved to {store_name} for {ov.get('name') or dev['name']}"
+                    if dev["host"] in self.sessions:
+                        self.sessions[dev["host"]].invalidate_static_cache()
+                self.overrides[dev_id] = ov
+                self._persist_config()
+                self._rebuild_projected()
+            self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
+            return {"ok": True, "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveClearToken":
+            dev = self._find_device(dev_id)
+            if not dev:
+                return {"ok": False, "notice": "Device not found"}
+            with self._lock:
+                ov = dict(self.overrides.get(dev_id) or {})
+                old_op = ov.pop("opTokenRef", None)
+                self.overrides[dev_id] = ov
+                self.vault.clear_secret(dev["host"], old_op)
+                self.poll_snapshots.pop(dev_id, None)
+                if dev["host"] in self.sessions:
+                    self.sessions[dev["host"]].invalidate_static_cache()
+                self._persist_config()
+                self._rebuild_projected()
+            self._broadcast("fleet", self.envelope())
+            store_name = "Keychain" if self.vault.use_macos_keychain else "Server Vault"
+            return {"ok": True, "notice": f"Removed API token from {store_name} for {dev['name']}", "fleet": self.envelope()}
+
+        if action_type == "liveAddManual":
+            raw_host = str(body.get("host") or "").strip()
+            scheme_override = None
+            if "://" in raw_host:
+                parsed = urllib.parse.urlparse(raw_host)
+                if parsed.scheme in ("http", "https"):
+                    scheme_override = parsed.scheme
+                raw_host = parsed.netloc or parsed.path
+            cleaned_host = raw_host.strip("/")
+            if not cleaned_host:
+                return {"ok": False, "notice": "Enter a valid Tailscale hostname or IP"}
+            slug = cleaned_host.split(".")[0].split(":")[0].lower() or "kvm"
+            name = str(body.get("name") or "").strip() or slug
+            entry = {
+                "id": slug,
+                "name": name,
+                "host": cleaned_host,
+                "ip": cleaned_host.split(":")[0],
+                "screen": str(body.get("screen") or "mac"),
+                "model": str(body.get("model") or "JetKVM Mini"),
+                "ssh": str(body.get("ssh") or "").strip(),
+            }
+            token_in = str(body.get("token") or "").strip()
+            with self._lock:
+                self.manual_entries = [
+                    m
+                    for m in self.manual_entries
+                    if m.get("id") != slug and str(m.get("host", "")).lower() != cleaned_host.lower()
+                ]
+                self.manual_entries.append(entry)
+                ov = dict(self.overrides.get(slug) or {})
+                if scheme_override:
+                    ov["scheme"] = scheme_override
+                if token_in:
+                    if token_in.startswith("op://"):
+                        ov["opTokenRef"] = token_in
+                        self.vault.resolve_op_ref(token_in)
+                    else:
+                        self.vault.save_secret(cleaned_host, token_in)
+                if ov:
+                    self.overrides[slug] = ov
+                self._persist_config()
+                self._rebuild_projected()
+            self.refresh_now(only_device_id=slug, include_screenshots=True, force_metadata=True)
+            return {"ok": True, "notice": f"Added {name} ({cleaned_host})", "fleet": self.envelope()}
+
+        dev = self._find_device(dev_id)
+        if not dev:
+            return {"ok": False, "notice": "Device not found"}
+        token = self._token_for_device(dev)
+        if not token:
+            return {"ok": False, "notice": "Configure an API token in Settings first"}
+        sess = self._session_for(dev["host"], dev["baseURL"])
+
+        if action_type == "liveShortcut":
+            label = str(body.get("label") or "Shortcut")
+            keys = str(body.get("keys") or "")
+            out = sess.press_shortcut(keys, token)
+            if out.get("shot"):
+                self._apply_shot_outcome(dev_id, out["shot"])
+            elif out["ok"]:
+                self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=False)
+            note = f"Sent {label} to {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveTypeHid":
+            text = str(body.get("text") or "")
+            out = sess.type_text(text, token)
+            if out.get("shot"):
+                self._apply_shot_outcome(dev_id, out["shot"])
+            note = f"Typed {len(text)} characters on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveWake":
+            out = sess.wake_host(token)
+            if out.get("shot"):
+                self._apply_shot_outcome(dev_id, out["shot"])
+            else:
+                time.sleep(0.5)
+                self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=False)
+            note = f"Sent USB wake pulse to {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveToggleMedia":
+            filename = str(body.get("filename") or "")
+            mount = bool(body.get("mount", True))
+            out = sess.toggle_media(filename, mount, token)
+            self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
+            return {"ok": out["ok"], "notice": out["message"], "fleet": self.envelope()}
+
+        if action_type == "liveSetDisplayRotation":
+            rotation = str(body.get("rotation") or "270")
+            out = sess.set_display_rotation(rotation, token)
+            self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "liveSetBacklight":
+            brightness = int(body.get("brightness", 35))
+            out = sess.set_backlight(brightness, token)
+            self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "liveSetJiggler":
+            enabled = bool(body.get("enabled", False))
+            out = sess.set_jiggler(enabled, token)
+            self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "liveSendWOL":
+            mac = str(body.get("macAddress") or "")
+            bcast = str(body.get("broadcastIP") or "") or None
+            out = sess.send_wol(mac, bcast, token)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}"}
+
+        if action_type == "liveRegionZoom":
+            x = int(body.get("x", 0))
+            y = int(body.get("y", 0))
+            w = int(body.get("width", 360))
+            h = int(body.get("height", 202))
+            ok_z, val = sess.fetch_region_zoom(x, y, w, h, token)
+            return {
+                "ok": ok_z,
+                "regionZoom": {
+                    "id": dev_id,
+                    "ok": ok_z,
+                    "dataURL": val if ok_z else None,
+                    "error": None if ok_z else val,
+                },
+            }
+
+        if action_type == "liveRemoteClick":
+            x = int(body.get("x", 0))
+            y = int(body.get("y", 0))
+            right = bool(body.get("right", False))
+            double = bool(body.get("double", False))
+            out = sess.remote_click(x, y, right, double, token)
+            if out.get("shot"):
+                self._apply_shot_outcome(dev_id, out["shot"])
+            note = f"Clicked ({x}, {y}) on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveSetOsDisplay":
+            display_id = str(body.get("displayId") or "") or None
+            enabled = bool(body.get("enabled", True))
+            out = sess.set_os_services_video(display_id, enabled, token)
+            if out["ok"]:
+                time.sleep(0.5)
+                self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "liveGuestTerminal":
+            cmd = str(body.get("command") or "")
+            ok_t, output = sess.guest_terminal(cmd, token)
+            return {
+                "ok": ok_t,
+                "guestTerminal": {"id": dev_id, "ok": ok_t, "output": output},
+            }
+
+        if action_type == "livePushGuestClipboard":
+            text = str(body.get("text") or "")
+            out = sess.push_guest_clipboard(text, token)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}"}
+
+        if action_type == "livePullGuestClipboard":
+            ok_c, val = sess.pull_guest_clipboard(token)
+            if ok_c:
+                return {
+                    "ok": True,
+                    "clipboardText": val,
+                    "notice": f"Pulled {len(val)} chars from {dev['name']} clipboard",
+                }
+            return {"ok": False, "notice": f"{dev['name']}: {val}"}
+
+        return {"ok": False, "notice": f"Unsupported action: {action_type}"}
+
+
+class CommandCenterHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, server_address: tuple[str, int], hub: LiveFleetHub, allowed_users: set[str]) -> None:
+        super().__init__(server_address, CommandCenterRequestHandler)
+        self.hub = hub
+        self.allowed_users = allowed_users
+
+
+class CommandCenterRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        if os.environ.get("COMMAND_CENTER_QUIET") == "1":
+            return
+        super().log_message(fmt, *args)
+
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _check_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        parsed = urllib.parse.urlparse(origin)
+        host_hdr = (self.headers.get("Host") or "").lower()
+        return bool(parsed.netloc and parsed.netloc.lower() == host_hdr)
+
+    def _check_tailscale_acl(self) -> bool:
+        allowed = self.server.allowed_users  # type: ignore[attr-defined]
+        if not allowed:
+            return True
+        client_ip = self.client_address[0]
+        require_hdr = os.environ.get("COMMAND_CENTER_REQUIRE_TAILSCALE_HEADER") == "1"
+        if client_ip in ("127.0.0.1", "::1") and not require_hdr:
+            return True
+        login = (self.headers.get("Tailscale-User-Login") or "").strip().lower()
+        return login in allowed
+
+    def _send_json(self, status: int, obj: dict) -> None:
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self._send_security_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_OPTIONS(self) -> None:
+        if not self._check_origin():
+            self._send_json(403, {"ok": False, "error": "Cross-origin access denied"})
+            return
+        self.send_response(204)
+        self._send_security_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        if not self._check_origin():
+            self._send_json(403, {"ok": False, "error": "Cross-origin access denied"})
+            return
+        if not self._check_tailscale_acl():
+            self._send_json(403, {"ok": False, "error": "Tailscale identity not authorized"})
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        hub: LiveFleetHub = self.server.hub  # type: ignore[attr-defined]
+
+        if path in ("/api/status", "/api/health"):
+            self._send_json(200, hub.status_report())
+            return
+
+        if path == "/api/fleet":
+            hub.touch_viewer()
+            self._send_json(200, hub.envelope())
+            return
+
+        if path == "/api/events":
+            self._serve_sse(hub)
+            return
+
+        if path.startswith("/api/"):
+            self._send_json(404, {"ok": False, "error": "Unknown API endpoint"})
+            return
+
+        self._serve_static(path)
+
+    def do_POST(self) -> None:
+        if not self._check_origin():
+            self._send_json(403, {"ok": False, "error": "Cross-origin access denied"})
+            return
+        if not self._check_tailscale_acl():
+            self._send_json(403, {"ok": False, "error": "Tailscale identity not authorized"})
+            return
+
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/api/action":
+            self._send_json(404, {"ok": False, "error": "Unknown API endpoint"})
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 262144:
+            self._send_json(400, {"ok": False, "error": "Invalid payload size"})
+            return
+        raw = self.rfile.read(length)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "Malformed JSON body"})
+            return
+
+        idem_key = (self.headers.get("X-Idempotency-Key") or "").strip() or None
+        hub: LiveFleetHub = self.server.hub  # type: ignore[attr-defined]
+        result = hub.handle_action(body, idem_key=idem_key)
+        self._send_json(200, result)
+
+    def _serve_sse(self, hub: LiveFleetHub) -> None:
+        self.send_response(200)
+        self._send_security_headers()
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        sub = hub.subscribe()
+        try:
+            while True:
+                try:
+                    event_name, payload = sub.get(timeout=15.0)
+                    wire = f"event: {event_name}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
+                    self.wfile.write(wire)
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            hub.unsubscribe(sub)
+
+    def _serve_static(self, raw_path: str) -> None:
+        rel = raw_path.lstrip("/") or "index.html"
+        target = (UI_DIR / rel).resolve()
+        try:
+            target.relative_to(UI_DIR.resolve())
+        except ValueError:
+            self._send_json(403, {"ok": False, "error": "Forbidden"})
+            return
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.is_file():
+            self._send_json(404, {"ok": False, "error": "Not found"})
+            return
+
+        ext = target.suffix.lower()
+        ctype = MIME_OVERRIDES.get(ext) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        data = target.read_bytes()
+        accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+        use_gzip = "gzip" in accept_enc and ext in (".html", ".css", ".js", ".mjs", ".svg", ".json", ".webmanifest")
+        if use_gzip:
+            data = gzip.compress(data, compresslevel=6)
+        self.send_response(200)
+        self._send_security_headers()
+        self.send_header("Content-Type", ctype)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        cache = "public, max-age=604800" if ext in (".svg", ".webp", ".png", ".mjs") else "no-cache"
+        self.send_header("Cache-Control", cache)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def run_self_test() -> None:
+    os.environ["COMMAND_CENTER_QUIET"] = "1"
+    mac = extract_hardware_mac("jetkvm-a4cf1299b001")
+    assert mac == "A4:CF:12:99:B0:01", f"unexpected MAC: {mac}"
+    assert extract_hardware_mac("mac-mini") is None
+
+    sample_ts = {
+        "MagicDNSSuffix": "dog-basilisk.ts.net",
+        "Peer": {
+            "k1": {
+                "HostName": "mac-mini",
+                "DNSName": "mac-mini.dog-basilisk.ts.net.",
+                "OS": "macOS",
+                "TailscaleIPs": ["100.101.20.11"],
+                "Online": True,
+                "CurAddr": "192.168.1.11:41641",
+                "Relay": "ord",
+            },
+            "k2": {
+                "HostName": "jetkvm-a4cf1299b001",
+                "DNSName": "mac-mini-kvm.dog-basilisk.ts.net.",
+                "OS": "",
+                "TailscaleIPs": ["100.101.20.12"],
+                "Online": True,
+                "CurAddr": "192.168.1.12:41641",
+                "Relay": "ord",
+            },
+            "k3": {
+                "HostName": "alexandria",
+                "DNSName": "alexandria.dog-basilisk.ts.net.",
+                "OS": "linux",
+                "TailscaleIPs": ["100.101.20.21"],
+                "Online": True,
+                "CurAddr": "",
+                "Relay": "nyc",
+            },
+            "k4": {
+                "HostName": "jetkvm-a4cf1299b002",
+                "DNSName": "alexandria-kvm.dog-basilisk.ts.net.",
+                "OS": "",
+                "TailscaleIPs": ["100.101.20.22"],
+                "Online": True,
+                "CurAddr": "",
+                "Relay": "nyc",
+            },
+        },
+    }
+    suffix, kvms = parse_tailscale_status_json(json.dumps(sample_ts))
+    assert suffix == "dog-basilisk.ts.net"
+    assert len(kvms) == 2
+    by_id = {k["id"]: k for k in kvms}
+    assert by_id["mac-mini-kvm"]["defaultScreen"] == "mac"
+    assert by_id["mac-mini-kvm"]["pairedSSHHost"] == "mac-mini.dog-basilisk.ts.net"
+    assert by_id["alexandria-kvm"]["defaultScreen"] == "unraid"
+    assert by_id["alexandria-kvm"]["pairedSSHHost"] == "root@alexandria.dog-basilisk.ts.net"
+
+    fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    mock_calls: list[str] = []
+
+    class StubMiniHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.headers.get("Authorization") != "Bearer jk_unit_stub_secret":
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":-32001,"message":"Invalid token"}}')
+                return
+            mock_calls.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(fake_jpeg)))
+            self.end_headers()
+            self.wfile.write(fake_jpeg)
+
+        def do_POST(self) -> None:
+            if self.headers.get("Authorization") != "Bearer jk_unit_stub_secret":
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":-32001,"message":"Invalid token"}}')
+                return
+            ln = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(ln).decode("utf-8"))
+            method = req.get("method")
+            mock_calls.append(f"{self.path}:{method}")
+            if self.path == "/api/mcp":
+                if method == "tools/list":
+                    res = {"result": {"tools": [{"name": "screenshot"}, {"name": "press_key"}, {"name": "call_method"}]}}
+                else:
+                    tool_name = (req.get("params") or {}).get("name")
+                    res = {"result": {"isError": False, "content": [{"type": "text", "text": f"ran {tool_name}"}]}}
+            else:
+                rpc_table = {
+                    "getVideoState": {
+                        "ready": True,
+                        "streaming": 1,
+                        "width": 1920,
+                        "height": 1080,
+                        "fps": 30,
+                        "guestTerminal": True,
+                        "guestClipboard": {"os": "macos", "read": True, "write": True},
+                        "osServices": {"connected": True, "video": False, "sender": {"version": "0.5.25", "displays": ["1", "3"]}},
+                    },
+                    "getUSBState": "configured",
+                    "getLocalVersion": {"appVersion": "0.5.25", "sku": "jetkvm-mini-wireless"},
+                    "getDeviceID": "mini-01",
+                    "getKeyboardLayout": "en-US",
+                    "getJigglerState": False,
+                    "getWakeOnLanDevices": [{"name": "Mac mini", "macAddress": "AA:BB:CC:DD:EE:FF"}],
+                    "getNetworkState": {"ipv4_address": "192.168.1.50", "interface_name": "wlan0", "mac_address": "a4:cf:12:99:b0:01"},
+                    "getWifiSettings": {"connected": True, "ssid": "LabNet", "rssi": -51},
+                    "getWifiAccessPoint": {"enabled": False, "active": False, "stations": 0},
+                    "getCloudState": {"connected": False},
+                    "getDisplayRotation": {"rotation": "270"},
+                    "getBacklightSettings": {"max_brightness": 35, "dim_after": 0, "off_after": 0},
+                    "getUsbDebuggingState": {"active": False},
+                    "getTailscaleOnlyAccess": {"enabled": True},
+                    "getOsServicesSettings": {"video_enabled": False, "capture_display": "1"},
+                    "getVirtualMediaState": {"filename": None},
+                    "listStorageFiles": {"files": [{"filename": "macos-recovery.img", "size": 104857600}]},
+                    "guestClipboardGet": {"status": "ok", "text": "clip-ok"},
+                }
+                res = {"result": rpc_table.get(method, {})}
+            raw = json.dumps(res).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    stub_srv = ThreadingHTTPServer(("127.0.0.1", 0), StubMiniHandler)
+    stub_port = stub_srv.server_address[1]
+    threading.Thread(target=stub_srv.serve_forever, daemon=True).start()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        fix_file = tmp_dir / "ts.json"
+        fix_file.write_text(json.dumps({"MagicDNSSuffix": "dog-basilisk.ts.net", "Peer": {}}), "utf-8")
+
+        hub = LiveFleetHub(
+            state_dir=tmp_dir / "state",
+            tailscale_fixture=str(fix_file),
+            use_macos_keychain=False,
+            start_background=False,
+        )
+        web_srv = CommandCenterHTTPServer(("127.0.0.1", 0), hub, allowed_users=set())
+        web_port = web_srv.server_address[1]
+        threading.Thread(target=web_srv.serve_forever, daemon=True).start()
+
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", web_port, timeout=5)
+            conn.request("OPTIONS", "/api/status", headers={"Origin": "https://evil.example"})
+            bad_resp = conn.getresponse()
+            bad_resp.read()
+            assert bad_resp.status == 403, f"expected 403 on hostile origin, got {bad_resp.status}"
+
+            add_payload = json.dumps(
+                {
+                    "type": "liveAddManual",
+                    "name": "Stub Mini",
+                    "host": f"http://127.0.0.1:{stub_port}",
+                    "screen": "mac",
+                    "model": "JetKVM Mini",
+                    "ssh": "mac-mini.dog-basilisk.ts.net",
+                    "token": "jk_unit_stub_secret",
+                }
+            ).encode("utf-8")
+            conn.request(
+                "POST",
+                "/api/action",
+                body=add_payload,
+                headers={"Content-Type": "application/json", "X-Idempotency-Key": "idem-1"},
+            )
+            r1 = conn.getresponse()
+            body_text = r1.read().decode("utf-8")
+            assert r1.status == 200
+            assert "jk_unit_stub_secret" not in body_text, "token leaked in action response"
+            parsed_r1 = json.loads(body_text)
+            assert parsed_r1["ok"] is True
+            devs = parsed_r1["fleet"]["devices"]
+            assert len(devs) == 1
+            d0 = devs[0]
+            assert d0["resolutionLabel"] == "1920 × 1080"
+            assert d0["wifiSSID"] == "LabNet"
+            assert d0["tokenRole"] == "Admin"
+            assert d0["tokenSource"] == "Server Vault"
+            assert d0["liveImage"].startswith("data:image/jpeg;base64,")
+
+            calls_before = len(mock_calls)
+            conn.request(
+                "POST",
+                "/api/action",
+                body=add_payload,
+                headers={"Content-Type": "application/json", "X-Idempotency-Key": "idem-1"},
+            )
+            r_dup = conn.getresponse()
+            r_dup.read()
+            assert r_dup.status == 200
+            assert len(mock_calls) == calls_before, "idempotency key did not short-circuit duplicate POST"
+
+            conn.request("GET", "/api/status")
+            st_resp = conn.getresponse()
+            st_raw = st_resp.read().decode("utf-8")
+            assert "jk_unit_stub_secret" not in st_raw
+            st_obj = json.loads(st_raw)
+            assert isinstance(st_obj.get("checks"), list) and len(st_obj["checks"]) >= 3
+            assert all(c["level"] == "ok" for c in st_obj["checks"]), f"unexpected status checks: {st_obj}"
+
+            term_payload = json.dumps(
+                {"type": "liveGuestTerminal", "id": d0["id"], "command": "uptime"}
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=term_payload, headers={"Content-Type": "application/json"})
+            tr = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert tr["ok"] is True and "ran terminal" in tr["guestTerminal"]["output"]
+
+            clip_payload = json.dumps({"type": "livePullGuestClipboard", "id": d0["id"]}).encode("utf-8")
+            conn.request("POST", "/api/action", body=clip_payload, headers={"Content-Type": "application/json"})
+            cr = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert cr["ok"] is True and cr["clipboardText"] == "clip-ok"
+            conn.close()
+        finally:
+            web_srv.shutdown()
+            stub_srv.shutdown()
+            hub.stop()
+
+    print("serve.py --self-test passed (Tailscale parser, single-flight RPC/MCP, idempotency, CORS/Origin guard, zero secret leak)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="JetKVM Command Center multi-OS WebUI daemon")
+    parser.add_argument("--host", default=os.environ.get("COMMAND_CENTER_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("COMMAND_CENTER_PORT", "7890")))
+    parser.add_argument(
+        "--state-dir",
+        default=os.environ.get(
+            "COMMAND_CENTER_STATE_DIR",
+            str(Path.home() / ".config" / "jetkvm-command-center"),
+        ),
+    )
+    parser.add_argument("--tailscale-fixture", default=os.environ.get("COMMAND_CENTER_TAILSCALE_FIXTURE"))
+    parser.add_argument("--no-keychain", action="store_true")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+
+    if args.self_test:
+        run_self_test()
+        return
+
+    raw_allowed = os.environ.get("COMMAND_CENTER_ALLOWED_USERS", "")
+    allowed_users = {u.strip().lower() for u in raw_allowed.split(",") if u.strip()}
+
+    hub = LiveFleetHub(
+        state_dir=Path(args.state_dir),
+        tailscale_fixture=args.tailscale_fixture,
+        use_macos_keychain=not args.no_keychain,
+        start_background=True,
+    )
+    server = CommandCenterHTTPServer((args.host, args.port), hub, allowed_users=allowed_users)
+    print(f"JetKVM Command Center WebUI listening on http://{args.host}:{args.port}/")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        hub.stop()
+
+
+if __name__ == "__main__":
+    main()
