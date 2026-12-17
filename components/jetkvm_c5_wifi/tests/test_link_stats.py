@@ -9,7 +9,7 @@ COMPONENT = Path(__file__).resolve().parents[1]
 SOURCE = (COMPONENT / "jetkvm_c5_wifi.c").read_text()
 HEADER = (COMPONENT / "include" / "jetkvm_c5_wifi.h").read_text()
 
-assert "#define C5_STATUS_UPDATE_MS 1000U" in SOURCE
+assert "#define C5_STATUS_UPDATE_MS 10000U" in SOURCE
 
 structure = re.search(r"typedef struct \{[^}]*\} jetkvm_wifi_link_stats_t;", HEADER)[0]
 
@@ -77,6 +77,7 @@ static bool s_station_associated;
 static bool s_station_connected;
 static bool s_ap_active;
 static bool s_scan_active;
+static bool s_link_details_paused;
 static uint16_t s_disconnect_reason;
 static uint32_t s_station_connects;
 static uint32_t s_station_disconnects;
