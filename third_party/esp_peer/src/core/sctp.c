@@ -135,6 +135,9 @@ typedef struct {
     uint32_t acked_tsn, latest_recv_tsn;
     uint16_t received_packets;
     uint8_t last_sack_count;
+    /* Low 8 bits of the last idle-maintenance time in ms; it fills the
+     * padding byte so the adapters' ABI offsets below stay unchanged. */
+    uint8_t maintenance_ms;
     uint32_t sack_send_time;
     buf_mngr_t *recv_buf_mngr;
     uint32_t last_forward_tsn;
@@ -521,15 +524,20 @@ int jetkvm_vendor_check_sack(sctp_t *sctp)
 {
     if (sctp->cfg.reliable_transport) return 0;
     uint32_t cur_time = esp_timer_get_time() / 1000;
-    bool is_sack_timeout = false;
-    if (cur_time < sctp->sack_send_time) {
-        sctp->sack_send_time = cur_time;
-        is_sack_timeout = true;
-    } else if (cur_time > sctp->sack_send_time) {
-        sctp->sack_send_time = cur_time;
-        is_sack_timeout = true;
+    uint32_t elapsed = cur_time - sctp->sack_send_time;
+    bool need_sack = sctp->received_packets > 0;
+    bool retry_sack = !need_sack && sctp->last_sack_count <= 4 && elapsed >= 50U;
+    if (!need_sack && !retry_sack) {
+        if ((uint8_t)(cur_time - sctp->maintenance_ms) >= 10U) {
+            sctp->maintenance_ms = (uint8_t)cur_time;
+            if (sctp->recv_buf_mngr) buf_mngr_check_overdue(sctp->recv_buf_mngr);
+            if (sctp->need_forward) do_forward_tsn(sctp);
+            resend_not_sacked(sctp);
+        }
+        return 0;
     }
-    if (!is_sack_timeout) return 0;
+    sctp->sack_send_time = cur_time;
+    sctp->maintenance_ms = (uint8_t)cur_time;
     if (sctp->recv_buf_mngr) buf_mngr_check_overdue(sctp->recv_buf_mngr);
     do_sack(sctp);
     if (sctp->need_forward) do_forward_tsn(sctp);
@@ -1754,7 +1762,7 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
             }
             if (sctp->cfg.reliable_transport) sctp_direct_data_hdlr(sctp, data_chunk, ppid == PPID_CONTROL);
             else jetkvm_sctp_receive_data(sctp, data_chunk, ppid == PPID_CONTROL);
-            if (!sctp->cfg.reliable_transport) jetkvm_sctp_check_sack(sctp);
+            if (!sctp->cfg.reliable_transport && sctp->received_packets >= 8) jetkvm_sctp_check_sack(sctp);
             break;
         }
         case SCTP_INIT_ACK: {
