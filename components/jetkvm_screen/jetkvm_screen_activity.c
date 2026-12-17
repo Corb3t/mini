@@ -188,8 +188,15 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
         s_mac_local_override = false;
         s_mac_card = *telemetry;
     } else {
-        uint8_t keep_layout = (s_mac_local_override && s_mac_card.layout != JETKVM_MAC_FACE_NONE)
+        uint8_t cur_first = 0U, cur_last = 0U, in_first = 0U, in_last = 0U;
+        jetkvm_face_family_bounds(s_mac_card.layout, &cur_first, &cur_last);
+        jetkvm_face_family_bounds(telemetry->layout, &in_first, &in_last);
+        bool same_family = (cur_first != 0U && cur_first == in_first);
+        uint8_t keep_layout = (s_mac_local_override && same_family)
             ? s_mac_card.layout : telemetry->layout;
+        if (!same_family) {
+            s_mac_local_override = false;
+        }
         s_mac_card = *telemetry;
         s_mac_card.layout = keep_layout;
     }
@@ -1620,27 +1627,29 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                 render_t.missing = true;
             }
             if (render_t.use_local_mcp) {
-                if (view->active_agent_total > render_t.agents) {
-                    render_t.agents = view->active_agent_total;
-                }
-                if (s_local_mcp_hist_len > 0U) {
-                    if (render_t.hist_count == 0U) {
-                        render_t.hist_count = s_local_mcp_hist_len;
-                        for (uint8_t i = 0U; i < render_t.hist_count; ++i) {
-                            render_t.hist_cpu[i] = render_t.cpu;
-                            render_t.hist_ram[i] = render_t.ram;
-                            render_t.hist_down_tenths[i] = render_t.down_tenths;
-                            render_t.hist_up_tenths[i] = render_t.up_tenths;
-                            render_t.hist_agents[i] = s_local_mcp_hist[i];
-                        }
-                    } else {
-                        uint8_t n = render_t.hist_count;
-                        uint8_t merge_n = s_local_mcp_hist_len < n ? s_local_mcp_hist_len : n;
-                        for (uint8_t i = 0U; i < merge_n; ++i) {
-                            uint8_t dst_i = (uint8_t)(n - merge_n + i);
-                            uint8_t src_i = (uint8_t)(s_local_mcp_hist_len - merge_n + i);
-                            if (s_local_mcp_hist[src_i] > render_t.hist_agents[dst_i]) {
-                                render_t.hist_agents[dst_i] = s_local_mcp_hist[src_i];
+                if (jetkvm_is_mac_face(render_t.layout)) {
+                    if (view->active_agent_total > render_t.agents) {
+                        render_t.agents = view->active_agent_total;
+                    }
+                    if (s_local_mcp_hist_len > 0U) {
+                        if (render_t.hist_count == 0U) {
+                            render_t.hist_count = s_local_mcp_hist_len;
+                            for (uint8_t i = 0U; i < render_t.hist_count; ++i) {
+                                render_t.hist_cpu[i] = render_t.cpu;
+                                render_t.hist_ram[i] = render_t.ram;
+                                render_t.hist_down_tenths[i] = render_t.down_tenths;
+                                render_t.hist_up_tenths[i] = render_t.up_tenths;
+                                render_t.hist_agents[i] = s_local_mcp_hist[i];
+                            }
+                        } else {
+                            uint8_t n = render_t.hist_count;
+                            uint8_t merge_n = s_local_mcp_hist_len < n ? s_local_mcp_hist_len : n;
+                            for (uint8_t i = 0U; i < merge_n; ++i) {
+                                uint8_t dst_i = (uint8_t)(n - merge_n + i);
+                                uint8_t src_i = (uint8_t)(s_local_mcp_hist_len - merge_n + i);
+                                if (s_local_mcp_hist[src_i] > render_t.hist_agents[dst_i]) {
+                                    render_t.hist_agents[dst_i] = s_local_mcp_hist[src_i];
+                                }
                             }
                         }
                     }
@@ -1699,7 +1708,9 @@ uint8_t jetkvm_screen_activity_cycle_view_mode(void)
 {
     if (s_view_mode == JETKVM_HOME_VIEW_DESK_HUB &&
         s_mac_snapshot.layout != JETKVM_MAC_FACE_NONE) {
-        if (s_mac_snapshot.layout < JETKVM_MAC_FACE_COUNT) {
+        uint8_t first_l = 0U, last_l = 0U;
+        jetkvm_face_family_bounds(s_mac_snapshot.layout, &first_l, &last_l);
+        if (first_l != 0U && s_mac_snapshot.layout < last_l) {
             uint8_t next_layout = (uint8_t)(s_mac_snapshot.layout + 1U);
 #ifdef ESP_PLATFORM
             portENTER_CRITICAL(&s_desk_lock);
@@ -1734,15 +1745,17 @@ uint8_t jetkvm_screen_activity_cycle_view_mode(void)
             update_view_visibility();
             return s_view_mode;
         }
+        if (first_l != 0U) {
 #ifdef ESP_PLATFORM
-        portENTER_CRITICAL(&s_desk_lock);
+            portENTER_CRITICAL(&s_desk_lock);
 #endif
-        s_mac_card.layout = JETKVM_MAC_FACE_PULSE;
-        s_mac_local_override = false;
+            s_mac_card.layout = first_l;
+            s_mac_local_override = true;
 #ifdef ESP_PLATFORM
-        portEXIT_CRITICAL(&s_desk_lock);
+            portEXIT_CRITICAL(&s_desk_lock);
 #endif
-        s_mac_snapshot.layout = JETKVM_MAC_FACE_PULSE;
+            s_mac_snapshot.layout = first_l;
+        }
     }
     s_view_mode = (uint8_t)((s_view_mode + 1U) % JETKVM_HOME_VIEW_COUNT);
     update_view_visibility();

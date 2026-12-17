@@ -3,6 +3,7 @@ import { useId } from 'preact/hooks'
 import { connected, online, isAuthFault } from './data/model.js'
 import { deskToneHex } from './data/widgets.js'
 import { isMacFaceLayout, renderMacFaceInnerSvg, renderMiniPortBarSvg, demoMacTelemetry } from './mac_faces.js'
+import { isHomelabFaceLayout, isBambuFaceLayout, renderHomelabFaceInnerSvg, demoBambuTelemetry, demoUnraidTelemetry } from './homelab_faces.js'
 
 export function sessionCount(d, t) {
   if (d.isLive) {
@@ -190,9 +191,15 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
   const page = previewCard ? 0 : (d.lcdPage || 0) % 4
   const activeCard = previewCard || (page === 0 ? d.deskCard : null)
   const isMacFace = page === 0 && activeCard && isMacFaceLayout(activeCard.layout)
-  const macExpired = isMacFace && (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
+  const isHomelabFace = page === 0 && activeCard && isHomelabFaceLayout(activeCard.layout)
+  const isNativeFace = isMacFace || isHomelabFace
+  const macExpired = isNativeFace && (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
   const macTel = isMacFace
     ? (macExpired ? { missing: true } : (activeCard.telemetry || (!d.isLive ? demoMacTelemetry(t) : { missing: true })))
+    : isHomelabFace
+    ? (macExpired
+        ? { missing: true }
+        : (activeCard.telemetry || (!d.isLive ? (isBambuFaceLayout(activeCard.layout) ? demoBambuTelemetry(t) : demoUnraidTelemetry(t)) : { missing: true })))
     : null
   const authPending = d.isLive ? (!d.tokenConfigured || isAuthFault(d)) : false
   const isWifiBoard = d.sku === 'jetkvm-mini-wireless' || !!d.wifiConnected || !!d.wifiHotspotActive
@@ -217,7 +224,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
   const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'
   const hdmiKnown = !authPending && online(d) && (d.streamingViewers != null || d.fault != null)
   const hdmiConnected = hdmiKnown && !d.osServicesVideoActive && !d.fault && (d.resolutionLabel != null || d.liveImage != null)
-  const deskExpired = page === 0 && activeCard && !isMacFace &&
+  const deskExpired = page === 0 && activeCard && !isNativeFace &&
     (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
   const portStatus = !online(d)
     ? { video: null, usb: null, sessions: null, issue: 'offline' }
@@ -254,8 +261,8 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
     ? 'Not connected'
     : 'Admin token req.'
 
-  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? demoCount ?? 0} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'} data-layout=${isMacFace ? activeCard.layout : ''}
-    role="img" aria-label=${isMacFace
+  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? demoCount ?? 0} data-page=${page} data-rotation=${rotLabel} data-widget=${activeCard ? '1' : '0'} data-layout=${isNativeFace ? activeCard.layout : ''}
+    role="img" aria-label=${isNativeFace
       ? ('JetKVM Mini 240x240 telemetry face, ' + (activeCard.title || activeCard.layout) + ', ' + (activeCard.value || ''))
       : activeCard
       ? ('JetKVM Mini physical display widget, ' + activeCard.title + ', ' + activeCard.value)
@@ -281,8 +288,9 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
 
     <g aria-hidden="true" clip-path=${'url(#' + prefix + 'glassClip)'} opacity=${blOff ? '.42' : '1'} font-family="-apple-system,BlinkMacSystemFont,'Inter',system-ui,sans-serif">
       ${isMacFace && html`<g transform="translate(38 38) scale(1.2666667)" dangerouslySetInnerHTML=${{ __html: renderMacFaceInnerSvg(activeCard.layout, macTel, t, portStatus) }} />`}
+      ${isHomelabFace && html`<g transform="translate(38 38) scale(1.2666667)" dangerouslySetInnerHTML=${{ __html: renderHomelabFaceInnerSvg(activeCard.layout, macTel, portStatus) }} />`}
 
-      ${page === 0 && activeCard && !isMacFace && html`
+      ${page === 0 && activeCard && !isNativeFace && html`
         <g transform=${'translate(38 ' + (edge === 'top' ? 69 : 38) + ') scale(1.2666667)'} dangerouslySetInnerHTML=${{ __html: renderMiniPortBarSvg(portStatus, edge === 'left' ? 13 : 0) }} />
         <g transform=${'translate(' + padX + ' ' + (edge === 'top' ? 124 : 96) + ')'}>
           <${DeskHubCardFace} card=${activeCard} contentW=${contentW} />
@@ -364,7 +372,7 @@ function LiveMiniDisplay({ d, prefix, t = 0, previewCard = null, demoCount = nul
         </g>`)}
       </g>`}
 
-      ${!isMacFace && html`<${ButtonPillar} edge=${edge} isHome=${page === 0} showQr=${!!d.wifiHotspotActive} />`}
+      ${!isNativeFace && html`<${ButtonPillar} edge=${edge} isHome=${page === 0} showQr=${!!d.wifiHotspotActive} />`}
     </g>
 
     ${blOff && html`<g aria-hidden="true" transform="translate(190 190)">
@@ -391,7 +399,7 @@ function LiveStandardDisplay({ d, prefix }) {
   const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'
   const hdmiKnown = !authPending && online(d) && (d.streamingViewers != null || d.fault != null)
   const hdmiConnected = hdmiKnown && !d.osServicesVideoActive && !d.fault && (d.resolutionLabel != null || d.liveImage != null)
-  const deskExpired = page === 0 && activeCard && !isMacFace &&
+  const deskExpired = page === 0 && activeCard && !isNativeFace &&
     (Number(activeCard.ageSec ?? activeCard.age_sec ?? 0) > Math.max(5, Number(activeCard.ttlSec ?? activeCard.ttl_sec ?? 120)))
   const portStatus = !online(d)
     ? { video: null, usb: null, sessions: null, issue: 'offline' }

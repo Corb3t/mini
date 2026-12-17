@@ -791,9 +791,9 @@ final class LiveFleetCoordinator: ObservableObject {
             await refreshDeskHubTelemetry()
         }
 
-        let normalizedMode = (mode == "deskhub" || mode == "ondevice" || mode == "composite" || mode == "macface") ? mode : "custom"
+        let normalizedMode = (mode == "deskhub" || mode == "ondevice" || mode == "composite" || mode == "macface" || mode == "unraidface" || mode == "bambuface") ? mode : "custom"
         let normalizedFace = faceId.isEmpty
-            ? (normalizedMode == "deskhub" ? "auto" : (normalizedMode == "ondevice" ? "link" : (normalizedMode == "macface" ? "pulse" : normalizedMode)))
+            ? (normalizedMode == "deskhub" ? "auto" : (normalizedMode == "ondevice" ? "link" : (normalizedMode == "macface" ? "pulse" : (normalizedMode == "unraidface" ? "unraid_array_bay" : (normalizedMode == "bambuface" ? "bambu_build_plate" : normalizedMode)))))
             : faceId
 
         var resolvedCard: DeskCardWidget
@@ -827,6 +827,21 @@ final class LiveFleetCoordinator: ObservableObject {
                     agentBound: 4,
                     history: nil
                 )
+            }
+        } else if normalizedMode == "unraidface" || normalizedMode == "bambuface" {
+            let isUnraid = normalizedMode == "unraidface"
+            let validSet = isUnraid ? DeskCardWidget.unraidFaceLayouts : DeskCardWidget.bambuFaceLayouts
+            let defaultLayout = isUnraid ? "unraid_array_bay" : "bambu_build_plate"
+            let layoutId = validSet.contains(normalizedFace) ? normalizedFace : defaultLayout
+            let hubSource = deskHubCards[layoutId] ?? deskHubCards[defaultLayout]
+            resolvedCard = hubSource ?? card
+            resolvedCard.layout = layoutId
+            resolvedCard.mode = normalizedMode
+            resolvedCard.faceId = layoutId
+            resolvedCard.tag = "LIVE"
+            resolvedCard.ttlSec = 45
+            if resolvedCard.rawTelemetry == nil {
+                resolvedCard.rawTelemetry = ["missing": .bool(true)]
             }
         } else if normalizedMode == "deskhub" {
             let source: DeskCardWidget?
@@ -895,6 +910,19 @@ final class LiveFleetCoordinator: ObservableObject {
                 if var latest = deskHubCards["mac_\(layoutId)"] {
                     latest.layout = layoutId
                     latest.mode = "macface"
+                    latest.faceId = layoutId
+                    var updatedSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+                    updatedSnap.deskCard = latest
+                    pollSnapshots[deviceId] = updatedSnap
+                }
+            } else if normalizedMode == "unraidface" || normalizedMode == "bambuface" {
+                let isUnraid = normalizedMode == "unraidface"
+                let validSet = isUnraid ? DeskCardWidget.unraidFaceLayouts : DeskCardWidget.bambuFaceLayouts
+                let defaultLayout = isUnraid ? "unraid_array_bay" : "bambu_build_plate"
+                let layoutId = validSet.contains(normalizedFace) ? normalizedFace : defaultLayout
+                if var latest = deskHubCards[layoutId] {
+                    latest.layout = layoutId
+                    latest.mode = normalizedMode
                     latest.faceId = layoutId
                     var updatedSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
                     updatedSnap.deskCard = latest
@@ -1276,11 +1304,14 @@ final class LiveFleetCoordinator: ObservableObject {
         }
         let rawLayout = (dict["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let layout = (rawLayout?.isEmpty == false) ? rawLayout : nil
-        let telemetry = MacDisplayTelemetry.parse(dict["telemetry"] as? [String: Any])
+        let rawTelDict = dict["telemetry"] as? [String: Any]
+        let isHomelab = layout.map { DeskCardWidget.bambuFaceLayouts.contains($0) || DeskCardWidget.unraidFaceLayouts.contains($0) } ?? false
+        let telemetry = isHomelab ? nil : MacDisplayTelemetry.parse(rawTelDict)
+        let rawTelemetry = isHomelab ? rawTelDict?.mapValues(JSONValue.fromAny) : nil
         let effMode: String?
         let effFaceId: String?
-        if let layout, DeskCardWidget.macFaceLayouts.contains(layout) {
-            effMode = "macface"
+        if let layout, let nm = DeskCardWidget.nativeMode(forLayout: layout) {
+            effMode = nm
             effFaceId = layout
         } else {
             effMode = mode
@@ -1298,7 +1329,8 @@ final class LiveFleetCoordinator: ObservableObject {
             mode: effMode,
             faceId: effFaceId,
             layout: layout,
-            telemetry: telemetry
+            telemetry: telemetry,
+            rawTelemetry: rawTelemetry
         )
     }
 
@@ -1410,6 +1442,12 @@ final class LiveFleetCoordinator: ObservableObject {
         if mode == "macface" {
             let clean = faceId.isEmpty ? "pulse" : faceId
             pinFace = clean.hasPrefix("mac_") ? clean : "mac_\(clean)"
+        } else if mode == "unraidface" {
+            let clean = faceId.isEmpty ? "unraid_array_bay" : faceId
+            pinFace = clean.hasPrefix("unraid_") ? clean : "unraid_\(clean)"
+        } else if mode == "bambuface" {
+            let clean = faceId.isEmpty ? "bambu_build_plate" : faceId
+            pinFace = clean.hasPrefix("bambu_") ? clean : "bambu_\(clean)"
         } else if mode == "deskhub" {
             pinFace = faceId.isEmpty ? "auto" : faceId
         } else {
@@ -2002,6 +2040,28 @@ final class LiveFleetCoordinator: ObservableObject {
                         tel.agents = snap.liveAgents.count
                         c.telemetry = tel
                     }
+                    snap.deskCard = c
+                    pollSnapshots[dev.id] = snap
+                }
+            } else if wMode == "unraidface" || wMode == "bambuface" {
+                let isUnraid = wMode == "unraidface"
+                let validSet = isUnraid ? DeskCardWidget.unraidFaceLayouts : DeskCardWidget.bambuFaceLayouts
+                let defaultLayout = isUnraid ? "unraid_array_bay" : "bambu_build_plate"
+                var layoutId = validSet.contains(wFace) ? wFace : defaultLayout
+                if let activeAuto = activeDeskHubCard(for: dev),
+                   let activeLayout = activeAuto.layout,
+                   validSet.contains(activeLayout),
+                   activeLayout != layoutId {
+                    layoutId = activeLayout
+                    var updatedOv = overrides[dev.id] ?? LiveDeviceOverride()
+                    updatedOv.widgetFaceId = activeLayout
+                    overrides[dev.id] = updatedOv
+                }
+                let baseCard = deskHubCards[layoutId] ?? deskHubCards[defaultLayout] ?? ov?.customWidget
+                if var c = baseCard {
+                    c.layout = layoutId
+                    c.mode = wMode
+                    c.faceId = layoutId
                     snap.deskCard = c
                     pollSnapshots[dev.id] = snap
                 }
