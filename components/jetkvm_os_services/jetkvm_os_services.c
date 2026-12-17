@@ -1069,10 +1069,19 @@ static jetkvm_video_screenshot_result_t guest_screenshot(
     if (request->sizes_only) {
         return JETKVM_VIDEO_SCREENSHOT_OK;
     }
-    if (request->crop_width != 0U &&
-        (request->crop_height == 0U ||
-         (uint32_t)request->crop_x + request->crop_width > screen.width ||
-         (uint32_t)request->crop_y + request->crop_height > screen.height)) {
+    uint16_t crop_x = request->crop_x;
+    uint16_t crop_y = request->crop_y;
+    uint16_t crop_width = request->crop_width;
+    uint16_t crop_height = request->crop_height;
+    if (request->resolve_crop != NULL &&
+        !request->resolve_crop(request->resolve_crop_ctx, screenshot,
+                               &crop_x, &crop_y, &crop_width, &crop_height)) {
+        return JETKVM_VIDEO_SCREENSHOT_INVALID_REGION;
+    }
+    if (crop_width != 0U &&
+        (crop_height == 0U ||
+         (uint32_t)crop_x + crop_width > screen.width ||
+         (uint32_t)crop_y + crop_height > screen.height)) {
         return JETKVM_VIDEO_SCREENSHOT_INVALID_REGION;
     }
 
@@ -1094,10 +1103,10 @@ static jetkvm_video_screenshot_result_t guest_screenshot(
     call->active = true;
     call->finished = false;
     call->params = (osvc_snapshot_params_t){
-        .x = request->crop_width != 0U ? request->crop_x : 0U,
-        .y = request->crop_width != 0U ? request->crop_y : 0U,
-        .width = request->crop_width,
-        .height = request->crop_width != 0U ? request->crop_height : 0U,
+        .x = crop_width != 0U ? crop_x : 0U,
+        .y = crop_width != 0U ? crop_y : 0U,
+        .width = crop_width,
+        .height = crop_width != 0U ? crop_height : 0U,
         .max_width = JETKVM_VIDEO_SCREENSHOT_MAX_WIDTH,
         .max_height = JETKVM_VIDEO_SCREENSHOT_MAX_HEIGHT,
         .settle_ms = request->settle_ms,

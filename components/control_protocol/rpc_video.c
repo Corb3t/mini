@@ -236,6 +236,82 @@ bool rpc_get_local_version(const jetkvm_control_context_t *context,
     return dispatch->result != NULL;
 }
 
+bool rpc_get_activity_state(const jetkvm_control_context_t *context,
+                            const cJSON *params,
+                            rpc_dispatch_result_t *dispatch)
+{
+    if (context == NULL || context->get_activity_state_json == NULL) {
+        cJSON *empty = cJSON_CreateObject();
+        if (empty == NULL) {
+            return false;
+        }
+        cJSON *viewer = cJSON_AddObjectToObject(empty, "viewer");
+        cJSON *network = cJSON_AddObjectToObject(empty, "network");
+        cJSON *audit = cJSON_AddObjectToObject(empty, "storageAudit");
+        cJSON *agents = cJSON_AddArrayToObject(empty, "agents");
+        if (!viewer || !network || !audit || !agents ||
+            !cJSON_AddBoolToObject(viewer, "connected", false) ||
+            !cJSON_AddStringToObject(viewer, "source", "") ||
+            !cJSON_AddStringToObject(viewer, "peer", "") ||
+            !cJSON_AddNumberToObject(viewer, "connectedMs", 0) ||
+            !cJSON_AddNumberToObject(network, "txBps", 0) ||
+            !cJSON_AddNumberToObject(network, "rxBps", 0) ||
+            !cJSON_AddBoolToObject(audit, "cardAvailable", false) ||
+            !cJSON_AddBoolToObject(audit, "enabled", false)) {
+            cJSON_Delete(empty);
+            return false;
+        }
+        dispatch->result = empty;
+        return true;
+    }
+    cJSON *result = cJSON_CreateObject();
+    if (result == NULL) {
+        return false;
+    }
+    if (!context->get_activity_state_json(params, result,
+                                          context->activity_state_ctx)) {
+        cJSON_Delete(result);
+        return false;
+    }
+    dispatch->result = result;
+    return true;
+}
+
+bool rpc_get_audit_ledger(const jetkvm_control_context_t *context,
+                          const cJSON *params,
+                          rpc_dispatch_result_t *dispatch)
+{
+    if (context == NULL || context->get_audit_ledger_json == NULL) {
+        cJSON *empty = cJSON_CreateObject();
+        if (empty == NULL) {
+            return false;
+        }
+        cJSON *chain = cJSON_AddObjectToObject(empty, "chain");
+        cJSON *events = cJSON_AddArrayToObject(empty, "events");
+        if (!chain || !events ||
+            !cJSON_AddBoolToObject(chain, "cardAvailable", false) ||
+            !cJSON_AddBoolToObject(chain, "chainIntact", true) ||
+            !cJSON_AddNumberToObject(chain, "verifiedLines", 0) ||
+            !cJSON_AddBoolToObject(empty, "hasMore", false)) {
+            cJSON_Delete(empty);
+            return false;
+        }
+        dispatch->result = empty;
+        return true;
+    }
+    cJSON *result = cJSON_CreateObject();
+    if (result == NULL) {
+        return false;
+    }
+    if (!context->get_audit_ledger_json(params, result,
+                                        context->activity_state_ctx)) {
+        cJSON_Delete(result);
+        return false;
+    }
+    dispatch->result = result;
+    return true;
+}
+
 bool rpc_get_device_id(const jetkvm_control_context_t *context,
                               const cJSON *params,
                               rpc_dispatch_result_t *dispatch)

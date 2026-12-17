@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
-
-// MARK: - Domain Models & Menu Bar State Derivation
+import Darwin
 
 enum FleetSourceMode: String, CaseIterable, Identifiable, Sendable {
     case live
@@ -10,7 +9,6 @@ enum FleetSourceMode: String, CaseIterable, Identifiable, Sendable {
     case empty
 
     var id: String { rawValue }
-
     var isLive: Bool { self == .live }
 
     var label: String {
@@ -53,10 +51,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
     case dark
 
     var id: String { rawValue }
-
-    var label: String {
-        rawValue.capitalized
-    }
+    var label: String { rawValue.capitalized }
 
     var colorScheme: ColorScheme? {
         switch self {
@@ -126,24 +121,227 @@ enum PureMenuBarRules {
             accessibilityLabel: "JetKVM Command Center: \(state.onlineDevices) online"
         )
     }
-}
 
-// MARK: - JetKVM Mini API Wire Contracts (aligned with docs/api.md & components/jetkvm_mdns)
-
-struct JetKVMJSONRPCRequest: Codable, Sendable {
-    let jsonrpc: String
-    let id: Int
-    let method: String
-    let params: [String: String]?
-
-    init(id: Int = 1, method: String, params: [String: String]? = nil) {
-        self.jsonrpc = "2.0"
-        self.id = id
-        self.method = method
-        self.params = params
+    static func deriveLiveStatusState(devices: [LiveDeviceUIModel], tailscaleError: String?) -> MenuBarStatusState {
+        let total = devices.count
+        let down = devices.filter { $0.fault == "Offline" }.count
+        let online = max(0, total - down)
+        var faults = devices.filter { $0.fault != nil && $0.fault != "Needs token" }.count
+        if total == 0 && tailscaleError != nil {
+            faults += 1
+        }
+        let activeMCP = devices.reduce(0) { $0 + $1.liveAgents.count }
+        return MenuBarStatusState(
+            totalDevices: total,
+            onlineDevices: online,
+            faultCount: faults,
+            activeMCPSessions: activeMCP,
+            mode: .liveConfigured(endpointCount: total)
+        )
     }
 }
 
+enum JetKVMHostValidator {
+    struct ParsedEndpoint: Equatable, Sendable {
+        var scheme: String?
+        var host: String
+        var port: Int?
+        var canonicalAuthority: String
+    }
+
+    static func parseEndpoint(_ raw: String) -> ParsedEndpoint? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 255 else { return nil }
+        guard !trimmed.contains(where: { $0.isWhitespace || $0 == "?" || $0 == "#" || $0 == "@" || $0 == "\\" }) else {
+            return nil
+        }
+
+        var working = trimmed
+        var explicitScheme: String?
+        let lower = working.lowercased()
+        if lower.hasPrefix("https://") {
+            explicitScheme = "https"
+            working = String(working.dropFirst(8))
+        } else if lower.hasPrefix("http://") {
+            explicitScheme = "http"
+            working = String(working.dropFirst(7))
+        } else if working.contains("://") {
+            return nil
+        }
+
+        if working.hasSuffix("/") {
+            working = String(working.dropLast())
+        }
+        guard !working.isEmpty, !working.contains("/") else { return nil }
+
+        var hostPart = working
+        var portPart: Int?
+
+        if working.hasPrefix("[") {
+            guard let closeIdx = working.firstIndex(of: "]") else { return nil }
+            let inside = String(working[working.index(after: working.startIndex)..<closeIdx])
+            guard isValidIPv6(inside) else { return nil }
+            hostPart = "[\(inside.lowercased())]"
+            let rest = working[working.index(after: closeIdx)...]
+            if !rest.isEmpty {
+                guard rest.first == ":", let p = Int(rest.dropFirst()), (1...65535).contains(p) else { return nil }
+                portPart = p
+            }
+        } else if isValidIPv6(working) {
+            hostPart = "[\(working.lowercased())]"
+        } else if let colonIdx = working.lastIndex(of: ":"), working.firstIndex(of: ":") == colonIdx {
+            let h = String(working[..<colonIdx])
+            let pStr = String(working[working.index(after: colonIdx)...])
+            guard !pStr.isEmpty, pStr.allSatisfy(\.isNumber), let p = Int(pStr), (1...65535).contains(p) else {
+                return nil
+            }
+            hostPart = h.lowercased()
+            portPart = p
+            guard isValidIPv4(hostPart) || isValidHostname(hostPart) else { return nil }
+        } else {
+            hostPart = working.lowercased()
+            guard isValidIPv4(hostPart) || isValidHostname(hostPart) else { return nil }
+        }
+
+        let canonical = portPart != nil ? "\(hostPart):\(portPart!)" : hostPart
+        return ParsedEndpoint(scheme: explicitScheme, host: hostPart, port: portPart, canonicalAuthority: canonical)
+    }
+
+    static func isValidIPv4(_ s: String) -> Bool {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isNumber),
+                  let val = Int(part), (0...255).contains(val) else {
+                return false
+            }
+            if part.count > 1 && part.first == "0" { return false }
+        }
+        return true
+    }
+
+    static func isValidIPv6(_ s: String) -> Bool {
+        let bare = s.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard bare.contains(":"), bare.count >= 2, bare.count <= 45, !bare.contains("%") else { return false }
+        var addr = in6_addr()
+        return bare.withCString { cstr in
+            inet_pton(AF_INET6, cstr, &addr) == 1
+        }
+    }
+
+    static func isValidHostname(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 253 else { return false }
+        let labels = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty else { return false }
+        if labels.allSatisfy({ $0.allSatisfy(\.isNumber) }) { return false }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  let first = label.first, let last = label.last,
+                  first.isASCII && (first.isLetter || first.isNumber),
+                  last.isASCII && (last.isLetter || last.isNumber) else {
+                return false
+            }
+            for ch in label {
+                guard ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-") else { return false }
+            }
+        }
+        return true
+    }
+
+    // Tailscale assigns IPv4 from CGNAT 100.64.0.0/10, IPv6 from fd7a:115c:a1e0::/48, and MagicDNS *.ts.net.
+    static func isTrustedTailscaleHost(_ rawHost: String) -> Bool {
+        let bare = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if bare.hasSuffix(".ts.net") && isValidHostname(bare) {
+            return true
+        }
+        if isValidIPv4(bare) {
+            let octets = bare.split(separator: ".").compactMap { Int($0) }
+            if octets.count == 4 && octets[0] == 100 && (64...127).contains(octets[1]) {
+                return true
+            }
+        }
+        if isValidIPv6(bare) {
+            var addr = in6_addr()
+            let ok = bare.withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
+            if ok {
+                let bytes = withUnsafeBytes(of: &addr) { Array($0) }
+                // fd7a:115c:a1e0::/48
+                if bytes.count == 16 &&
+                   bytes[0] == 0xfd && bytes[1] == 0x7a &&
+                   bytes[2] == 0x11 && bytes[3] == 0x5c &&
+                   bytes[4] == 0xa1 && bytes[5] == 0xe0 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func buildBaseURL(for endpoint: ParsedEndpoint) -> URL? {
+        let scheme: String
+        if let explicit = endpoint.scheme {
+            scheme = explicit
+        } else if isTrustedTailscaleHost(endpoint.host) {
+            scheme = "http"
+        } else {
+            scheme = "https"
+        }
+        let bare = endpoint.host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let formattedHost = bare.contains(":") ? "[\(bare)]" : bare
+        let portSuffix = endpoint.port.map { ":\($0)" } ?? ""
+        return URL(string: "\(scheme)://\(formattedHost)\(portSuffix)")
+    }
+
+    static func isValidOnePasswordRef(_ ref: String) -> Bool {
+        let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("op://"), trimmed.count <= 240 else { return false }
+        guard !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else { return false }
+        let body = String(trimmed.dropFirst(5))
+        let segments = body.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count >= 3, segments.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else {
+            return false
+        }
+        return true
+    }
+
+    static func buildSSHURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 128 else { return nil }
+        guard !trimmed.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "?" || $0 == "#" }) else { return nil }
+
+        let userPart: String?
+        let hostPortPart: String
+        if let atIdx = trimmed.firstIndex(of: "@") {
+            guard trimmed.lastIndex(of: "@") == atIdx else { return nil }
+            let u = String(trimmed[..<atIdx])
+            guard !u.isEmpty, u.count <= 64,
+                  let first = u.first, first.isASCII && (first.isLetter || first.isNumber) else {
+                return nil
+            }
+            let allowedUser = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+            guard u.unicodeScalars.allSatisfy({ allowedUser.contains($0) }) else { return nil }
+            userPart = u
+            hostPortPart = String(trimmed[trimmed.index(after: atIdx)...])
+        } else {
+            userPart = nil
+            hostPortPart = trimmed
+        }
+
+        guard !hostPortPart.hasPrefix("-"),
+              let ep = parseEndpoint(hostPortPart),
+              ep.scheme == nil else {
+            return nil
+        }
+
+        let bare = ep.host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let formattedHost = bare.contains(":") ? "[\(bare)]" : bare
+        let userPrefix = userPart.map { "\($0)@" } ?? ""
+        let portSuffix = ep.port.map { ":\($0)" } ?? ""
+        return URL(string: "ssh://\(userPrefix)\(formattedHost)\(portSuffix)")
+    }
+}
+
+// Matches components/jetkvm_mdns/jetkvm_mdns_core.c TXT record keys.
 struct JetKVMMDNSTxtRecord: Equatable, Sendable {
     var deviceID: String
     var isSetup: Bool
@@ -158,8 +356,6 @@ struct JetKVMMDNSTxtRecord: Equatable, Sendable {
         )
     }
 }
-
-// MARK: - Live Device Override & UI Projection Models
 
 struct LiveDeviceOverride: Codable, Equatable, Sendable {
     var name: String?
@@ -201,13 +397,105 @@ struct LiveLadderTier: Codable, Equatable, Sendable {
     var detail: String
 }
 
+struct LiveAgentActor: Codable, Equatable, Sendable {
+    var agent: String
+    var model: String
+    var role: String
+    var action: String
+    var inFlight: Bool
+    var isInput: Bool
+}
+
+struct LiveAuditEvent: Codable, Equatable, Sendable, Identifiable {
+    var id: String
+    var seq: Int
+    var timestampMs: Double
+    var actorKind: String
+    var actor: String
+    var model: String
+    var hostName: String
+    var detail: String
+    var outcome: String
+    var persisted: Bool
+}
+
+struct LiveDevicePollSnapshot: Equatable, Sendable {
+    var latencyMs: Int?
+    var videoReady: Bool = false
+    var videoError: String?
+    var streamingViewers: Int?
+    var resolutionLabel: String?
+    var fps: Int?
+    var guestOS: String?
+    var usbState: String?
+    var firmware: String?
+    var sku: String?
+    var keyboardLayout: String?
+    var lanIP: String?
+    var ipv6Address: String?
+    var networkInterface: String?
+    var deviceID: String?
+    var macAddress: String?
+    var wifiConnected: Bool = false
+    var wifiSSID: String?
+    var wifiRSSI: Int?
+    var wifiHotspotActive: Bool = false
+    var wifiHotspotSSID: String?
+    var wifiHotspotStations: Int = 0
+    var cloudConnected: Bool = false
+    var cloudDomain: String?
+    var displayRotation: String?
+    var backlightBrightness: Int?
+    var backlightDimAfter: Int?
+    var backlightOffAfter: Int?
+    var usbDebuggingActive: Bool = false
+    var tailscaleOnlyEnabled: Bool = false
+    var jigglerEnabled: Bool = false
+    var force1080p60Enabled: Bool?
+    var heldKeyCount: Int = 0
+    var heldModifiersMask: Int = 0
+    var capsLockOn: Bool = false
+    var personControlUntil: Date?
+    var uptimeSeconds: Int?
+    var resetReason: String?
+    var liveAgents: [LiveAgentActor] = []
+    var lastAgentName: String?
+    var lastModelName: String?
+    var auditCardAvailable: Bool = false
+    var auditChainIntact: Bool?
+    var auditVerifiedLines: Int?
+    var auditEvents: [LiveAuditEvent] = []
+    var wolDevices: [LiveWOLDevice] = []
+    var tokenRole: String?
+    var osServicesConnected: Bool = false
+    var osServicesVersion: String?
+    var osServicesVideoActive: Bool = false
+    var osServicesVideoEnabledSetting: Bool = false
+    var osServicesCaptureDisplay: String?
+    var osServicesAvailableDisplays: [String] = []
+    var guestClipboardReady: Bool = false
+    var guestTerminalReady: Bool = false
+    var media: [LiveMediaItem]?
+    var screenshotDataURL: String?
+    var screenshotWidth: Int?
+    var screenshotHeight: Int?
+    var screenshotCapturedAt: Date?
+    var fault: String?
+    var authError: String?
+}
+
 struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var name: String
     var screen: String
+    var isManual: Bool
+    var isCheckingInitial: Bool
     var age: Int?
     var capturedAtMs: Double?
     var liveImage: String?
+    var keepCachedImage: Bool?
+    var screenshotWidth: Int?
+    var screenshotHeight: Int?
     var model: String
     var ip: String
     var lanIP: String?
@@ -224,21 +512,35 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var wifiHotspotStations: Int
     var cloudConnected: Bool
     var cloudDomain: String?
-    var displayRotation: String
-    var backlightBrightness: Int
-    var backlightDimAfter: Int
-    var backlightOffAfter: Int
+    var displayRotation: String?
+    var backlightBrightness: Int?
+    var backlightDimAfter: Int?
+    var backlightOffAfter: Int?
     var usbDebuggingActive: Bool
     var tailscaleOnlyEnabled: Bool
     var jigglerEnabled: Bool
+    var force1080p60Enabled: Bool?
+    var heldKeyCount: Int
+    var heldModifiersMask: Int
+    var capsLockOn: Bool
+    var webUIControlActive: Bool
+    var uptimeSeconds: Int?
+    var resetReason: String?
+    var liveAgents: [LiveAgentActor]
+    var lastAgentName: String?
+    var lastModelName: String?
+    var auditCardAvailable: Bool
+    var auditChainIntact: Bool?
+    var auditVerifiedLines: Int?
     var wolDevices: [LiveWOLDevice]
     var host: String
     var baseURL: String
     var ssh: String
+    var tailscaleOnline: Bool
     var latency: Int?
     var relay: Bool
     var relayCode: String?
-    var layout: String
+    var layout: String?
     var quality: String
     var resolutionLabel: String?
     var fps: Int?
@@ -262,4 +564,190 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var media: [LiveMediaItem]
     var ladder: [LiveLadderTier]
     var isLive: Bool
+}
+
+enum PureLiveProjection {
+    static func projectDevice(
+        id: String,
+        defaultName: String,
+        host: String,
+        ip: String,
+        defaultMAC: String?,
+        defaultModel: String,
+        isManual: Bool = false,
+        tailscaleOnline: Bool,
+        directAddr: String?,
+        relayCode: String?,
+        defaultSSH: String,
+        defaultScreen: String,
+        override ov: LiveDeviceOverride?,
+        hasKeychainToken: Bool,
+        snapshot snap: LiveDevicePollSnapshot?,
+        lcdPage: Int,
+        now: Date
+    ) -> LiveDeviceUIModel {
+        let opRef = ov?.opTokenRef
+        let hasOpRef = opRef != nil && !(opRef?.isEmpty ?? true)
+        let hasToken = hasKeychainToken || hasOpRef
+        let tokenSource = hasKeychainToken ? "Keychain" : (hasOpRef ? "1Password" : nil)
+
+        let model = ov?.model ?? defaultModel
+        let parsed = JetKVMHostValidator.parseEndpoint(host)
+        let resolvedURL = parsed.flatMap { JetKVMHostValidator.buildBaseURL(for: $0) }
+        let baseScheme = resolvedURL?.scheme ?? (JetKVMHostValidator.isTrustedTailscaleHost(host) ? "http" : "https")
+        let baseURL = resolvedURL?.absoluteString ?? "\(baseScheme)://\(host)"
+
+        var screen = ov?.screen ?? defaultScreen
+        if ov?.screen == nil, let guestOS = snap?.guestOS {
+            if guestOS == "macos" { screen = "mac" }
+            else if guestOS == "windows" { screen = "windows" }
+        }
+
+        let isRelay = tailscaleOnline && directAddr == nil && relayCode != nil
+        let webUILocked = (snap?.personControlUntil).map { $0 > now } ?? false
+        let isCheckingInitial = isManual && hasToken && snap == nil
+
+        let fault: String?
+        if !tailscaleOnline {
+            fault = "Offline"
+        } else if !hasToken {
+            fault = "Needs token"
+        } else {
+            fault = snap?.fault
+        }
+
+        let ageSeconds: Int?
+        let capturedMs: Double?
+        if let cap = snap?.screenshotCapturedAt {
+            ageSeconds = max(0, Int(now.timeIntervalSince(cap).rounded()))
+            capturedMs = cap.timeIntervalSince1970 * 1000.0
+        } else {
+            ageSeconds = nil
+            capturedMs = nil
+        }
+
+        var ladder: [LiveLadderTier] = []
+        if !tailscaleOnline {
+            ladder.append(LiveLadderTier(id: "ts-down", tier: "Tailscale WireGuard", endpoint: ip, state: "Failed", detail: "Peer offline in tailnet"))
+        } else if let directAddr {
+            let rttText = snap?.latencyMs.map { "\($0) ms HTTP RTT" } ?? "Direct UDP active"
+            ladder.append(LiveLadderTier(id: "ts-direct", tier: "Tailscale Direct UDP", endpoint: directAddr, state: "Selected", detail: rttText))
+            if let relayCode {
+                ladder.append(LiveLadderTier(id: "ts-derp", tier: "Tailscale DERP (\(relayCode))", endpoint: "derp-\(relayCode)", state: "Standby", detail: "Fallback relay ready"))
+            }
+        } else if let relayCode {
+            ladder.append(LiveLadderTier(id: "ts-direct", tier: "Tailscale Direct UDP", endpoint: ip, state: "Skipped", detail: "No direct UDP path"))
+            ladder.append(LiveLadderTier(id: "ts-derp", tier: "Tailscale DERP (\(relayCode))", endpoint: "derp-\(relayCode)", state: "Selected", detail: snap?.latencyMs.map { "\($0) ms relayed" } ?? "Relayed"))
+        } else {
+            let state = fault == "Offline" ? "Failed" : (isCheckingInitial ? "Standby" : "Selected")
+            let detail = snap?.latencyMs.map { "\($0) ms HTTP RTT" } ?? (fault == "Offline" ? "Endpoint unreachable" : (isCheckingInitial ? "Probing endpoint…" : "Direct endpoint"))
+            ladder.append(LiveLadderTier(id: "direct-host", tier: JetKVMHostValidator.isTrustedTailscaleHost(host) ? "Tailscale Endpoint" : "HTTPS Endpoint", endpoint: host, state: state, detail: detail))
+        }
+
+        let apiFailed = fault == "Token invalid" || fault == "API off" || fault == "Insecure HTTP"
+        let apiVerified = snap?.tokenRole != nil
+        ladder.append(LiveLadderTier(
+            id: "api-http",
+            tier: "JetKVM API (\(baseScheme.uppercased()))",
+            endpoint: "\(host)/api/rpc",
+            state: !hasToken ? "Standby" : (apiFailed ? "Failed" : (apiVerified ? "Selected" : "Standby")),
+            detail: !hasToken ? "Awaiting API token" : (snap?.tokenRole.map { "\($0) token authenticated" } ?? (snap?.authError ?? "Verifying token…"))
+        ))
+
+        if let lanIP = snap?.lanIP, !lanIP.isEmpty {
+            let iface = snap?.networkInterface.map { " (\($0))" } ?? ""
+            ladder.append(LiveLadderTier(
+                id: "lan-ip",
+                tier: "Local LAN\(iface)",
+                endpoint: lanIP,
+                state: "Standby",
+                detail: "Physical Mini display IP"
+            ))
+        }
+
+        let customName = ov?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customSSH = ov?.ssh?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return LiveDeviceUIModel(
+            id: id,
+            name: (customName?.isEmpty == false) ? customName! : defaultName,
+            screen: screen,
+            isManual: isManual,
+            isCheckingInitial: isCheckingInitial,
+            age: ageSeconds,
+            capturedAtMs: capturedMs,
+            liveImage: snap?.screenshotDataURL,
+            keepCachedImage: nil,
+            screenshotWidth: snap?.screenshotWidth,
+            screenshotHeight: snap?.screenshotHeight,
+            model: model,
+            ip: ip,
+            lanIP: snap?.lanIP,
+            ipv6Address: snap?.ipv6Address,
+            networkInterface: snap?.networkInterface,
+            sku: snap?.sku,
+            deviceID: snap?.deviceID,
+            macAddress: snap?.macAddress ?? defaultMAC,
+            wifiConnected: snap?.wifiConnected ?? false,
+            wifiSSID: snap?.wifiSSID,
+            wifiRSSI: snap?.wifiRSSI,
+            wifiHotspotActive: snap?.wifiHotspotActive ?? false,
+            wifiHotspotSSID: snap?.wifiHotspotSSID,
+            wifiHotspotStations: snap?.wifiHotspotStations ?? 0,
+            cloudConnected: snap?.cloudConnected ?? false,
+            cloudDomain: snap?.cloudDomain,
+            displayRotation: snap?.displayRotation,
+            backlightBrightness: snap?.backlightBrightness,
+            backlightDimAfter: snap?.backlightDimAfter,
+            backlightOffAfter: snap?.backlightOffAfter,
+            usbDebuggingActive: snap?.usbDebuggingActive ?? false,
+            tailscaleOnlyEnabled: snap?.tailscaleOnlyEnabled ?? false,
+            jigglerEnabled: snap?.jigglerEnabled ?? false,
+            force1080p60Enabled: snap?.force1080p60Enabled,
+            heldKeyCount: snap?.heldKeyCount ?? 0,
+            heldModifiersMask: snap?.heldModifiersMask ?? 0,
+            capsLockOn: snap?.capsLockOn ?? false,
+            webUIControlActive: webUILocked,
+            uptimeSeconds: snap?.uptimeSeconds,
+            resetReason: snap?.resetReason,
+            liveAgents: snap?.liveAgents ?? [],
+            lastAgentName: snap?.lastAgentName,
+            lastModelName: snap?.lastModelName,
+            auditCardAvailable: snap?.auditCardAvailable ?? false,
+            auditChainIntact: snap?.auditChainIntact,
+            auditVerifiedLines: snap?.auditVerifiedLines,
+            wolDevices: snap?.wolDevices ?? [],
+            host: host,
+            baseURL: baseURL,
+            ssh: (customSSH?.isEmpty == false) ? customSSH! : defaultSSH,
+            tailscaleOnline: tailscaleOnline,
+            latency: snap?.latencyMs,
+            relay: isRelay,
+            relayCode: relayCode,
+            layout: snap?.keyboardLayout,
+            quality: "Auto",
+            resolutionLabel: snap?.resolutionLabel,
+            fps: snap?.fps,
+            streamingViewers: snap?.streamingViewers,
+            usbState: snap?.usbState,
+            firmware: snap?.firmware,
+            osServicesConnected: snap?.osServicesConnected ?? false,
+            osServicesVersion: snap?.osServicesVersion,
+            osServicesVideoActive: snap?.osServicesVideoActive ?? false,
+            osServicesVideoEnabledSetting: snap?.osServicesVideoEnabledSetting ?? false,
+            osServicesCaptureDisplay: snap?.osServicesCaptureDisplay,
+            osServicesAvailableDisplays: snap?.osServicesAvailableDisplays ?? [],
+            guestClipboardReady: snap?.guestClipboardReady ?? false,
+            guestTerminalReady: snap?.guestTerminalReady ?? false,
+            tokenConfigured: hasToken,
+            tokenSource: tokenSource,
+            tokenRole: snap?.tokenRole,
+            authError: snap?.authError,
+            fault: fault,
+            lcdPage: lcdPage,
+            media: snap?.media ?? [],
+            ladder: ladder,
+            isLive: true
+        )
+    }
 }

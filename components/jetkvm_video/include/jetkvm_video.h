@@ -112,6 +112,13 @@ typedef enum {
     JETKVM_VIDEO_SCREENSHOT_FAILED,
 } jetkvm_video_screenshot_result_t;
 
+struct jetkvm_video_screenshot;
+
+typedef bool (*jetkvm_video_screenshot_resolve_crop_t)(
+    void *ctx, const struct jetkvm_video_screenshot *view,
+    uint16_t *crop_x, uint16_t *crop_y,
+    uint16_t *crop_width, uint16_t *crop_height);
+
 typedef struct {
     /* Source pixels. crop_width 0 is the whole frame. The region grows to
      * even edges. */
@@ -119,6 +126,11 @@ typedef struct {
     uint16_t crop_y;
     uint16_t crop_width;
     uint16_t crop_height;
+    /* Optional: computes source crop_* from view->width, view->height and
+     * view->shown_* on the captured frame. Returning false fails with
+     * JETKVM_VIDEO_SCREENSHOT_INVALID_REGION. */
+    jetkvm_video_screenshot_resolve_crop_t resolve_crop;
+    void *resolve_crop_ctx;
     /* The sizes only. The call scales nothing, so it costs the video
      * stream no frame. */
     bool sizes_only;
@@ -144,7 +156,7 @@ typedef struct {
 /* The largest JPEG that a screenshot of OS Services can have. */
 #define JETKVM_VIDEO_GUEST_SCREENSHOT_MAX_BYTES (1024U * 1024U)
 
-typedef struct {
+typedef struct jetkvm_video_screenshot {
     /* The HDMI frame. */
     uint16_t source_width;
     uint16_t source_height;

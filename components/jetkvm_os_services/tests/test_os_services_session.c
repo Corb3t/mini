@@ -4135,6 +4135,37 @@ static void test_video_rate_under_pressure_at_the_senders_frame_rate(void)
     expect_video_config(true, 1920U, 1080U, 5900U, 60U);
 }
 
+static void test_video_rate_under_pressure_below_half_target(void)
+{
+    const osvc_settings_t settings = default_settings();
+    video_open(&settings);
+    video_register(3840U, 2160U, 60U);
+    osvc_session_display_status(&s_session, true, true);
+    expect_video_config(true, 2560U, 1440U, OSVC_VIDEO_KBPS_1440P, 60U);
+    video_status(true, true, 2560U, 1440U, 30U, 0U);
+    (void)send_frame(1000000U, KEY | SETS, true, true, 100U);
+    g_fake_video.sent_kbps = 1000U;
+    video_pressure(6U, 25U);
+    expect_no_message();
+    assert(s_session.video_rate.kbps == OSVC_VIDEO_KBPS_1440P);
+    assert(!s_session.video_rate.low_fps);
+    g_fake_video.sent_kbps = 4000U;
+    video_pressure(2U, 25U);
+    expect_no_message();
+    g_fake_video.sent_kbps = 6000U;
+    video_pressure(1U, 25U);
+    expect_video_config(true, 2560U, 1440U, 6000U, 60U);
+
+    video_show();
+    g_fake_video.sent_kbps = 1000U;
+    video_frames(2U, 30U);
+    video_pressure(4U, 25U);
+    expect_no_message();
+    g_fake_video.sent_kbps = 2500U;
+    video_pressure(1U, 10U);
+    expect_video_config(true, 1920U, 1080U, 4000U, 60U);
+}
+
 /* Under 1.5 Mbit/s at 1080p the frame rate halves; the stream the sender
  * restarts at 15 fps keeps the adapted target. */
 static void test_video_rate_halves_the_frame_rate(void)
@@ -5309,6 +5340,7 @@ int main(void)
     test_video_rate_under_pressure_from_a_sender_over_its_target();
     test_video_rate_under_pressure_with_fewer_frames();
     test_video_rate_under_pressure_at_the_senders_frame_rate();
+    test_video_rate_under_pressure_below_half_target();
     test_video_rate_stale_estimate();
     test_video_rate_halves_the_frame_rate();
     test_video_rate_manual_and_fixed();

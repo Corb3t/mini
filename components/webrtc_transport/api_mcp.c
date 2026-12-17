@@ -4,6 +4,8 @@
  */
 
 #include "api_server.h"
+#include "webrtc_activity.h"
+#include "webrtc_audit_rpc.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -150,7 +152,12 @@ static const char *arg_text(const tool_run_t *run, const char *name,
 
 static void activity(const tool_run_t *run, const char *action)
 {
-    api_report_activity(run->call, action, NULL, false, NULL);
+    api_report_activity_ex(run->call, action, NULL, false, NULL, true);
+}
+
+static void view_activity(const tool_run_t *run, const char *action)
+{
+    api_report_activity_ex(run->call, action, NULL, false, NULL, false);
 }
 
 /* Runs a JSON-RPC method of the JetKVM. `params` is consumed. With
@@ -674,10 +681,9 @@ static bool tool_type_text(tool_run_t *run)
             }
         }
         if (pass == 0) {
-            char shown[200];
-            char action[220];
-            jetkvm_api_action_text(text, shown, sizeof(shown));
-            snprintf(action, sizeof(action), "Typed “%s”", shown);
+            char action[64];
+            snprintf(action, sizeof(action), "Typed text (%u chars)",
+                     (unsigned)characters);
             activity(run, action);
         } else if (step_count > 0 && !run_keys(run, steps, step_count)) {
             return false;
@@ -757,7 +763,7 @@ static bool tool_copy_text(tool_run_t *run)
                      sizeof(error))) {
         return clipboard_fail(run, error, instead);
     }
-    activity(run, "Read the clipboard");
+    view_activity(run, "Read the clipboard");
     const cJSON *status = cJSON_GetObjectItemCaseSensitive(clipboard, "status");
     const cJSON *text = cJSON_GetObjectItemCaseSensitive(clipboard, "text");
     const char *state = cJSON_IsString(status) ? status->valuestring : "failed";
@@ -812,10 +818,9 @@ static bool tool_paste_text(tool_run_t *run)
     if (!taken) {
         return false;
     }
-    char shown[200];
-    char action[220];
-    jetkvm_api_action_text(text, shown, sizeof(shown));
-    snprintf(action, sizeof(action), "Pasted “%s”", shown);
+    char action[64];
+    snprintf(action, sizeof(action), "Pasted text (%u chars)",
+             (unsigned)strlen(text));
     activity(run, action);
 
     const char *keys = NULL;
@@ -937,7 +942,7 @@ static bool tool_screenshot(tool_run_t *run)
     if (reason) {
         return fail(run, "%s", reason);
     }
-    activity(run, "Took a screenshot");
+    view_activity(run, "Took a screenshot");
     add_screen_elements(run);
     const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
     return done(run, "The screen is %ux%u and this image is %ux%u. Give "
@@ -951,33 +956,23 @@ static bool tool_zoom(tool_run_t *run)
     jetkvm_api_screen_t screen;
     jetkvm_api_region_t view;
     jetkvm_api_region_t source;
-    if (!screen_view(run, &screen) || !arg_number(run, "x", &view.x) ||
-        !arg_number(run, "y", &view.y) ||
+    if (!arg_number(run, "x", &view.x) || !arg_number(run, "y", &view.y) ||
         !arg_number(run, "width", &view.width) ||
         !arg_number(run, "height", &view.height)) {
         return false;
     }
-    if (!jetkvm_api_screen_region(&screen, &view, &source)) {
+    jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+    bool invalid_region = false;
+    const char *reason = api_screenshot_view_region(&view, shot, &screen,
+                                                    &source, &invalid_region);
+    if (invalid_region) {
         return fail(run, "the region must be inside the %dx%d screenshot",
                     screen.view_width, screen.view_height);
     }
-    const jetkvm_video_screenshot_request_t region = {
-        .crop_x = (uint16_t)source.x,
-        .crop_y = (uint16_t)source.y,
-        .crop_width = (uint16_t)source.width,
-        .crop_height = (uint16_t)source.height,
-    };
-    jetkvm_video_screenshot_t *shot = &run->result->screenshot;
-    const char *reason = api_screenshot(&region, shot);
     if (reason) {
         return fail(run, "%s", reason);
     }
-    if (shot->source_width != screen.source_width ||
-        shot->source_height != screen.source_height) {
-        jetkvm_video_screenshot_free(shot);
-        return fail(run, "the screen changed its size. Take a new screenshot");
-    }
-    activity(run, "Took a screenshot");
+    view_activity(run, "Took a zoomed screenshot");
     /* The image shows more than the region when the region is small or at
      * an edge, and the elements are those of the image. */
     jetkvm_api_region_t shown;
@@ -1032,6 +1027,7 @@ static bool tool_list_methods(tool_run_t *run)
     jetkvm_memory_policy_control_free(names);
     run->result->long_text = list;
     run->result->long_text_heap = list;
+    view_activity(run, "Listed RPC methods");
     return true;
 }
 
@@ -1056,6 +1052,10 @@ static bool tool_call_method(tool_run_t *run)
     }
     run->result->long_text = encoded;
     run->result->long_text_heap = encoded;
+    char action[96];
+    snprintf(action, sizeof(action), "Called %s", method);
+    api_report_activity_ex(run->call, action, NULL, false, NULL,
+                           jetkvm_api_method_is_input(method));
     return true;
 }
 
@@ -1073,7 +1073,7 @@ typedef struct {
     jetkvm_api_role_t role;
     bool input;
     tool_fn run;
-    tool_property_t properties[4];
+    tool_property_t properties[6];
 } tool_t;
 
 #define X_PROPERTY { "x", "integer", "X in screenshot pixels.", NULL, true }
@@ -1081,8 +1081,136 @@ typedef struct {
 
 static const char *const BUTTONS[] = { "left", "right", "middle", NULL };
 static const char *const DIRECTIONS[] = { "up", "down", "left", "right", NULL };
+static bool tool_audit_query(tool_run_t *run)
+{
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Internal error");
+        return false;
+    }
+    if (!webrtc_audit_build_ledger_json(run->args, out)) {
+        cJSON_Delete(out);
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Could not read audit ledger");
+        return false;
+    }
+    char *json = cJSON_PrintUnformatted(out);
+    cJSON_Delete(out);
+    if (json == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Out of memory formatting audit ledger");
+        return false;
+    }
+    run->result->long_text_heap = json;
+    run->result->long_text = json;
+    api_report_activity_ex(run->call, "Queried audit ledger", NULL, false, NULL,
+                           false);
+    return true;
+}
+
+static bool tool_network_summary(tool_run_t *run)
+{
+    cJSON *out = cJSON_CreateObject();
+    if (out == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Internal error");
+        return false;
+    }
+    if (!webrtc_audit_build_network_summary_json(out)) {
+        cJSON_Delete(out);
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Could not build network summary");
+        return false;
+    }
+    char *json = cJSON_PrintUnformatted(out);
+    cJSON_Delete(out);
+    if (json == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Out of memory formatting network summary");
+        return false;
+    }
+    run->result->long_text_heap = json;
+    run->result->long_text = json;
+    api_report_activity_ex(run->call, "Read network summary", NULL, false, NULL,
+                           false);
+    return true;
+}
+
+static void attach_view_rpc(tool_run_t *run, cJSON *root, const char *key,
+                            const char *method)
+{
+    cJSON *sub = NULL;
+    char err[128];
+    if (call_method(run, method, NULL, true, &sub, err, sizeof(err)) &&
+        sub != NULL) {
+        if (!cJSON_AddItemToObject(root, key, sub)) {
+            cJSON_Delete(sub);
+        }
+    }
+}
+
+static bool tool_device_status(tool_run_t *run)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Out of memory creating device status");
+        return false;
+    }
+    attach_view_rpc(run, root, "version", "getLocalVersion");
+    attach_view_rpc(run, root, "health", "getDeviceHealth");
+    attach_view_rpc(run, root, "video", "getVideoState");
+    attach_view_rpc(run, root, "usb", "getUSBState");
+    attach_view_rpc(run, root, "virtualMedia", "getVirtualMediaState");
+    attach_view_rpc(run, root, "storage", "getStorageSpace");
+    attach_view_rpc(run, root, "jiggler", "getJigglerState");
+
+    cJSON *mem = cJSON_AddObjectToObject(root, "memory");
+    if (mem != NULL) {
+        size_t free_internal =
+            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t min_internal = heap_caps_get_minimum_free_size(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t free_dma =
+            heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        size_t min_dma = heap_caps_get_minimum_free_size(
+            MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        size_t min_psram =
+            heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+        bool floors_ok = free_internal >= 49152U && free_dma >= 49152U &&
+                         free_psram >= 2097152U;
+        cJSON_AddNumberToObject(mem, "freeInternal", (double)free_internal);
+        cJSON_AddNumberToObject(mem, "minFreeInternal", (double)min_internal);
+        cJSON_AddNumberToObject(mem, "freeDma", (double)free_dma);
+        cJSON_AddNumberToObject(mem, "minFreeDma", (double)min_dma);
+        cJSON_AddNumberToObject(mem, "freePsram", (double)free_psram);
+        cJSON_AddNumberToObject(mem, "minFreePsram", (double)min_psram);
+        cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
+    }
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Out of memory formatting device status");
+        return false;
+    }
+    run->result->long_text_heap = json;
+    run->result->long_text = json;
+    view_activity(run, "Read device status");
+    return true;
+}
+
 static const char *const POWER_ACTIONS[] = { "wake", NULL };
 static const char *const MEDIA_MODES[] = { "cdrom", "disk", NULL };
+static const char *const AUDIT_ACTOR_TYPES[] = {
+    "all", "person", "agent", "system", NULL
+};
+static const char *const AUDIT_OUTCOMES[] = {
+    "all", "ok", "denied", "busy", "error", NULL
+};
 
 static const tool_t TOOLS[] = {
     {
@@ -1103,6 +1231,42 @@ static const tool_t TOOLS[] = {
             { "height", "integer",
               "Height of the region in screenshot pixels.", NULL, true },
         },
+    },
+    {
+        .name = "audit_query", .role = JETKVM_API_ROLE_ADMIN,
+        .run = tool_audit_query,
+        .description = "Query and cryptographically verify the JetKVM "
+            "hash-chained activity and security audit ledger.",
+        .properties = {
+            { "actor_type", "string",
+              "Filter by actor type (all, person, agent, system).",
+              AUDIT_ACTOR_TYPES, false },
+            { "outcome", "string",
+              "Filter by outcome (all, ok, denied, busy, error).",
+              AUDIT_OUTCOMES, false },
+            { "query", "string",
+              "Case-insensitive filter on agent, model, token, tool, peer, or action.",
+              NULL, false },
+            { "limit", "integer",
+              "Maximum events to return (1-120). Default: 80.", NULL, false },
+            { "verify_chain", "boolean",
+              "Verify SHA-256 hash chain on MicroSD. Default: true.", NULL,
+              false },
+        },
+    },
+    {
+        .name = "network_summary", .role = JETKVM_API_ROLE_VIEW,
+        .run = tool_network_summary,
+        .description = "Read JetKVM live and 60-minute network throughput, "
+            "person-vs-agent totals, per-model byte and latency rollups, and "
+            "MicroSD audit storage health.",
+    },
+    {
+        .name = "device_status", .role = JETKVM_API_ROLE_VIEW,
+        .run = tool_device_status,
+        .description = "Read JetKVM firmware version, uptime, reset reason, "
+            "Wi-Fi RSSI, memory headroom, HDMI video state, USB state, "
+            "virtual media mount, and MicroSD storage space.",
     },
     {
         .name = "click", .role = JETKVM_API_ROLE_CONTROL, .input = true,
@@ -1365,14 +1529,22 @@ static cJSON *text_content(const char *text)
     return item;
 }
 
-static bool send_chunk(httpd_req_t *req, const char *text, size_t size)
+static bool send_chunk(api_call_t *call, httpd_req_t *req, const char *text,
+                       size_t size)
 {
-    return size == 0 || httpd_resp_send_chunk(req, text, (ssize_t)size) == ESP_OK;
+    if (size == 0) {
+        return true;
+    }
+    if (httpd_resp_send_chunk(req, text, (ssize_t)size) == ESP_OK) {
+        api_add_resp_bytes(call, size);
+        return true;
+    }
+    return false;
 }
 
-static bool send_text(httpd_req_t *req, const char *text)
+static bool send_text(api_call_t *call, httpd_req_t *req, const char *text)
 {
-    return send_chunk(req, text, strlen(text));
+    return send_chunk(call, req, text, strlen(text));
 }
 
 /* The JPEG as base64 would double the reply in memory, so the response goes
@@ -1400,14 +1572,14 @@ static void send_tool_result(api_call_t *call, httpd_req_t *req,
         send_protocol_error(call, req, id, -32603, "Internal error");
     } else {
         api_set_json_headers(req, 200);
-        bool sent = send_text(req, "{\"jsonrpc\":\"2.0\",\"id\":") &&
-            send_text(req, id_text) &&
-            send_text(req, ",\"result\":{\"content\":[") &&
-            send_text(req, first_text) &&
+        bool sent = send_text(call, req, "{\"jsonrpc\":\"2.0\",\"id\":") &&
+            send_text(call, req, id_text) &&
+            send_text(call, req, ",\"result\":{\"content\":[") &&
+            send_text(call, req, first_text) &&
             (!second_text ||
-             (send_text(req, ",") && send_text(req, second_text)));
+             (send_text(call, req, ",") && send_text(call, req, second_text)));
         if (sent && result->screenshot.jpeg) {
-            sent = send_text(req, ",{\"type\":\"image\",\"data\":\"");
+            sent = send_text(call, req, ",{\"type\":\"image\",\"data\":\"");
             for (size_t offset = 0;
                  sent && offset < result->screenshot.jpeg_size;
                  offset += MCP_BASE64_INPUT_BYTES) {
@@ -1420,14 +1592,15 @@ static void send_tool_result(api_call_t *call, httpd_req_t *req,
                            (unsigned char *)encoded,
                            MCP_BASE64_INPUT_BYTES / 3U * 4U + 1U, &written,
                            result->screenshot.jpeg + offset, size) == 0 &&
-                       send_chunk(req, encoded, written);
+                       send_chunk(call, req, encoded, written);
             }
-            sent = sent && send_text(req, "\",\"mimeType\":\"image/jpeg\"}");
+            sent = sent && send_text(call, req, "\",\"mimeType\":\"image/jpeg\"}");
         }
         sent = sent && (!third_text ||
-                        (send_text(req, ",") && send_text(req, third_text)));
-        sent = sent && send_text(req, result->is_error ?
-                                          "],\"isError\":true}}" : "]}}");
+                        (send_text(call, req, ",") &&
+                         send_text(call, req, third_text)));
+        sent = sent && send_text(call, req, result->is_error ?
+                                                "],\"isError\":true}}" : "]}}");
         if (sent) {
             (void)httpd_resp_send_chunk(req, NULL, 0);
         } else {
@@ -1441,6 +1614,74 @@ static void send_tool_result(api_call_t *call, httpd_req_t *req,
     cJSON_free(third_text);
 }
 
+static void format_safe_tool_target(const char *tool_name, const cJSON *args,
+                                    char *out, size_t cap)
+{
+    if (out == NULL || cap == 0U) {
+        return;
+    }
+    out[0] = '\0';
+    if (tool_name == NULL) {
+        return;
+    }
+    if (strcmp(tool_name, "screenshot") == 0) {
+        (void)snprintf(out, cap, "full");
+    } else if (strcmp(tool_name, "zoom") == 0 && cJSON_IsObject(args)) {
+        const cJSON *x = cJSON_GetObjectItemCaseSensitive(args, "x");
+        const cJSON *y = cJSON_GetObjectItemCaseSensitive(args, "y");
+        const cJSON *w = cJSON_GetObjectItemCaseSensitive(args, "width");
+        const cJSON *h = cJSON_GetObjectItemCaseSensitive(args, "height");
+        (void)snprintf(out, cap, "%dx%d@%d,%d",
+                       cJSON_IsNumber(w) ? (int)w->valuedouble : 0,
+                       cJSON_IsNumber(h) ? (int)h->valuedouble : 0,
+                       cJSON_IsNumber(x) ? (int)x->valuedouble : 0,
+                       cJSON_IsNumber(y) ? (int)y->valuedouble : 0);
+    } else if ((strcmp(tool_name, "click") == 0 ||
+                strcmp(tool_name, "move_mouse") == 0 ||
+                strcmp(tool_name, "scroll") == 0) &&
+               cJSON_IsObject(args)) {
+        const cJSON *x = cJSON_GetObjectItemCaseSensitive(args, "x");
+        const cJSON *y = cJSON_GetObjectItemCaseSensitive(args, "y");
+        (void)snprintf(out, cap, "x=%d,y=%d",
+                       cJSON_IsNumber(x) ? (int)x->valuedouble : 0,
+                       cJSON_IsNumber(y) ? (int)y->valuedouble : 0);
+    } else if (strcmp(tool_name, "drag") == 0 && cJSON_IsObject(args)) {
+        const cJSON *fx = cJSON_GetObjectItemCaseSensitive(args, "from_x");
+        const cJSON *fy = cJSON_GetObjectItemCaseSensitive(args, "from_y");
+        const cJSON *tx = cJSON_GetObjectItemCaseSensitive(args, "to_x");
+        const cJSON *ty = cJSON_GetObjectItemCaseSensitive(args, "to_y");
+        (void)snprintf(out, cap, "%d,%d->%d,%d",
+                       cJSON_IsNumber(fx) ? (int)fx->valuedouble : 0,
+                       cJSON_IsNumber(fy) ? (int)fy->valuedouble : 0,
+                       cJSON_IsNumber(tx) ? (int)tx->valuedouble : 0,
+                       cJSON_IsNumber(ty) ? (int)ty->valuedouble : 0);
+    } else if ((strcmp(tool_name, "type") == 0 ||
+                strcmp(tool_name, "type_text") == 0 ||
+                strcmp(tool_name, "paste_text") == 0) &&
+               cJSON_IsObject(args)) {
+        const cJSON *t = cJSON_GetObjectItemCaseSensitive(args, "text");
+        size_t len = cJSON_IsString(t) ? strlen(t->valuestring) : 0U;
+        (void)snprintf(out, cap, "chars=%u", (unsigned)len);
+    } else if (strcmp(tool_name, "press_key") == 0 && cJSON_IsObject(args)) {
+        const cJSON *r = cJSON_GetObjectItemCaseSensitive(args, "repeat");
+        int rep = cJSON_IsNumber(r) ? (int)r->valuedouble : 1;
+        (void)snprintf(out, cap, "keys=1,repeat=%d", rep);
+    } else if (strcmp(tool_name, "terminal") == 0 && cJSON_IsObject(args)) {
+        const cJSON *inp = cJSON_GetObjectItemCaseSensitive(args, "input");
+        size_t len = cJSON_IsString(inp) ? strlen(inp->valuestring) : 0U;
+        if (len > 0U) {
+            (void)snprintf(out, cap, "input_bytes=%u", (unsigned)len);
+        } else {
+            (void)snprintf(out, cap, "poll_output");
+        }
+    } else if (strcmp(tool_name, "call_method") == 0 && cJSON_IsObject(args)) {
+        const cJSON *m = cJSON_GetObjectItemCaseSensitive(args, "method");
+        if (cJSON_IsString(m)) {
+            (void)snprintf(out, cap, "rpc:%.40s", m->valuestring);
+        }
+    }
+}
+
 static void call_tool(api_call_t *call, httpd_req_t *req, const cJSON *id,
                       const cJSON *params)
 {
@@ -1448,6 +1689,8 @@ static void call_tool(api_call_t *call, httpd_req_t *req, const cJSON *id,
     const cJSON *args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
     if (!cJSON_IsObject(params) || !cJSON_IsString(name) ||
         (args && !cJSON_IsObject(args) && !cJSON_IsNull(args))) {
+        api_note_audit_detail(call, "tools/call", "", "error", 400U,
+                              "Invalid MCP tool params");
         send_protocol_error(call, req, id, -32602, "Invalid params");
         return;
     }
@@ -1459,10 +1702,15 @@ static void call_tool(api_call_t *call, httpd_req_t *req, const cJSON *id,
         }
     }
     if (!tool) {
+        api_note_audit_detail(call, name->valuestring, "", "denied", 403U,
+                              "MCP tool denied or unknown");
         send_protocol_error(call, req, id, -32602, "Unknown tool: %.200s",
                             name->valuestring);
         return;
     }
+    char safe_target[48];
+    format_safe_tool_target(tool->name, args, safe_target, sizeof(safe_target));
+    api_note_audit_detail(call, tool->name, safe_target, NULL, 0U, NULL);
     tool_result_t *result = jetkvm_memory_policy_control_alloc(sizeof(*result));
     if (!result) {
         send_protocol_error(call, req, id, -32603, "Internal error");
@@ -1482,11 +1730,17 @@ static void call_tool(api_call_t *call, httpd_req_t *req, const cJSON *id,
     if (!allowed) {
         result->is_error = true;
         snprintf(result->text, sizeof(result->text), "%s", refused.message);
+        api_note_audit_detail(call, tool->name, safe_target, "denied",
+                              (uint16_t)(refused.status ? refused.status : 409),
+                              "MCP tool blocked");
     } else if (!tool->run(&run)) {
         result->is_error = true;
+        api_note_audit_detail(call, tool->name, safe_target, "error", 500U,
+                              "MCP tool failed");
         ESP_LOGW(TAG, "tool %s of token %s failed: %s", tool->name,
                  call->identity.name, result->text);
     } else {
+        api_note_audit_detail(call, tool->name, safe_target, "ok", 200U, NULL);
         ESP_LOGI(TAG, "tool %s of token %s: %u ms", tool->name,
                  call->identity.name,
                  (unsigned)((esp_timer_get_time() - start) / 1000));
@@ -1534,6 +1788,26 @@ void api_mcp_handle(api_call_t *call, httpd_req_t *req, const char *body,
     cJSON *response = NULL;
     bool built = false;
     if (strcmp(method->valuestring, "initialize") == 0) {
+        const cJSON *client_info =
+            cJSON_GetObjectItemCaseSensitive(params, "clientInfo");
+        const cJSON *ci_name =
+            cJSON_GetObjectItemCaseSensitive(client_info, "name");
+        const cJSON *ci_ver =
+            cJSON_GetObjectItemCaseSensitive(client_info, "version");
+        const cJSON *ci_model =
+            cJSON_GetObjectItemCaseSensitive(client_info, "model");
+        if (!cJSON_IsString(ci_model)) {
+            const cJSON *meta = cJSON_GetObjectItemCaseSensitive(params, "_meta");
+            ci_model = cJSON_GetObjectItemCaseSensitive(meta, "model");
+        }
+        webrtc_activity_note_mcp_initialize(
+            call->identity.id,
+            cJSON_IsString(ci_name) ? ci_name->valuestring : NULL,
+            cJSON_IsString(ci_ver) ? ci_ver->valuestring : NULL,
+            cJSON_IsString(ci_model) ? ci_model->valuestring : NULL,
+            (uint64_t)(esp_timer_get_time() / 1000LL));
+        api_report_activity_ex(call, "Connected via MCP", NULL, false, NULL,
+                               false);
         const cJSON *asked =
             cJSON_GetObjectItemCaseSensitive(params, "protocolVersion");
         const char *version = MCP_PROTOCOL_VERSIONS[0];

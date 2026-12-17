@@ -1,4 +1,5 @@
 #include "jetkvm_screen_access_point.h"
+#include "jetkvm_screen_activity.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -214,6 +215,7 @@ bool jetkvm_screen_access_point_apply(bool enabled, const char *ssid, const char
          * from the access point's network, so its icon goes; the caller sets
          * the icon and the session count again after the mode. */
         if (shown) {
+            jetkvm_screen_activity_set_view_mode(JETKVM_HOME_VIEW_OVERVIEW);
             lv_obj_remove_flag(s_row, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(objects.cloud_status_icon, LV_OBJ_FLAG_HIDDEN);
             lv_label_set_text(objects.cloud_status_label, "Hotspot");

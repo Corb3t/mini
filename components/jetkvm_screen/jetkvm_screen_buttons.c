@@ -10,6 +10,7 @@
 #include "lvgl.h"
 
 #include "jetkvm_board_config.h"
+#include "jetkvm_screen_activity.h"
 #include "jetkvm_screen_button.h"
 #include "jetkvm_screen_home_address.h"
 #include "jetkvm_screen_orientation.h"
@@ -297,8 +298,15 @@ static void layout(void)
     /* With the strip on the right, the home header ends above PILLAR_TOP, so
      * the header and its cloud status run to the right EDGE_PAD. The rows
      * below it keep clear of the pillar. */
-    lv_obj_t *home_rows[] = {objects.home_info_container, objects.divider,
-                             objects.home_status_container, jetkvm_screen_access_point_qr_area()};
+    lv_obj_t *home_rows[] = {
+        objects.home_info_container,
+        objects.divider,
+        objects.home_status_container,
+        jetkvm_screen_access_point_qr_area(),
+        jetkvm_screen_activity_view_panel(JETKVM_HOME_VIEW_AI_OPS),
+        jetkvm_screen_activity_view_panel(JETKVM_HOME_VIEW_NETWORK),
+        jetkvm_screen_activity_view_panel(JETKVM_HOME_VIEW_DESK_HUB),
+    };
     for (unsigned i = 0; i < sizeof(home_rows) / sizeof(home_rows[0]); i++) {
         if (home_rows[i] != NULL) {
             lv_obj_set_style_margin_right(
@@ -630,7 +638,11 @@ static void buttons_release(void)
         jetkvm_screen_access_point_qr_show(true);
         changed(NULL);
     } else if (home()) {
-        action_switch_to_menu(NULL);
+        if (side == BUTTON_BOTTOM) {
+            (void)jetkvm_screen_activity_cycle_view_mode();
+        } else {
+            action_switch_to_menu(NULL);
+        }
     } else if (qr_view()) {
         if (side == BUTTON_TOP) {
             jetkvm_screen_access_point_qr_show(false);

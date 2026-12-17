@@ -2491,6 +2491,24 @@ static uint32_t carried_kbps(const osvc_session_t *s, uint32_t sent_kbps,
                           under * mfps / s->video_free_mfps : under);
 }
 
+/* Slot waits caused by non-bitrate stalls (for example a mount) cannot be
+ * relieved by lowering a target the sender is already far below. */
+static bool video_pressure_applies(const osvc_session_t *s, uint32_t sent_kbps,
+                                   uint32_t mfps)
+{
+    if (s->video_pressure_intervals < OSVC_VIDEO_PRESSURE_INTERVALS) {
+        return false;
+    }
+    if (mfps == 0U) {
+        return true;
+    }
+    const uint64_t demand = mfps < s->video_free_mfps ?
+        (uint64_t)sent_kbps * s->video_free_mfps : (uint64_t)sent_kbps * mfps;
+    return demand * 100U >=
+           (uint64_t)s->video_rate.kbps * mfps *
+               OSVC_VIDEO_PRESSURE_MIN_TARGET_PERCENT;
+}
+
 /* The estimate for an interval that just ended: the receiver feedback's
  * (with a manual video quality, the static target), or what the KVM
  * carries when frames waited for a slot much of the time, interval after
@@ -2520,7 +2538,7 @@ static uint32_t video_estimate(osvc_session_t *s,
         !network->adaptive ? s->video_rate.ceiling_kbps :
         network->cut       ? network->estimate_kbps :
                              max_u32(network->estimate_kbps, s->video_rate.kbps);
-    return s->video_pressure_intervals < OSVC_VIDEO_PRESSURE_INTERVALS ?
+    return !video_pressure_applies(s, network->sent_kbps, mfps) ?
                estimate :
                min_u32(estimate, carried_kbps(s, network->sent_kbps, mfps));
 }

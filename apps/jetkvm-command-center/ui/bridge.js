@@ -1,3 +1,17 @@
+const pendingClipReads = new Map()
+let clipSeq = 0
+
+if (typeof window !== 'undefined') {
+  window.__receiveClipboardRead = payload => {
+    if (!payload || !payload.reqId) return
+    const resolve = pendingClipReads.get(payload.reqId)
+    if (resolve) {
+      pendingClipReads.delete(payload.reqId)
+      resolve(String(payload.text || ''))
+    }
+  }
+}
+
 export function hasNativeHost() {
   return typeof window !== 'undefined' && !!window.webkit?.messageHandlers?.jetkvmHost
 }
@@ -29,6 +43,28 @@ export function postNative(type, payload = {}) {
   return false
 }
 
+const webOpMap = {
+  liveSaveSettings: 'saveSettings',
+  liveClearToken: 'clearToken',
+  liveAddManual: 'addManual',
+  liveRemoveManual: 'removeManual',
+  liveShortcut: 'shortcut',
+  liveReleaseKeys: 'releaseKeys',
+  liveTypeHid: 'typeHid',
+  liveWake: 'wake',
+  liveToggleMedia: 'media',
+  liveSetOsDisplay: 'osDisplay',
+  liveGuestTerminal: 'guestTerminal',
+  livePushGuestClipboard: 'pushClip',
+  livePullGuestClipboard: 'pullClip',
+  liveSetDisplayRotation: 'rotation',
+  liveSetBacklight: 'backlight',
+  liveSetJiggler: 'jiggler',
+  liveSetForce1080p60: 'force1080p60',
+  liveSendWOL: 'wol',
+  liveRemoteClick: 'click'
+}
+
 let idemSeq = 0
 function nextIdempotencyKey(type) {
   idemSeq += 1
@@ -37,6 +73,8 @@ function nextIdempotencyKey(type) {
 
 async function postWebAction(type, payload = {}) {
   if (!hasWebBackend()) return null
+  const op = webOpMap[type]
+  const targetId = type === 'liveAddManual' ? '__manual__' : (payload.id || '')
   try {
     const resp = await fetch('./api/action', {
       method: 'POST',
@@ -47,23 +85,34 @@ async function postWebAction(type, payload = {}) {
       body: JSON.stringify({ type, ...payload })
     })
     if (!resp.ok) {
-      window.__receiveLiveNotice?.('Command Center server HTTP ' + resp.status)
+      const msg = 'Command Center server HTTP ' + resp.status
+      if (op && targetId) window.__receiveLiveOpDone?.({ id: targetId, op, ok: false, message: msg })
+      else window.__receiveLiveNotice?.(msg)
       return null
     }
     const data = await resp.json()
     if (data.fleet) window.__receiveLiveFleet?.(data.fleet)
     if (data.guestTerminal) window.__receiveGuestTerminal?.(data.guestTerminal)
     if (data.regionZoom) window.__receiveRegionZoom?.(data.regionZoom)
+    if (data.deviceSettings) window.__receiveDeviceSettings?.(data.deviceSettings)
+    if (data.rpcResult) window.__receiveRpcResult?.(data.rpcResult)
+    if (data.localAuth) window.__receiveLocalAuth?.(data.localAuth)
     if (typeof data.clipboardText === 'string') {
       try {
         await navigator.clipboard.writeText(data.clipboardText)
       } catch {}
       window.__receivePulledClipboard?.(data.clipboardText)
     }
-    if (data.notice) window.__receiveLiveNotice?.(data.notice)
+    if (op && targetId) {
+      window.__receiveLiveOpDone?.({ id: targetId, op, ok: data.ok !== false, message: data.notice || '' })
+    } else if (data.notice) {
+      window.__receiveLiveNotice?.(data.notice)
+    }
     return data
   } catch {
-    window.__receiveLiveNotice?.('Command Center WebUI server unreachable')
+    const msg = 'Command Center WebUI server unreachable'
+    if (op && targetId) window.__receiveLiveOpDone?.({ id: targetId, op, ok: false, message: msg })
+    else window.__receiveLiveNotice?.(msg)
     return null
   }
 }
@@ -135,11 +184,20 @@ export async function writeClipboard(value) {
 }
 
 export async function readClipboard() {
-  if (typeof window.__jetkvmClipboardText === 'string' && window.__jetkvmClipboardText.length) {
-    postNative('requestClipboard')
-    return window.__jetkvmClipboardText
+  if (hasNativeHost()) {
+    const reqId = 'clip-' + (++clipSeq)
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingClipReads.delete(reqId)
+        resolve('')
+      }, 1500)
+      pendingClipReads.set(reqId, text => {
+        clearTimeout(timer)
+        resolve(text)
+      })
+      postNative('requestClipboard', { reqId })
+    })
   }
-  postNative('requestClipboard')
   try {
     return await navigator.clipboard.readText()
   } catch {
@@ -165,7 +223,7 @@ export function openDetachedKVMWindow(device, currentRoute = {}) {
     const params = new URLSearchParams()
     params.set('detached', '1')
     params.set('node', 'console')
-    params.set('data', currentRoute.data || 'ideal')
+    params.set('data', currentRoute.data || 'live')
     params.set('id', device.id)
     if (currentRoute.theme) params.set('theme', currentRoute.theme)
     if (url.protocol === 'file:') url.hash = params.toString()
@@ -192,6 +250,12 @@ export function cycleLiveLcd(deviceId) {
   return !!postWebAction('liveCycleLcd', { id: deviceId })
 }
 
+export function setLiveLcdPage(deviceId, page) {
+  const payload = { id: deviceId, page: Number(page) || 0 }
+  if (postNative('liveSetLcdPage', payload)) return true
+  return !!postWebAction('liveSetLcdPage', payload)
+}
+
 export function saveLiveDeviceSettings(payload) {
   if (postNative('liveSaveSettings', payload)) return true
   return !!postWebAction('liveSaveSettings', payload)
@@ -207,9 +271,19 @@ export function addManualLiveDevice(payload) {
   return !!postWebAction('liveAddManual', payload)
 }
 
+export function removeManualLiveDevice(deviceId) {
+  if (postNative('liveRemoveManual', { id: deviceId })) return true
+  return !!postWebAction('liveRemoveManual', { id: deviceId })
+}
+
 export function sendLiveShortcut(deviceId, label, keys) {
   if (postNative('liveShortcut', { id: deviceId, label, keys })) return true
   return !!postWebAction('liveShortcut', { id: deviceId, label, keys })
+}
+
+export function sendLiveReleaseKeys(deviceId) {
+  if (postNative('liveReleaseKeys', { id: deviceId })) return true
+  return !!postWebAction('liveReleaseKeys', { id: deviceId })
 }
 
 export function sendLiveTypeHid(deviceId, text) {
@@ -255,9 +329,9 @@ export function openLiveWebRTCWindow(device) {
 
 export function launchLiveSSH(ssh) {
   const trimmed = String(ssh || '').trim()
-  if (!trimmed) return false
+  if (!trimmed || trimmed.startsWith('-')) return false
   if (postNative('liveOpenSSH', { ssh: trimmed })) return true
-  if (typeof window !== 'undefined' && /^[a-zA-Z0-9._@:-]+$/.test(trimmed)) {
+  if (typeof window !== 'undefined') {
     window.location.href = 'ssh://' + trimmed
     return true
   }
@@ -265,18 +339,21 @@ export function launchLiveSSH(ssh) {
 }
 
 export function setLiveOsDisplay(deviceId, displayId, enabled = true) {
-  if (postNative('liveSetOsDisplay', { id: deviceId, displayId: displayId || '', enabled: !!enabled })) return true
-  return !!postWebAction('liveSetOsDisplay', { id: deviceId, displayId: displayId || '', enabled: !!enabled })
+  const payload = { id: deviceId, displayId: displayId || '', enabled: !!enabled }
+  if (postNative('liveSetOsDisplay', payload)) return true
+  return !!postWebAction('liveSetOsDisplay', payload)
 }
 
 export function runLiveGuestTerminal(deviceId, command) {
-  if (postNative('liveGuestTerminal', { id: deviceId, command: String(command || '') })) return true
-  return !!postWebAction('liveGuestTerminal', { id: deviceId, command: String(command || '') })
+  const payload = { id: deviceId, command: String(command || '') }
+  if (postNative('liveGuestTerminal', payload)) return true
+  return !!postWebAction('liveGuestTerminal', payload)
 }
 
 export function pushLiveGuestClipboard(deviceId, text) {
-  if (postNative('livePushGuestClipboard', { id: deviceId, text: String(text || '') })) return true
-  return !!postWebAction('livePushGuestClipboard', { id: deviceId, text: String(text || '') })
+  const payload = { id: deviceId, text: String(text || '') }
+  if (postNative('livePushGuestClipboard', payload)) return true
+  return !!postWebAction('livePushGuestClipboard', payload)
 }
 
 export function pullLiveGuestClipboard(deviceId) {
@@ -285,27 +362,45 @@ export function pullLiveGuestClipboard(deviceId) {
 }
 
 export function setLiveDisplayRotation(deviceId, rotation) {
-  if (postNative('liveSetDisplayRotation', { id: deviceId, rotation: String(rotation) })) return true
-  return !!postWebAction('liveSetDisplayRotation', { id: deviceId, rotation: String(rotation) })
+  const payload = { id: deviceId, rotation: String(rotation) }
+  if (postNative('liveSetDisplayRotation', payload)) return true
+  return !!postWebAction('liveSetDisplayRotation', payload)
 }
 
 export function setLiveBacklight(deviceId, brightness) {
-  if (postNative('liveSetBacklight', { id: deviceId, brightness: Number(brightness) })) return true
-  return !!postWebAction('liveSetBacklight', { id: deviceId, brightness: Number(brightness) })
+  const payload = { id: deviceId, brightness: Number(brightness) }
+  if (postNative('liveSetBacklight', payload)) return true
+  return !!postWebAction('liveSetBacklight', payload)
 }
 
 export function setLiveJiggler(deviceId, enabled) {
-  if (postNative('liveSetJiggler', { id: deviceId, enabled: !!enabled })) return true
-  return !!postWebAction('liveSetJiggler', { id: deviceId, enabled: !!enabled })
+  const payload = { id: deviceId, enabled: !!enabled }
+  if (postNative('liveSetJiggler', payload)) return true
+  return !!postWebAction('liveSetJiggler', payload)
+}
+
+export function setLiveForce1080p60(deviceId, enabled) {
+  const payload = { id: deviceId, enabled: !!enabled }
+  if (postNative('liveSetForce1080p60', payload)) return true
+  return !!postWebAction('liveSetForce1080p60', payload)
 }
 
 export function sendLiveWOL(deviceId, macAddress, broadcastIP = '') {
-  if (postNative('liveSendWOL', { id: deviceId, macAddress: String(macAddress || ''), broadcastIP: String(broadcastIP || '') })) return true
-  return !!postWebAction('liveSendWOL', { id: deviceId, macAddress: String(macAddress || ''), broadcastIP: String(broadcastIP || '') })
+  const payload = { id: deviceId, macAddress: String(macAddress || ''), broadcastIP: String(broadcastIP || '') }
+  if (postNative('liveSendWOL', payload)) return true
+  return !!postWebAction('liveSendWOL', payload)
 }
 
-export function requestLiveRegionZoom(deviceId, x, y, width, height) {
-  const payload = { id: deviceId, x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
+export function requestLiveRegionZoom(deviceId, x, y, width, height, maxWidth, maxHeight) {
+  const payload = {
+    id: deviceId,
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+    maxWidth: maxWidth ? Math.round(maxWidth) : null,
+    maxHeight: maxHeight ? Math.round(maxHeight) : null
+  }
   if (postNative('liveRegionZoom', payload)) return true
   return !!postWebAction('liveRegionZoom', payload)
 }
@@ -316,6 +411,53 @@ export function sendLiveRemoteClick(deviceId, x, y, right = false, doubleClick =
   return !!postWebAction('liveRemoteClick', payload)
 }
 
+export function sendLiveRemoteDrag(deviceId, x1, y1, x2, y2) {
+  const payload = { id: deviceId, x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) }
+  if (postNative('liveRemoteDrag', payload)) return true
+  return !!postWebAction('liveRemoteDrag', payload)
+}
+
+export function sendLiveRemoteScroll(deviceId, x, y, dx, dy) {
+  const payload = { id: deviceId, x: Math.round(x), y: Math.round(y), dx: Math.round(dx), dy: Math.round(dy) }
+  if (postNative('liveRemoteScroll', payload)) return true
+  return !!postWebAction('liveRemoteScroll', payload)
+}
+
+export function loadLiveDeviceCategory(deviceId, category) {
+  const payload = { id: deviceId, category: String(category || 'general') }
+  if (postNative('liveLoadCategory', payload)) return Promise.resolve(null)
+  return postWebAction('liveLoadCategory', payload)
+}
+
+export function callLiveDeviceRpc(deviceId, method, params = null, label = '', refreshCategory = '') {
+  const payload = {
+    id: deviceId,
+    method: String(method || ''),
+    params: params && typeof params === 'object' ? params : null,
+    label: String(label || ''),
+    refreshCategory: String(refreshCategory || '')
+  }
+  if (postNative('liveCallRpc', payload)) return Promise.resolve(null)
+  return postWebAction('liveCallRpc', payload)
+}
+
+export function manageLiveLocalAuth(deviceId, op, fields = {}) {
+  const payload = {
+    id: deviceId,
+    op: String(op || 'status'),
+    mode: String(fields.mode || 'password'),
+    password: String(fields.password || ''),
+    oldPassword: String(fields.oldPassword || ''),
+    newPassword: String(fields.newPassword || '')
+  }
+  if (postNative('liveLocalAuth', payload)) return Promise.resolve(null)
+  return postWebAction('liveLocalAuth', payload)
+}
+
 export function setNativeLaunchAtLogin(enabled) {
   return postNative('setLaunchAtLogin', { enabled: !!enabled })
+}
+
+export function setNativeDemoScenariosVisible(enabled) {
+  return postNative('setDemoScenariosVisible', { enabled: !!enabled })
 }

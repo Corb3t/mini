@@ -10,6 +10,7 @@
 #include "jetkvm_screen_buttons.h"
 #include "jetkvm_screen_regulatory.h"
 #include "jetkvm_screen_access_point.h"
+#include "jetkvm_screen_activity.h"
 #include "jetkvm_screen_tailscale_only.h"
 #include "jetkvm_screen_usb_debugging.h"
 #include "local_display_settings.h"
@@ -110,6 +111,7 @@ bool host_ui_start(void)
     jetkvm_screen_tailscale_only_init();
     jetkvm_screen_regulatory_init();
     jetkvm_screen_access_point_init();
+    jetkvm_screen_activity_init();
     return true;
 }
 

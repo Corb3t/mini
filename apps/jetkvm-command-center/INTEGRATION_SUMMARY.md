@@ -1,4 +1,4 @@
-# JetKVM Command Center — Integration Summary
+# JetKVM Command Center — Integration Summary (v2.2)
 
 ## 1. Architectural Integration
 
@@ -6,42 +6,36 @@ We adopted the reference prototype's **native SwiftUI `MenuBarExtra(.window)` + 
 
 1. **Zero-Build Presentation Layer (`ui/`):**
    - Validated cleanly by `preact-htm/scripts/check.py ui` (`0` findings).
-   - Packed at build time (`export_portable.py --native`) into `Contents/Resources/CommandCenter.htm` for instant, non-persistent `file://` loading inside `WKWebView` with zero external requests and zero runtime dependencies on `/Users/corbet/.codex/...`.
-   - Prototype-only floating debug controls (`hud.js` / `.proto-hud`) were removed from the shipped application interface per integration guidelines.
+   - Packed at build time (`export_portable.py --native`) into `Contents/Resources/CommandCenter.htm` with a strict Content Security Policy (`default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'`) for instant, non-persistent `file://` loading inside `WKWebView` with zero external subresource requests and zero runtime dependencies on `/Users/corbet/.codex/...`.
+   - Prototype-only floating debug controls (`hud.js` / `.proto-hud`) and raw fixture names in shipped Live chrome are suppressed by default.
 
 2. **Native Swift Host, Bridge & Service Boundary (`Swift/`):**
-   - `Swift/Models.swift` — Pure Swift state types, `PureMenuBarRules.deriveBadge` dynamic menu bar icon/badge derivation (`2 MCP`, `3 issues`, or online count), JSON-RPC 2.0 request types, and `_jetkvm._tcp` Bonjour TXT parser (`id`, `setup`, `version` matching `components/jetkvm_mdns/jetkvm_mdns_core.c`).
-   - `Swift/Services.swift` — `JetKVMDeviceTransport` protocol + `JetKVMLiveTransportAdapter` implementing the repository's `docs/api.md` contracts (`POST /api/rpc` with Bearer auth, `GET /api/screenshot?region=x,y,w,h`, and TLS/Tailscale cleartext guard), **explicitly disarmed by default in Demo Mode** so no real devices, Tailscale peers, SSH hosts, or MCP endpoints are contacted unless live mode is explicitly armed.
-   - `Swift/WebBridge.swift` — Non-persistent `WKWebView` host enforcing strict single-file navigation policy, native `NSPasteboard` read/write bridge (`jetkvmHost`), menu bar state synchronization, and detached native macOS KVM console window spawning.
-   - `Swift/NativeWindowsAndApp.swift` — Supports both menu-bar-only mode (`LSUIElement`) and `--window` desktop review mode, detached native KVM session windows, and the 26-snapshot automated native + WebKit verification gate (`--self-test`).
+   - `Swift/Models.swift` - Pure Swift state types, `PureMenuBarRules.deriveBadge`, `JetKVMHostValidator` (strict Tailscale CGNAT `100.64.0.0/10` / `fd7a:115c:a1e0::/48` / `*.ts.net`, `inet_pton` IPv6, RFC hostname, `[user@]host[:port]` SSH URL, and `op://vault/item/field` validators), `_jetkvm._tcp` Bonjour TXT parser, and `PureLiveProjection.projectDevice`.
+   - `Swift/Services.swift` - `JetKVMLiveTransportAdapter` enforcing live-mode arming, `X-JetKVM-Agent` self-identification, and Tailscale/HTTPS transport security across all `/api/rpc`, `/api/screenshot`, and `/api/mcp` requests, plus `PureSwiftSelfTests.run()`.
+   - `Swift/KeychainAndDiscovery.swift` - Bounded non-blocking `SubprocessRunner`, `KeychainTokenStore`, and `TailscaleDiscovery` (`tailscale status --json` with explicit daemon error propagation).
+   - `Swift/JetKVMDeviceSession.swift` - Non-reentrant FIFO `JetKVMDeviceSession` respecting ESP32-P4 queue depth, `503 Retry-After` backoff (`codex/api-busy-retry-hints`), 6-slot HID `keyboardReport`, dynamic `type_text` timeout, and `X-JetKVM-Agent` self-poll filtering.
+   - `Swift/LiveTailscaleCoordinator.swift` - Origin- and port-pinned non-persistent `LiveWebRTCWindowManager`, collision-free manual endpoint slugs, TTL-bounded `op://` token cache, and `LiveFleetCoordinator` with per-device `mutationEpoch` guards and `NSWindow.occlusionState` bandwidth gating.
+   - `Swift/WebBridge.swift` - Non-persistent `WKWebView` host with JSON-encoded JS bridge calls, unchanged-frame base64 elision, on-demand-only `NSPasteboard` reads, operation completion callbacks, `ServiceManagement` Launch at Login, and listener teardown.
+   - `Swift/NativeWindowsAndApp.swift` - Menu-bar-only mode (`LSUIElement`), dual-controller `--window` desktop mode, detached native KVM session windows with `NSWindowDelegate` cleanup, 31-snapshot offline `--self-test` gate, and non-secret `--live-probe` (`--probe-out`).
 
 ---
 
-## 2. What Was Reused, Adapted, and Preserved
+## 2. Prior-Art & Adversarial Refinements Integrated (v2.2)
 
-### Reused Self-Contained from `jetkvm-caption-2026-12-16`
-- **2×2 Paired-Screen Device Grid (`ui/variants/a.js`, `ui/style.css`, `ui/native.css`):** Exact `620×478` native geometry where all 4 pairs fit without scrolling (`178.4×100.3 pt` 16:9 host screen beside `100.3×100.3 pt` physical JetKVM display, `20 pt` single-line caption below with `19 pt` hardware illustration, OS label, status dot, and MCP indicator).
-- **Quick Switch (`ui/variants/b.js`):** Searchable keyboard-first list (`⌘F`) above a live paired preview stage.
-- **Visual Assets & Licenses (`ui/assets/`, `ui/vendor/preact/`, `THIRD_PARTY_NOTICES.md`):** Vector hardware enclosures (`mini.svg`, `nas.svg`, `tower.svg`, `rack.svg`), OS vector frames (`mac.svg`, `unraid.svg`, `pc.svg`, `server.svg`, `linux.svg`), Draw Things FLUX.2 [klein] 4B wallpapers (`coral.webp`, `blue.webp`, `summit.webp` + `docs/lora-battle/` records), animated SVG feeds (`feeds.js`, `metrics.js`), physical JetKVM Mini & Standard vector displays (`displays.js`), and MIT/Apache-2.0 vendored Preact/htm/Signals notices.
-- **WAAPI FLIP Motion Engine (`ui/motion.js`):** Spring `.bezel` and `.row-highlight` selection glides, cross-container `transfer()` screen flights across Grid ↔ Quick Switch ↔ Console, tile-origin `previewMotion` modal zoom-in/out, 2× focal `zoomMotion`, diagonal `.capture` refresh sweep, `stampMotion`, `numberMotion`, and `prefers-reduced-motion` / `prefers-reduced-transparency` support.
-
-### Preserved & Integrated from Destination Capabilities
-- **Type Clipboard via USB HID (`Shortcuts` dialog):** Text/passphrase input with `Mask` toggle, native macOS clipboard read via Swift bridge, and keystroke progress bar for pre-boot / FileVault / BIOS entry.
-- **Virtual Media Quick-Shelf (`JetKVM settings` dialog):** Mount and eject TF Card / microSD ISOs and rescue images (`macos-recovery-27.img`, `unraid-7.0.1-usb-rescue.img`, `virtio-win-0.1.266.iso`, `proxmox-ve_8.3-1.iso`) with `ISO` target indicator.
-- **One-Click USB HID Wake Recovery (`No HDMI` hosts):** Selecting a `No HDMI` device (`Builder`) upgrades the primary action to `Wake USB` (`wakeHost`), animating `Negotiating HDMI EDID…` and restoring live capture.
-- **Interactive 3-Page Physical JetKVM LCD (`displays.js`):** Clicking the physical JetKVM screen in Console or Expanded Preview cycles `Page 1 (IP, MAC, USB/HDMI)` → `Page 2 (Resolution, FPS & Bitrate)` → `Page 3 (Tailscale IP, SoC Temp & Firmware)`.
-- **MCP Governance Enhancements (`MCP activity` page):** Added Global `Pause all MCP` kill-switch (`⌘⇧.`), pending elevated HID request approval (`Approve once` / `Deny`), and an **Activity Log** filterable by `All`, `Operator`, and `AI Agents`.
-- **Tailscale RTT Bars & Transport Failover Ladders (`Tailscale` & `Device details` dialogs):** Visual WireGuard RTT bars (amber threshold on DERP relay / high latency) and multi-tier failover ladders (`Tailscale Direct UDP` / `LAN Bonjour _jetkvm._tcp` / `Tailscale DERP`).
-- **Bonjour `_jetkvm._tcp` Onboarding & Detached macOS KVM Windows:** Quick-pair discovered Bonjour units in `Add a demo KVM` and pop out any host console into its own native macOS `NSWindow`.
+- **Last-Known-Good Frame Retention (Ubiquiti UniFi Remote + `rules/design.md`):** Preserves the last captured host JPEG across HTTP `503` / sleep transitions, badged honestly as `Last frame · Xm ago` instead of wiping crash/sleep context or mislabeling stale frames as live.
+- **Exact Screenshot Pixel Coordinate Space (`kaaanata/jetkvm-cli` + `docs/api.md`):** Decodes actual JPEG dimensions via `ImageIO`, renders live screenshots with `object-fit: contain`, maps letterbox-aware coordinates for `?region=x,y,w,h` HD crops and MCP `click` (`count: 2` double-click), and blocks clicks on stale (`>30s`) frames.
+- **HID Safety & 1080p60 Recovery (PiKVM + `docs/api.md`):** Polls `getKeyDownState` and `getKeyboardLedState`, warns when host `Caps Lock` is ON before typing passphrases, provides a 1-click `Release keys` panic reset (`keyboardReport`), diagnoses `1920×1080@60` (`out_of_range`) with 1-click `Allow 1080p60` (`setForce1080p60Capture`), and checks OS Services `>= 0.4.7` screenshot compatibility.
+- **Privacy Blur Curtain (MeshCentral / KVMFleet):** `B` shortcut and titlebar eye toggle blur host screen thumbnails until hovered while keeping status lights and Mini LCD telemetry crisp.
+- **Forward-Compatible `corbet/integration` Firmware Telemetry:** Opportunistically probes `getDeviceHealth`, `getActivityState({"lite": true})`, and `getAuditLedger` (caching `-32601` per firmware version so stock `0.5.0-p4.1` pays zero overhead), surfacing hardware uptime, active MCP agent/model names, and MicroSD SHA-256 hash-chain status automatically.
 
 ---
 
 ## 3. Live Tailscale Mode vs. Simulated Demo Mode
 
-| Capability | Live Tailscale Mode (Default in App) | Demo Mode (`Online`, `Issues`, `Empty`) |
+| Capability | Live Tailscale Mode (Default in App) | Demo Mode (`--demo` or Settings toggle) |
 | --- | --- | --- |
-| Device discovery & Tailscale health | **Live (`tailscale status --json`)** — pairs `*-kvm` peers with attached host computers, Direct UDP vs DERP relay, HTTP RTT | Simulated 4-device / 8-device / empty fixtures (`ui/data/*.js`) |
-| API token storage | **Live macOS Keychain (`Security`)** or in-memory `op read` (`op://`) | Not required |
-| Host screen previews & zoom | **Live JPEG (`GET /api/screenshot` + `?region=x,y,w,h` HD crop)** — pauses when closed; never mixes simulated overlays | Animated vector OS feeds (`feeds.js`, `metrics.js`) |
+| Device discovery & Tailscale health | **Live (`tailscale status --json`)** — pairs `*-kvm` peers with attached host computers, Direct UDP vs DERP relay, HTTP RTT, daemon error diagnostics | Simulated 4-device / 8-device / empty fixtures (`ui/data/*.js`) |
+| API token storage | **Live macOS Keychain (`Security`)** or validated `op://vault/item/field` via `op read` | Not required |
+| Host screen previews & zoom | **Live JPEG (`GET /api/screenshot` + `?region=x,y,w,h` HD crop)** — pauses when closed/occluded; retains stale last frame with age; never mixes simulated overlays | Animated vector OS feeds (`feeds.js`, `metrics.js`) |
 | Physical JetKVM `240×240` display | **Live 1:1 ST7789 LVGL mirror (`POST /api/rpc`)** — real LAN IPv4, Wi-Fi SSID/RSSI or Ethernet MAC/IPv6, rotated `SW2`/`SW3` pillar, virtual `Home`/`Status`/`About`/`Menu`, remote backlight & rotation | Interactive 3-page simulated telemetry |
-| KVM console, SSH, USB HID, OS Services, Jiggler & WOL | **Live native WebRTC window, `ssh://` Terminal, `/api/mcp` (`press_key`, `type_text`, `click`, `terminal`), `wakeHost`, `setJigglerState`, `sendWOLMagicPacket`, TF card Virtual Media** | Simulated actions & local audit log (`--self-test` touches zero network endpoints) |
+| KVM console, SSH, USB HID, OS Services, Jiggler & WOL | **Live host-confined WebRTC window, validated `ssh://` Terminal, `/api/mcp` (`press_key`, `type_text`, `click`, `terminal`), `keyboardReport` release keys, `wakeHost`, `setForce1080p60Capture`, `setJigglerState`, `sendWOLMagicPacket`, TF card Virtual Media** | Simulated actions & local audit log (`--self-test` touches zero network endpoints) |

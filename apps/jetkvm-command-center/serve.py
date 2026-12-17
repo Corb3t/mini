@@ -428,6 +428,209 @@ class TokenVault:
                 self._write_local_vault(vault)
 
 
+CATEGORY_RPC_READS: dict[str, tuple[str, ...]] = {
+    "general": (
+        "getDeviceCapabilities",
+        "getDeviceID",
+        "getLocalVersion",
+        "getAutoUpdateState",
+        "getDevChannelState",
+        "getUpdateApiUrl",
+    ),
+    "video": (
+        "getVideoState",
+        "getStreamQualityFactor",
+        "getSupportedVideoCodecs",
+        "getVideoCodecPreference",
+        "getEDID",
+        "getEDIDPresets",
+        "getForce1080p60Capture",
+        "getHostDisplayIdleMode",
+        "getVideoSleepMode",
+        "getAudioConfig",
+        "getCameraState",
+        "getMicrophoneState",
+        "getOsServicesSettings",
+    ),
+    "mouse": (
+        "getUsbDevices",
+        "getJigglerState",
+        "getJigglerConfig",
+        "getTimezones",
+    ),
+    "keyboard": (
+        "getKeyboardLayout",
+        "getKeyboardLayouts",
+        "getKeyboardTargetSystem",
+        "getKeyboardLedState",
+        "getKeyboardMacros",
+    ),
+    "media": (
+        "getVirtualMediaState",
+        "getStorageState",
+        "getStorageSpace",
+        "listStorageFiles",
+        "getStorageDownloadState",
+    ),
+    "os-services": (
+        "getVideoState",
+        "getOsServicesSettings",
+        "getStorageState",
+    ),
+    "hardware": (
+        "getDisplayRotation",
+        "getBacklightSettings",
+        "getDisplaySchedule",
+        "getDisplayScheduleTimezones",
+        "getUsbEmulationState",
+        "getUsbDevices",
+        "getUsbConfig",
+        "getWakeOnLanDevices",
+        "getActiveExtension",
+        "getATXState",
+        "getDCPowerState",
+        "getSerialSettings",
+    ),
+    "network": (
+        "getNetworkState",
+        "getNetworkSettings",
+        "getMacAddressSettings",
+        "getWifiSettings",
+        "getWifiAccessPoint",
+    ),
+    "tailscale": (
+        "getTailscaleStatus",
+        "getTailscaleConfig",
+        "getTailscaleControlURL",
+        "getTailscaleOnlyAccess",
+    ),
+    "mqtt": (
+        "getMqttStatus",
+        "getMqttSettings",
+    ),
+    "access": (
+        "getTLSState",
+        "getExtraHostnames",
+        "getLocalAuthSessionTimeout",
+        "getCloudState",
+    ),
+    "advanced": (
+        "getDevChannelState",
+        "getUpdateApiUrl",
+        "getUsbEmulationState",
+        "getUsbDebuggingState",
+        "getVideoLogStatus",
+        "getDevModeState",
+        "getSSHKeyState",
+        "getLocalLoopbackOnly",
+        "getDefaultLogLevel",
+    ),
+}
+
+ALLOWED_RPC_READ_METHODS: set[str] = {
+    m for group in CATEGORY_RPC_READS.values() for m in group
+} | {
+    "getUpdateStatus",
+    "checkUpdateComponents",
+    "isUpdatePending",
+    "getPublicIPAddresses",
+    "scanWifiNetworks",
+    "checkMountUrl",
+    "testMqttConnection",
+    "testTfCardOut",
+    "getKeyboardLayoutData",
+    "ping",
+}
+
+ALLOWED_RPC_WRITE_METHODS: set[str] = {
+    "setAutoUpdateState",
+    "tryUpdate",
+    "tryUpdateComponents",
+    "reboot",
+    "factoryReset",
+    "setStreamQualityFactor",
+    "setVideoCodecPreference",
+    "setEDID",
+    "setForce1080p60Capture",
+    "setHostDisplayIdleMode",
+    "setVideoSleepMode",
+    "setAudioConfig",
+    "setUsbDevices",
+    "setUsbDeviceState",
+    "setUsbEmulationState",
+    "setUsbConfig",
+    "setJigglerState",
+    "setJigglerConfig",
+    "setKeyboardLayout",
+    "setKeyboardTargetSystem",
+    "setKeyboardMacros",
+    "runKeyboardMacro",
+    "mountWithHTTP",
+    "mountWithStorage",
+    "mountBuiltinInstaller",
+    "unmountImage",
+    "deleteStorageFile",
+    "startStorageDownload",
+    "downloadToStorage",
+    "cancelStorageDownload",
+    "formatStorage",
+    "setOsServicesSettings",
+    "guestUpdateStart",
+    "guestFileDrop",
+    "setDisplayRotation",
+    "setBacklightSettings",
+    "setDisplaySchedule",
+    "setWakeOnLanDevices",
+    "sendWOLMagicPacket",
+    "setActiveExtension",
+    "setATXPowerAction",
+    "setDCPowerState",
+    "setDCRestoreState",
+    "setSerialSettings",
+    "sendCustomCommand",
+    "setNetworkSettings",
+    "renewDHCPLease",
+    "setMacAddressSettings",
+    "setWifiBand",
+    "saveWifiNetwork",
+    "connectWifiNetwork",
+    "removeWifiNetwork",
+    "setWifiAccessPoint",
+    "setTailscaleConfig",
+    "setTailscaleControlURL",
+    "setTailscaleOnlyAccess",
+    "logoutTailscale",
+    "setMqttSettings",
+    "setTLSState",
+    "setExtraHostnames",
+    "setLocalAuthSessionTimeout",
+    "setCloudUrl",
+    "deregisterDevice",
+    "setDevChannelState",
+    "setUpdateApiUrl",
+    "setDevModeState",
+    "setSSHKeyState",
+    "setLocalLoopbackOnly",
+    "setDefaultLogLevel",
+    "wakeHost",
+}
+
+
+def sanitize_rpc_value(method: str, value: object) -> object:
+    if method == "getMqttSettings" and isinstance(value, dict):
+        cleaned = dict(value)
+        has_pw = bool(cleaned.get("password"))
+        cleaned["passwordConfigured"] = has_pw
+        cleaned["password"] = ""
+        return cleaned
+    if method == "getTLSState" and isinstance(value, dict):
+        cleaned = dict(value)
+        cleaned["privateKeyConfigured"] = bool(cleaned.get("privateKey"))
+        cleaned["privateKey"] = ""
+        return cleaned
+    return value
+
+
 class JetKVMDeviceSession:
     """Serializes all HTTP/RPC/MCP calls per Mini to respect ESP32-P4 httpd queue depth 2."""
 
@@ -1038,6 +1241,242 @@ class JetKVMDeviceSession:
                 st = obj.get("status", "empty") if isinstance(obj, dict) else "empty"
                 return False, f"Host clipboard is {st}"
             return False, str((err or {}).get("message") or "Clipboard read failed")
+
+    def remote_drag(self, x1: int, y1: int, x2: int, y2: int, token: str) -> dict:
+        with self._lock:
+            args: dict[str, object] = {
+                "x1": max(0, int(x1)),
+                "y1": max(0, int(y1)),
+                "x2": max(0, int(x2)),
+                "y2": max(0, int(y2)),
+            }
+            return self._call_mcp_tool_unlocked("drag", args, token)
+
+    def remote_scroll(self, x: int, y: int, dx: int, dy: int, token: str) -> dict:
+        with self._lock:
+            args: dict[str, object] = {
+                "x": max(0, int(x)),
+                "y": max(0, int(y)),
+            }
+            if dx:
+                args["dx"] = int(dx)
+            if dy:
+                args["dy"] = int(dy)
+            return self._call_mcp_tool_unlocked("scroll", args, token)
+
+    def _local_http_unlocked(
+        self,
+        method: str,
+        path: str,
+        json_body: dict | None = None,
+        cookie: str | None = None,
+        timeout: float = 10.0,
+    ) -> tuple[int, dict[str, str], dict | None, str | None]:
+        url = f"{self.base_url}{path}"
+        headers: dict[str, str] = {"Origin": self.base_url}
+        if cookie:
+            headers["Cookie"] = cookie
+        body_bytes = None
+        if json_body is not None:
+            headers["Content-Type"] = "application/json"
+            body_bytes = json.dumps(json_body).encode("utf-8")
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                raw = resp.read()
+        except urllib.error.HTTPError as err:
+            status = err.code
+            hdrs = {k.lower(): v for k, v in (err.headers.items() if err.headers else [])}
+            raw = err.read() if err.fp else b""
+        except Exception as exc:
+            return 0, {}, None, str(exc)
+        parsed = None
+        if raw:
+            try:
+                obj = json.loads(raw.decode("utf-8", errors="replace"))
+                if isinstance(obj, dict):
+                    parsed = obj
+            except Exception:
+                parsed = None
+        return status, hdrs, parsed, None
+
+    def _probe_local_auth_unlocked(self) -> dict:
+        st_code, _, st_obj, net_err = self._local_http_unlocked("GET", "/device/status", timeout=5.0)
+        if st_code == 0:
+            return {"reachable": False, "error": net_err or "Unreachable"}
+        is_setup = bool((st_obj or {}).get("isSetup", True))
+        if not is_setup:
+            return {"reachable": True, "isSetup": False, "authMode": "unconfigured"}
+        dev_code, _, dev_obj, _ = self._local_http_unlocked("GET", "/device", timeout=5.0)
+        if dev_code == 401:
+            return {"reachable": True, "isSetup": True, "authMode": "password"}
+        if dev_code == 200 and isinstance(dev_obj, dict):
+            mode = dev_obj.get("authMode")
+            if mode in ("password", "noPassword"):
+                return {"reachable": True, "isSetup": True, "authMode": mode}
+            return {"reachable": True, "isSetup": True, "authMode": "noPassword"}
+        return {"reachable": True, "isSetup": is_setup, "authMode": "unknown"}
+
+    def manage_local_auth(
+        self,
+        op: str,
+        mode: str = "password",
+        password: str = "",
+        old_password: str = "",
+        new_password: str = "",
+    ) -> dict:
+        with self._lock:
+            if op == "status":
+                return {"ok": True, "localAuth": self._probe_local_auth_unlocked(), "message": "Loaded local auth state"}
+            if op == "setup":
+                auth_mode = "noPassword" if mode == "noPassword" else "password"
+                payload: dict[str, object] = {"localAuthMode": auth_mode}
+                if auth_mode == "password":
+                    if not password:
+                        return {"ok": False, "message": "Enter a local device password"}
+                    payload["password"] = password
+                code, _, err_obj, net_err = self._local_http_unlocked("POST", "/device/setup", payload)
+                if 200 <= code < 300:
+                    return {
+                        "ok": True,
+                        "localAuth": self._probe_local_auth_unlocked(),
+                        "message": "Completed initial device setup",
+                    }
+                msg = (err_obj or {}).get("error") or net_err or f"HTTP {code}"
+                return {"ok": False, "message": str(msg)}
+
+            cookie_pair = None
+            if op in ("update", "delete"):
+                verify_pw = old_password if op == "update" else password
+                if not verify_pw:
+                    return {"ok": False, "message": "Enter current local password"}
+                l_code, l_hdrs, l_obj, l_err = self._local_http_unlocked(
+                    "POST", "/auth/login-local", {"password": verify_pw}
+                )
+                if not (200 <= l_code < 300):
+                    msg = (l_obj or {}).get("error") or l_err or f"Login failed (HTTP {l_code})"
+                    return {"ok": False, "message": str(msg)}
+                set_cookie = l_hdrs.get("set-cookie") or ""
+                cookie_pair = set_cookie.split(";", 1)[0].strip() if set_cookie else None
+
+            if op == "create":
+                if not password:
+                    return {"ok": False, "message": "Enter a new local password"}
+                code, _, obj, net_err = self._local_http_unlocked(
+                    "POST", "/auth/password-local", {"password": password}
+                )
+                ok_msg = "Enabled local device password protection"
+            elif op == "update":
+                if not new_password:
+                    return {"ok": False, "message": "Enter a new local password"}
+                code, _, obj, net_err = self._local_http_unlocked(
+                    "PUT",
+                    "/auth/password-local",
+                    {"oldPassword": old_password, "newPassword": new_password},
+                    cookie=cookie_pair,
+                )
+                ok_msg = "Updated local device password"
+            elif op == "delete":
+                code, _, obj, net_err = self._local_http_unlocked(
+                    "DELETE",
+                    "/auth/local-password",
+                    {"password": password},
+                    cookie=cookie_pair,
+                )
+                ok_msg = "Disabled local device password protection"
+            else:
+                return {"ok": False, "message": f"Unsupported local auth operation: {op}"}
+
+            if 200 <= code < 300:
+                return {
+                    "ok": True,
+                    "localAuth": self._probe_local_auth_unlocked(),
+                    "message": ok_msg,
+                }
+            msg = (obj or {}).get("error") or net_err or f"HTTP {code}"
+            return {"ok": False, "message": str(msg)}
+
+    def load_settings_category(self, category: str, token: str | None) -> dict:
+        methods = CATEGORY_RPC_READS.get(category, ())
+        values: dict[str, object] = {}
+        errors: dict[str, str] = {}
+        with self._lock:
+            if category == "access":
+                values["localAuth"] = self._probe_local_auth_unlocked()
+            if not token:
+                return {
+                    "category": category,
+                    "values": values,
+                    "errors": {"auth": "Configure an API token in General settings to read on-device RPC settings."},
+                }
+            for method in methods:
+                if method in ("getWifiSettings", "getWifiAccessPoint") and self._sku == "jetkvm-mini-ethernet":
+                    continue
+                ok, val, err = self._call_rpc_unlocked(method, token)
+                if ok:
+                    values[method] = sanitize_rpc_value(method, val)
+                    self._sync_cached_from_rpc_unlocked(method, val)
+                elif err:
+                    errors[method] = str(err.get("message") or "Failed")
+            return {"category": category, "values": values, "errors": errors}
+
+    def _sync_cached_from_rpc_unlocked(self, method: str, val: object) -> None:
+        if method == "getDisplayRotation" and isinstance(val, dict) and val.get("rotation") is not None:
+            self._display_rotation = str(val["rotation"])
+        elif method == "getBacklightSettings" and isinstance(val, dict):
+            self._backlight_brightness = int(val.get("max_brightness", 35))
+            self._backlight_dim_after = int(val.get("dim_after", 0))
+            self._backlight_off_after = int(val.get("off_after", 0))
+        elif method == "getJigglerState" and isinstance(val, bool):
+            self._jiggler_enabled = val
+        elif method == "getKeyboardLayout" and isinstance(val, str):
+            self._keyboard_layout = val
+        elif method == "getTailscaleOnlyAccess" and isinstance(val, dict):
+            self._tailscale_only = bool(val.get("enabled", False))
+        elif method == "getWakeOnLanDevices" and isinstance(val, list):
+            self._wol_devices = [
+                {
+                    "name": str(item["name"]),
+                    "macAddress": str(item["macAddress"]),
+                    "broadcastIP": item.get("broadcastIP"),
+                }
+                for item in val
+                if isinstance(item, dict) and item.get("name") and item.get("macAddress")
+            ]
+
+    def invoke_allowed_rpc(self, method: str, params: dict | None, token: str) -> dict:
+        is_read = method in ALLOWED_RPC_READ_METHODS
+        is_write = method in ALLOWED_RPC_WRITE_METHODS
+        if not is_read and not is_write:
+            return {"ok": False, "result": None, "message": f"Method {method} is not permitted over /api/rpc"}
+        with self._lock:
+            timeout = 15.0 if method in ("getUpdateStatus", "checkUpdateComponents", "scanWifiNetworks", "testMqttConnection", "checkMountUrl") else 11.0
+            payload: dict[str, object] = {"jsonrpc": "2.0", "id": 1, "method": method}
+            if params is not None:
+                payload["params"] = params
+            status, _, raw, net_err = self._http_request("POST", "/api/rpc", token, payload, timeout=timeout)
+            if status == 0:
+                return {"ok": False, "result": None, "message": net_err or "Unreachable"}
+            parsed = None
+            if raw:
+                try:
+                    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                except Exception:
+                    parsed = None
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                err_obj = parsed["error"]
+                msg = err_obj.get("data") or err_obj.get("message") or f"HTTP {status}"
+                return {"ok": False, "result": None, "message": str(msg)}
+            if status >= 400:
+                return {"ok": False, "result": None, "message": f"HTTP {status}"}
+            res_val = sanitize_rpc_value(method, parsed.get("result") if isinstance(parsed, dict) else None)
+            if is_write:
+                self._last_meta_refresh = 0.0
+            else:
+                self._sync_cached_from_rpc_unlocked(method, res_val)
+            return {"ok": True, "result": res_val, "message": "Applied"}
 
 
 class LiveFleetHub:
@@ -1788,9 +2227,87 @@ class LiveFleetHub:
         if not dev:
             return {"ok": False, "notice": "Device not found"}
         token = self._token_for_device(dev)
+        sess = self._session_for(dev["host"], dev["baseURL"])
+
+        if action_type == "liveLoadCategory":
+            category = str(body.get("category") or "general")
+            snap_cat = sess.load_settings_category(category, token)
+            return {
+                "ok": True,
+                "deviceSettings": {"id": dev_id, **snap_cat},
+            }
+
+        if action_type == "liveLocalAuth":
+            op = str(body.get("op") or "status")
+            out = sess.manage_local_auth(
+                op=op,
+                mode=str(body.get("mode") or "password"),
+                password=str(body.get("password") or ""),
+                old_password=str(body.get("oldPassword") or ""),
+                new_password=str(body.get("newPassword") or ""),
+            )
+            reply: dict[str, object] = {
+                "ok": out["ok"],
+                "notice": f"{dev['name']}: {out['message']}" if op != "status" or not out["ok"] else "",
+            }
+            if "localAuth" in out:
+                reply["localAuth"] = {"id": dev_id, "state": out["localAuth"]}
+            return reply
+
         if not token:
             return {"ok": False, "notice": "Configure an API token in Settings first"}
-        sess = self._session_for(dev["host"], dev["baseURL"])
+
+        if action_type == "liveCallRpc":
+            rpc_method = str(body.get("method") or "")
+            raw_params = body.get("params")
+            rpc_params = raw_params if isinstance(raw_params, dict) else None
+            label = str(body.get("label") or rpc_method)
+            refresh_cat = str(body.get("refreshCategory") or "")
+            out = sess.invoke_allowed_rpc(rpc_method, rpc_params, token)
+            is_write = rpc_method in ALLOWED_RPC_WRITE_METHODS
+            if out["ok"] and is_write and rpc_method not in ("reboot", "factoryReset"):
+                self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
+            resp_obj: dict[str, object] = {
+                "ok": out["ok"],
+                "rpcResult": {
+                    "id": dev_id,
+                    "method": rpc_method,
+                    "ok": out["ok"],
+                    "result": out.get("result"),
+                    "error": None if out["ok"] else out["message"],
+                },
+                "fleet": self.envelope(),
+            }
+            if not out["ok"]:
+                resp_obj["notice"] = f"{dev['name']}: {out['message']}"
+            elif label and is_write:
+                resp_obj["notice"] = f"{dev['name']}: {label}"
+            if out["ok"] and refresh_cat in CATEGORY_RPC_READS and rpc_method not in ("reboot", "factoryReset"):
+                cat_data = sess.load_settings_category(refresh_cat, token)
+                resp_obj["deviceSettings"] = {"id": dev_id, **cat_data}
+            return resp_obj
+
+        if action_type == "liveRemoteDrag":
+            x1 = int(body.get("x1", 0))
+            y1 = int(body.get("y1", 0))
+            x2 = int(body.get("x2", 0))
+            y2 = int(body.get("y2", 0))
+            out = sess.remote_drag(x1, y1, x2, y2, token)
+            if out.get("shot"):
+                self._apply_shot_outcome(dev_id, out["shot"])
+            note = f"Dragged ({x1}, {y1}) -> ({x2}, {y2}) on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
+
+        if action_type == "liveRemoteScroll":
+            x = int(body.get("x", 0))
+            y = int(body.get("y", 0))
+            dx = int(body.get("dx", 0))
+            dy = int(body.get("dy", 0))
+            out = sess.remote_scroll(x, y, dx, dy, token)
+            if out.get("shot"):
+                self._apply_shot_outcome(dev_id, out["shot"])
+            note = "" if out["ok"] else f"{dev['name']}: {out['message']}"
+            return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveShortcut":
             label = str(body.get("label") or "Shortcut")
@@ -2154,11 +2671,34 @@ def run_self_test() -> None:
     fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
     mock_calls: list[str] = []
 
+    local_auth_state = {"isSetup": True, "password": "stub-local-pw-do-not-leak"}
+
     class StubMiniHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: object) -> None:
             return
 
         def do_GET(self) -> None:
+            if self.path == "/device/status":
+                raw = json.dumps({"isSetup": local_auth_state["isSetup"]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if self.path == "/device":
+                if local_auth_state["password"]:
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"Authentication required"}')
+                else:
+                    raw = b'{"id":"mini-01","authMode":"noPassword"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                return
             if self.headers.get("Authorization") != "Bearer jk_unit_stub_secret":
                 self.send_response(401)
                 self.end_headers()
@@ -2171,7 +2711,60 @@ def run_self_test() -> None:
             self.end_headers()
             self.wfile.write(fake_jpeg)
 
+        def do_PUT(self) -> None:
+            ln = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(ln).decode("utf-8"))
+            if self.path == "/auth/password-local" and self.headers.get("Cookie") == "authToken=ok":
+                if req.get("oldPassword") == local_auth_state["password"]:
+                    local_auth_state["password"] = str(req.get("newPassword") or "")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                    return
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"error":"Invalid password"}')
+
+        def do_DELETE(self) -> None:
+            ln = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(ln).decode("utf-8"))
+            if self.path == "/auth/local-password" and self.headers.get("Cookie") == "authToken=ok":
+                if req.get("password") == local_auth_state["password"]:
+                    local_auth_state["password"] = ""
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                    return
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"error":"Invalid password"}')
+
         def do_POST(self) -> None:
+            if self.path == "/auth/login-local":
+                ln = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(ln).decode("utf-8"))
+                if req.get("password") == local_auth_state["password"]:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Set-Cookie", "authToken=ok; Path=/; HttpOnly")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                else:
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"Invalid password"}')
+                return
+            if self.path == "/auth/password-local":
+                ln = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(ln).decode("utf-8"))
+                local_auth_state["password"] = str(req.get("password") or "")
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
             if self.headers.get("Authorization") != "Bearer jk_unit_stub_secret":
                 self.send_response(401)
                 self.end_headers()
@@ -2217,6 +2810,11 @@ def run_self_test() -> None:
                     "getVirtualMediaState": {"filename": None},
                     "listStorageFiles": {"files": [{"filename": "macos-recovery.img", "size": 104857600}]},
                     "guestClipboardGet": {"status": "ok", "text": "clip-ok"},
+                    "getMqttSettings": {"enabled": True, "broker": "mqtt://ha.lan", "port": 1883, "password": "mqtt-broker-secret-do-not-leak"},
+                    "getMqttStatus": {"connected": True, "error": ""},
+                    "getTLSState": {"mode": "custom", "certificate": "CERT-PEM", "privateKey": "KEY-SECRET-DO-NOT-LEAK"},
+                    "getStreamQualityFactor": 1.0,
+                    "setStreamQualityFactor": {},
                 }
                 res = {"result": rpc_table.get(method, {})}
             raw = json.dumps(res).encode("utf-8")
@@ -2315,6 +2913,75 @@ def run_self_test() -> None:
             conn.request("POST", "/api/action", body=clip_payload, headers={"Content-Type": "application/json"})
             cr = json.loads(conn.getresponse().read().decode("utf-8"))
             assert cr["ok"] is True and cr["clipboardText"] == "clip-ok"
+
+            mqtt_cat = json.dumps({"type": "liveLoadCategory", "id": d0["id"], "category": "mqtt"}).encode("utf-8")
+            conn.request("POST", "/api/action", body=mqtt_cat, headers={"Content-Type": "application/json"})
+            mqtt_raw = conn.getresponse().read().decode("utf-8")
+            assert "mqtt-broker-secret-do-not-leak" not in mqtt_raw, "MQTT password leaked in category load"
+            mqtt_obj = json.loads(mqtt_raw)
+            assert mqtt_obj["deviceSettings"]["values"]["getMqttSettings"]["passwordConfigured"] is True
+
+            acc_cat = json.dumps({"type": "liveLoadCategory", "id": d0["id"], "category": "access"}).encode("utf-8")
+            conn.request("POST", "/api/action", body=acc_cat, headers={"Content-Type": "application/json"})
+            acc_raw = conn.getresponse().read().decode("utf-8")
+            assert "KEY-SECRET-DO-NOT-LEAK" not in acc_raw, "TLS private key leaked in category load"
+            acc_obj = json.loads(acc_raw)
+            assert acc_obj["deviceSettings"]["values"]["localAuth"]["authMode"] == "password"
+            assert acc_obj["deviceSettings"]["values"]["getTLSState"]["privateKeyConfigured"] is True
+
+            rpc_ok_payload = json.dumps(
+                {
+                    "type": "liveCallRpc",
+                    "id": d0["id"],
+                    "method": "setStreamQualityFactor",
+                    "params": {"factor": 1.5},
+                    "label": "Updated stream quality factor",
+                    "refreshCategory": "video",
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=rpc_ok_payload, headers={"Content-Type": "application/json"})
+            rpc_ok = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert rpc_ok["ok"] is True and rpc_ok["deviceSettings"]["category"] == "video"
+
+            rpc_deny_payload = json.dumps(
+                {"type": "liveCallRpc", "id": d0["id"], "method": "createApiToken", "params": {}}
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=rpc_deny_payload, headers={"Content-Type": "application/json"})
+            rpc_deny = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert rpc_deny["ok"] is False and "not permitted" in rpc_deny["rpcResult"]["error"]
+
+            pw_upd = json.dumps(
+                {
+                    "type": "liveLocalAuth",
+                    "id": d0["id"],
+                    "op": "update",
+                    "oldPassword": "stub-local-pw-do-not-leak",
+                    "newPassword": "rotated-pw-do-not-leak",
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=pw_upd, headers={"Content-Type": "application/json"})
+            pw_upd_raw = conn.getresponse().read().decode("utf-8")
+            assert "rotated-pw-do-not-leak" not in pw_upd_raw
+            assert json.loads(pw_upd_raw)["ok"] is True
+
+            pw_del = json.dumps(
+                {"type": "liveLocalAuth", "id": d0["id"], "op": "delete", "password": "rotated-pw-do-not-leak"}
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=pw_del, headers={"Content-Type": "application/json"})
+            pw_del_obj = json.loads(conn.getresponse().read().decode("utf-8"))
+            assert pw_del_obj["ok"] is True and pw_del_obj["localAuth"]["state"]["authMode"] == "noPassword"
+
+            drag_payload = json.dumps(
+                {"type": "liveRemoteDrag", "id": d0["id"], "x1": 10, "y1": 20, "x2": 300, "y2": 220}
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=drag_payload, headers={"Content-Type": "application/json"})
+            assert json.loads(conn.getresponse().read().decode("utf-8"))["ok"] is True
+
+            scroll_payload = json.dumps(
+                {"type": "liveRemoteScroll", "id": d0["id"], "x": 200, "y": 200, "dx": 0, "dy": -3}
+            ).encode("utf-8")
+            conn.request("POST", "/api/action", body=scroll_payload, headers={"Content-Type": "application/json"})
+            assert json.loads(conn.getresponse().read().decode("utf-8"))["ok"] is True
             conn.close()
         finally:
             web_srv.shutdown()

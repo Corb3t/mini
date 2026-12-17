@@ -3,11 +3,11 @@ import { icon } from '../icons.js'
 import { Indicator, Snapshot, Tools } from '../views.js'
 import { Hardware, hardware } from '../hardware.js'
 import { caption } from '../feeds.js'
-import { platform } from '../data/model.js'
+import { platform, matchesQuery } from '../data/model.js'
 import { modKeyLabel } from '../bridge.js'
 
-export function render(node, { rows, d, query }, go) {
-  const found = rows.filter(x => [x.name, x.host, x.ip, x.lanIP, x.wifiSSID, x.macAddress, x.deviceID, x.ssh, platform(x), hardware(x), x.model].filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+export function render(node, { rows, d, query, pendingOps, opErrors }, go) {
+  const found = rows.filter(x => matchesQuery(x, query, hardware))
   return html`<section class="switch">
     <label class="search">${icon('search', 16)}<input id="search" placeholder="Find by name, IP, SSID, or MAC" autocomplete="off" type="search" value=${query}
       aria-label="Find a KVM" onInput=${e => go('query', e.currentTarget.value)} /><kbd>${modKeyLabel() + 'F'}</kbd></label>
@@ -22,10 +22,10 @@ export function render(node, { rows, d, query }, go) {
     </div></section>
     <div data-point="snapshot" class="film">
     ${found.length
-      ? html`<button class="large-pick" title=${'Preview ' + d.name + ' (Space)'} onClick=${() => go('preview')}>
-          <span class="sr">Preview ${d.name} · </span><${Snapshot} d=${d} tag=${false} onCycleLcd=${d.isLive ? id => go('lcd', id) : null} /><span class="stamp">${caption(d)} ${icon('expand', 14)}</span>
+      ? html`<button class="large-pick" aria-label=${'Preview ' + d.name} onClick=${() => go('preview')}>
+          <${Snapshot} d=${d} tag=${false} onCycleLcd=${d.isLive ? id => go('lcd', id) : null} /><span class="stamp">${caption(d)} ${icon('expand', 14)}</span>
         </button>`
       : html`<p>Choose a matching device for a snapshot.</p>`}
     </div>
-    <div data-point="target">${found.length ? html`<${Tools} d=${d} go=${go} />` : html`<p class="quiet">No target selected.</p>`}</div>`
+    <div data-point="target">${found.length ? html`<${Tools} d=${d} go=${go} pendingOps=${pendingOps} opErrors=${opErrors} />` : html`<p class="quiet">No target selected.</p>`}</div>`
 }

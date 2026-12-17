@@ -33,6 +33,21 @@ typedef struct {
 typedef struct {
     jetkvm_api_identity_t identity;
     bool through_tailscale;
+    char header_agent[49];
+    char header_model[49];
+    char header_ua[65];
+    char peer_ip[48];
+    uint32_t activity_seq;
+    int64_t start_us;
+    uint32_t req_bytes;
+    uint32_t resp_bytes;
+    uint16_t audit_status;
+    bool audit_is_input;
+    char audit_kind[12];
+    char audit_outcome[10];
+    char audit_tool[32];
+    char audit_target[48];
+    char audit_action[96];
     api_rpc_effects_t effects;
     int rpc_status;
     /* JETKVM_MEMORY_RPC_SCRATCH_BYTES in PSRAM: the reply of a method that
@@ -79,12 +94,26 @@ bool api_rpc_run(api_call_t *call, const char *request, size_t size,
  * period. */
 const char *api_screenshot(const jetkvm_video_screenshot_request_t *request,
                            jetkvm_video_screenshot_t *screenshot);
+const char *api_screenshot_view_region(
+    const jetkvm_api_region_t *view, jetkvm_video_screenshot_t *screenshot,
+    jetkvm_api_screen_t *screen, jetkvm_api_region_t *source,
+    bool *invalid_region);
 
 /* The line that the web UI shows while a token works. pointer and drag_from
  * may be NULL. */
 void api_report_activity(const api_call_t *call, const char *action,
                          const jetkvm_api_point_t *pointer, bool click,
                          const jetkvm_api_point_t *drag_from);
+
+void api_report_activity_ex(api_call_t *call, const char *action,
+                            const jetkvm_api_point_t *pointer, bool click,
+                            const jetkvm_api_point_t *drag_from, bool is_input);
+
+void api_note_audit_detail(api_call_t *call, const char *tool,
+                           const char *target, const char *outcome,
+                           uint16_t status, const char *action);
+
+void api_add_resp_bytes(api_call_t *call, size_t bytes);
 
 /* One call of the terminal tool: sends `input` ("" for none) to the shell
  * on the connected computer, and waits for its output. true with the text,

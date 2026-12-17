@@ -1,6 +1,5 @@
 import { html } from 'htm/preact'
 
-// Each plot and readout samples the same simulated second, even across previews.
 function area(samples, width, height, line, fill = line) {
   const points = samples
     .map((value, i) => (width * i / (samples.length - 1)).toFixed(1) + ',' + (height * (1 - value / 100)).toFixed(1))

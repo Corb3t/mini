@@ -5,6 +5,8 @@
 #include "jetkvm_camera.h"
 #include "jetkvm_microphone.h"
 /* WebRTC DataChannel, JSON-RPC, and HIDRPC control plane. */
+#include "webrtc_activity.h"
+#include "webrtc_audit_rpc.h"
 #include "webrtc_data_channels_internal.h"
 #include "rpc_worker.h"
 
@@ -18,6 +20,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_peer.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -726,6 +729,12 @@ static void set_capability_providers(jetkvm_control_context_t *context)
     context->network_ipv6 = jetkvm_network_settings_ipv6_supported();
 }
 
+/* jetkvm_control_reset_reason_name indexes its names by these values. */
+_Static_assert(ESP_RST_POWERON == 1 && ESP_RST_PANIC == 4 &&
+                   ESP_RST_TASK_WDT == 6 && ESP_RST_BROWNOUT == 9 &&
+                   ESP_RST_CPU_LOCKUP == 15,
+               "esp_reset_reason_t");
+
 /* The buffers that a control context points into. */
 typedef struct {
     char device_id[32];
@@ -739,6 +748,22 @@ typedef struct {
  * token alike. The caller adds what belongs to the origin of the request:
  * the login activity, the Tailscale origin, the restart request, the HID
  * events and the API access methods. */
+static bool rpc_get_activity_state_json(const void *params_cjson,
+                                        void *result_cjson, void *unused)
+{
+    (void)unused;
+    return webrtc_audit_build_activity_state_json((const cJSON *)params_cjson,
+                                                  (cJSON *)result_cjson);
+}
+
+static bool rpc_get_audit_ledger_json(const void *params_cjson,
+                                      void *result_cjson, void *unused)
+{
+    (void)unused;
+    return webrtc_audit_build_ledger_json((const cJSON *)params_cjson,
+                                          (cJSON *)result_cjson);
+}
+
 static void rpc_context_build(transport_ctx_t *ctx,
                               rpc_context_storage_t *storage,
                               jetkvm_control_context_t *context)
@@ -764,6 +789,8 @@ static void rpc_context_build(transport_ctx_t *ctx,
         .system_version = storage->system_version,
         .sku = JETKVM_DEVICE_SKU,
         .device_id = storage->device_id,
+        .uptime_seconds = (uint32_t)(esp_timer_get_time() / 1000000),
+        .reset_reason = esp_reset_reason(),
         .cloud_registered = have_cloud_state && storage->cloud_state.registered,
         .cloud_url = have_cloud_state ? storage->cloud_state.cloud_url : NULL,
         .cloud_app_url = have_cloud_state ?
@@ -825,6 +852,9 @@ static void rpc_context_build(transport_ctx_t *ctx,
     context->get_mac_address_settings = jetkvm_mac_address_settings_get;
     context->set_mac_address_settings = jetkvm_mac_address_settings_set;
     context->get_public_ip = jetkvm_cloud_public_ip_get;
+    context->get_activity_state_json = rpc_get_activity_state_json;
+    context->get_audit_ledger_json = rpc_get_audit_ledger_json;
+    context->activity_state_ctx = NULL;
     /* Methods that block (USB re-enumeration, HTTP(S), flash, the card
      * work of an upload's start) run on the RPC worker; here they only
      * report BUSY or unavailable. */

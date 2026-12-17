@@ -9,7 +9,13 @@ export default {
       role: 'Control',
       pendingApproval: 'Requested press_key("ctrl+alt+del") via USB HID'
     }),
-    device('build', 'Builder', 'server', 51, null, { fault: 'No HDMI', ssh: null }),
+    device('build', 'Builder', 'server', 51, null, {
+      fault: 'No HDMI',
+      ssh: null,
+      model: 'JetKVM Mini',
+      sku: 'jetkvm-mini-ethernet',
+      tokenRole: 'View'
+    }),
     device('pc', 'Windows lab', 'windows', 68, 4, { latency: 185, role: 'View', agent: 'Claude Code' }),
     device('alex', 'Alexandria', 'unraid', 73, 18, { relay: true, latency: 46 }),
     device('mini', 'Mac mini', 'mac', 75, 30),

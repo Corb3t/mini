@@ -520,6 +520,9 @@ void sctp_do_sack(sctp_handle_t h)
 int jetkvm_vendor_check_sack(sctp_t *sctp)
 {
     if (sctp->cfg.reliable_transport) return 0;
+    if (sctp->received_packets > 0) {
+        do_sack(sctp);
+    }
     uint32_t cur_time = esp_timer_get_time() / 1000;
     bool is_sack_timeout = false;
     if (cur_time < sctp->sack_send_time) {
@@ -531,7 +534,6 @@ int jetkvm_vendor_check_sack(sctp_t *sctp)
     }
     if (!is_sack_timeout) return 0;
     if (sctp->recv_buf_mngr) buf_mngr_check_overdue(sctp->recv_buf_mngr);
-    do_sack(sctp);
     if (sctp->need_forward) do_forward_tsn(sctp);
     resend_not_sacked(sctp);
     return 0;
@@ -1314,7 +1316,6 @@ LOCAL void do_sack(sctp_t *sctp)
     len += sizeof(sctp_header_t);
     media_lib_mutex_unlock(sctp->lock);
     jetkvm_vendor_fill_header_and_write(sctp, sctp->buf, len);
-    sctp->sack_send_time = esp_timer_get_time() / 1000;
     sctp->received_packets = 0;
     media_lib_mutex_unlock(sctp->send_lock);
 }
@@ -1660,9 +1661,6 @@ LOCAL int check_send_one_frame(sctp_t *sctp, sctp_stream_t *in_stream, sctp_fram
     else send_frames = all_frame;
     if (send_frames) {
         send_all_frames(sctp, send_frames);
-        measure_start("Ack");
-        sctp_do_sack(sctp);
-        measure_stop("Ack");
     }
     return 0;
 }
@@ -1671,7 +1669,6 @@ int jetkvm_vendor_packet_hdlr(sctp_t *sctp, sctp_data_chunk_t *data_chunk, int a
 {
     sctp_data_chunk_t recv_chunk = *data_chunk;
     parse_data_chunk(&recv_chunk);
-    sctp->received_packets++;
     sctp->last_sack_count = 0;
     if (!TSN_GT(recv_chunk.tsn, sctp->acked_tsn)) return 0;
     uint8_t *buffer = data_chunk->data;
@@ -1718,6 +1715,8 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
         sctp_dec_ref(sctp);
         return;
     }
+    bool saw_data = false;
+    bool immediate_sack = false;
     int pos = sizeof(sctp_header_t);
     while (((pos + 3) & ~3) < len) {
         sctp_chunk_t *chunk = (sctp_chunk_t *)(buf + pos);
@@ -1741,6 +1740,7 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
             break;
         case SCTP_ASCONF:
             jetkvm_sctp_handle_recfg(sctp, chunk);
+            if (sctp->received_packets > 0) immediate_sack = true;
             break;
         case SCTP_DATA: {
             sctp_data_chunk_t *data_chunk = (sctp_data_chunk_t *)chunk;
@@ -1752,14 +1752,25 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
                     break;
                 }
             }
-            if (sctp->cfg.reliable_transport) sctp_direct_data_hdlr(sctp, data_chunk, ppid == PPID_CONTROL);
-            else jetkvm_sctp_receive_data(sctp, data_chunk, ppid == PPID_CONTROL);
-            if (!sctp->cfg.reliable_transport) jetkvm_sctp_check_sack(sctp);
+            if (sctp->cfg.reliable_transport) {
+                sctp_direct_data_hdlr(sctp, data_chunk, ppid == PPID_CONTROL);
+            } else {
+                uint32_t prev_acked = sctp->acked_tsn;
+                uint32_t tsn = ntohl(data_chunk->tsn);
+                int rx_ret = jetkvm_sctp_receive_data(sctp, data_chunk, ppid == PPID_CONTROL);
+                saw_data = true;
+                /* RFC 9260 6.2: send SACK without delay on duplicates, gaps,
+                 * gap fills, or window refusals; coalesce sequential packets. */
+                if (rx_ret != 0 || tsn != prev_acked + 1U || sctp->acked_tsn != tsn) {
+                    immediate_sack = true;
+                }
+            }
             break;
         }
         case SCTP_INIT_ACK: {
             sctp_init_chunk_t *init_ack = (sctp_init_chunk_t *)chunk;
             sctp->acked_tsn = ntohl(init_ack->initial_tsn) - 1;
+            sctp->received_packets = 0;
             int cookie_size = 0;
             uint8_t *cookie = get_cookie_data(buf, &cookie_size);
             sctp->peer_tag = init_ack->initiate_tag;
@@ -1781,6 +1792,7 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
             sctp_set_state(sctp, SCTP_STATE_INIT_ACKED);
             sctp_init_chunk_t *init_chunk = (sctp_init_chunk_t *)chunk;
             sctp->acked_tsn = ntohl(init_chunk->initial_tsn) - 1;
+            sctp->received_packets = 0;
             sctp->peer_tag = init_chunk->initiate_tag;
             sctp->remote_port = ((sctp_header_t *)buf)->src_port;
             uint8_t *param_data = (uint8_t *)init_chunk->param;
@@ -1805,6 +1817,10 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
             break;
         case SCTP_FORWARD_TSN:
             jetkvm_sctp_handle_forward_tsn(sctp, (sctp_forward_tsn_chunk_t *)chunk);
+            if (!sctp->cfg.reliable_transport) {
+                saw_data = true;
+                immediate_sack = true;
+            }
             break;
         case SCTP_COOKIE_ECHO:
             sctp_client_send_echo_ack(sctp);
@@ -1814,6 +1830,18 @@ void sctp_incoming_data(sctp_handle_t h, const uint8_t *buf, int len)
         default: break;
         }
         pos += chunk_size;
+    }
+    if (!sctp->cfg.reliable_transport) {
+        if (saw_data) {
+            sctp->last_sack_count = 0;
+            sctp->received_packets++;
+            if (sctp->received_packets >= 2U) {
+                immediate_sack = true;
+            }
+        }
+        if (immediate_sack) {
+            do_sack(sctp);
+        }
     }
     sctp_dec_ref(sctp);
 }

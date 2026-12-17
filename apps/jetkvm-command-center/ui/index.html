@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' data:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#192334">
@@ -25,13 +26,6 @@
   }
 }
 </script>
-<link rel="modulepreload" href="./vendor/preact/preact.mjs">
-<link rel="modulepreload" href="./vendor/preact/hooks.mjs">
-<link rel="modulepreload" href="./vendor/preact/htm.mjs">
-<link rel="modulepreload" href="./vendor/preact/htm-preact.mjs">
-<link rel="modulepreload" href="./vendor/preact/signals-core.mjs">
-<link rel="modulepreload" href="./vendor/preact/signals.mjs">
-<link rel="modulepreload" href="./app.js">
 </head>
 <body>
 <div id="root"></div>

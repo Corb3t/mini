@@ -1,3 +1,32 @@
+import { signal } from '@preact/signals'
+
+export const nowSec = signal(Math.floor(Date.now() / 1000))
+export const hostSurfaceVisible = signal(true)
+let nowTimer
+
+function syncNowClock() {
+  clearInterval(nowTimer)
+  nowTimer = null
+  if (typeof document !== 'undefined' && !document.hidden && hostSurfaceVisible.peek()) {
+    nowSec.value = Math.floor(Date.now() / 1000)
+    nowTimer = setInterval(() => {
+      if (!document.hidden && hostSurfaceVisible.peek()) {
+        nowSec.value = Math.floor(Date.now() / 1000)
+      }
+    }, 1000)
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.__setHostSurfaceVisible = visible => {
+    hostSurfaceVisible.value = !!visible
+    syncNowClock()
+    window.dispatchEvent(new Event('hostSurfaceVisibilityChanged'))
+  }
+  document.addEventListener('visibilitychange', syncNowClock)
+  syncNowClock()
+}
+
 const defaultMedia = {
   mac: [
     { id: 'mac-rec', filename: 'macos-recovery-27.img', size: '1.8 GB', source: 'TF Card', mounted: false },
@@ -74,10 +103,38 @@ export function device(id, name, screen, ip, age, fields = {}) {
   }
 }
 
-export const isAuthFault = d => !!d && ['Needs token', 'Token invalid', 'API off'].includes(d.fault)
+// OS Services 0.4.7+ supports /api/screenshot; earlier releases return 503 while OS Services video is enabled (docs/api.md:75).
+export function isOsServicesScreenshotCapable(version) {
+  if (!version) return false
+  const m = String(version).trim().match(/^v?(\d+)\.(\d+)\.(\d+)/)
+  if (!m) return false
+  const maj = Number(m[1])
+  const min = Number(m[2])
+  const pat = Number(m[3])
+  if (maj !== 0) return maj > 0
+  if (min !== 4) return min > 4
+  return pat >= 7
+}
+
+export const isAuthFault = d => !!d && ['Needs token', 'Token invalid', 'API off', 'Insecure HTTP'].includes(d.fault)
+export const canControlLive = d => !!(d?.isLive && (d.tokenRole === 'Control' || d.tokenRole === 'Admin'))
 export const isUsbDetached = d => !!d?.isLive && (d.usbState || '').toLowerCase() === 'not attached'
+export const hasHeldHidKeys = d => !!(d?.isLive && ((d.heldKeyCount || 0) > 0 || (d.heldModifiersMask || 0) !== 0))
+
+export function shouldDisableLegacyOsVideo(d) {
+  return !!(
+    d?.isLive &&
+    d.fault === 'No HDMI' &&
+    d.osServicesConnected &&
+    d.osServicesVideoActive &&
+    d.osServicesVersion &&
+    !isOsServicesScreenshotCapable(d.osServicesVersion)
+  )
+}
+
 export function suggestedOsDisplay(d) {
   if (!d?.isLive || d.fault !== 'No HDMI' || !d.osServicesConnected || d.tokenRole !== 'Admin') return null
+  if (!isOsServicesScreenshotCapable(d.osServicesVersion)) return null
   const list = d.osServicesAvailableDisplays || []
   if (!list.length) return null
   if (!d.osServicesVideoEnabledSetting || !list.includes(d.osServicesCaptureDisplay || '')) {
@@ -85,12 +142,24 @@ export function suggestedOsDisplay(d) {
   }
   return null
 }
+
+export function readonlyOsDisplayMismatch(d) {
+  if (!d?.isLive || d.fault !== 'No HDMI' || !d.osServicesConnected || d.tokenRole === 'Admin') return null
+  if (!isOsServicesScreenshotCapable(d.osServicesVersion)) return null
+  const list = d.osServicesAvailableDisplays || []
+  return list.length > 0 ? list[0] : null
+}
+
 export const online = d => !!d && d.fault !== 'Offline'
-export const connected = d => online(d) && d.agent && !d.expired && !d.paused
-export const available = d => !!d && !d.fault
-export const controlled = d => connected(d) && d.role === 'Control' && !d.taken
-export const status = d => d.fault || 'Online'
-export const platform = d => ({ mac: 'macOS', unraid: 'Unraid OS', windows: 'Windows', linux: 'Linux', server: 'Proxmox VE' })[d.screen] || 'Linux'
+export function connected(d) {
+  if (!online(d)) return false
+  if (d.isLive) return Array.isArray(d.liveAgents) && d.liveAgents.length > 0
+  return !!(d.agent && !d.expired && !d.paused)
+}
+export const available = d => !!d && !d.fault && !d.isCheckingInitial
+export const controlled = d => connected(d) && (d.isLive ? d.liveAgents.some(a => a.isInput || a.role === 'Control' || a.role === 'Admin') : d.role === 'Control' && !d.taken)
+export const status = d => d?.fault || (d?.isCheckingInitial ? 'Checking…' : d?.webUIControlActive ? 'Web UI active' : 'Online')
+export const platform = d => ({ mac: 'macOS', unraid: 'Unraid OS', windows: 'Windows', linux: 'Linux', server: 'Proxmox VE' })[d?.screen] || 'Linux'
 
 export function deriveFleetBadge({ total = 0, online: onlineCount = 0, faults = 0, activeMCP = 0 }) {
   if (total === 0) {
@@ -116,25 +185,107 @@ export function deriveFleetBadge({ total = 0, online: onlineCount = 0, faults = 
   }
 }
 
+export function ageSeconds(d) {
+  if (!d) return null
+  if (d.isLive && d.capturedAtMs != null) {
+    return Math.max(0, nowSec.value - Math.round(d.capturedAtMs / 1000))
+  }
+  return d.age ?? null
+}
+
+export function isStaleLiveFrame(d) {
+  if (!d?.isLive || !d.liveImage) return false
+  const s = ageSeconds(d)
+  return !!d.fault || (s != null && s > 15)
+}
+
+export function formatRelativeSeconds(s) {
+  if (s == null) return 'No capture'
+  return s < 2 ? 'Just now' : s < 60 ? s + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : Math.floor(s / 3600) + 'h ago'
+}
+
 export function age(d) {
-  if (d.age == null) return 'No capture'
-  const s = d.age
-  return s < 1 ? 'Just now' : s < 60 ? s + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : Math.floor(s / 3600) + 'h ago'
+  return formatRelativeSeconds(ageSeconds(d))
+}
+
+export function formatAuditAge(ev) {
+  if (!ev) return ''
+  if (typeof ev.timestampMs === 'number' && ev.timestampMs > 0) {
+    const s = Math.max(0, nowSec.value - Math.round(ev.timestampMs / 1000))
+    return formatRelativeSeconds(s)
+  }
+  return ev.when || ''
+}
+
+export function formatUptime(sec) {
+  if (sec == null || sec < 0) return null
+  if (sec < 60) return sec + 's'
+  if (sec < 3600) return Math.floor(sec / 60) + 'm'
+  if (sec < 86400) return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm'
+  return Math.floor(sec / 86400) + 'd ' + Math.floor((sec % 86400) / 3600) + 'h'
+}
+
+export function matchesQuery(x, query, hardwareFn) {
+  const text = (query || '').trim().toLowerCase()
+  if (!text) return true
+  return [
+    x.name,
+    x.host,
+    x.ip,
+    x.lanIP,
+    x.wifiSSID,
+    x.macAddress,
+    x.deviceID,
+    x.ssh,
+    platform(x),
+    hardwareFn ? hardwareFn(x) : '',
+    x.model
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .includes(text)
 }
 
 export function warning(d) {
-  if (!d || !d.fault) return ''
-  if (d.fault === 'Token invalid') return d.authError || 'API token rejected (401). Paste a valid jk_… token in Settings.'
-  if (d.fault === 'API off') return d.authError || 'API access is off or role insufficient (403). Check Agents and API in Web UI.'
+  if (!d) return ''
+  if (d.webUIControlActive && !d.fault) {
+    return 'Operator active in Web UI (-32005) · remote HID input locked for 5s while video continues.'
+  }
+  if (!d.fault) return ''
+  if (d.fault === 'Insecure HTTP') {
+    return d.authError || 'Refused cleartext HTTP outside Tailscale. Use a Tailscale address or https://.'
+  }
+  if (d.fault === 'Token invalid') {
+    return d.authError || 'API token rejected (401). Paste a valid jk_… token in Settings.'
+  }
+  if (d.fault === 'API off') {
+    return d.authError || 'API access is off or role insufficient (403). Paste an Admin or Control token in Settings.'
+  }
+  if (d.fault === '1080p60 refused') {
+    return d.tokenRole === 'Admin'
+      ? 'Host outputs 1920×1080 @ 60 Hz (refused by default). Click Allow 1080p60 to capture at 30 fps.'
+      : 'Host outputs 1920×1080 @ 60 Hz. Connect an Admin token or open Settings to enable 1080p60 capture.'
+  }
   if (d.isLive && d.fault === 'No HDMI') {
+    if (shouldDisableLegacyOsVideo(d)) {
+      return 'OS Services ' + d.osServicesVersion + ' (< 0.4.7) returns 503 on screenshots while OS Video is enabled. Disable OS Video or update OS Services.'
+    }
     const nextDisp = suggestedOsDisplay(d)
     if (nextDisp) {
-      return d.osServicesVideoEnabledSetting
-        ? 'OS Services capture is set to Display ' + (d.osServicesCaptureDisplay || '1') + ', but host reports Display ' + nextDisp + '.'
-        : 'No physical HDMI · OS Services connected (Display ' + nextDisp + ' ready).'
+      if (!d.osServicesVideoEnabledSetting) {
+        return 'No physical HDMI · OS Services connected (Display ' + nextDisp + ' ready).'
+      }
+      return d.osServicesCaptureDisplay
+        ? 'OS Services capture is set to Display ' + d.osServicesCaptureDisplay + ', but host reports Display ' + nextDisp + '.'
+        : 'No physical HDMI · OS Services Auto is enabled (Display ' + nextDisp + ' ready on host).'
+    }
+    const roDisp = readonlyOsDisplayMismatch(d)
+    if (roDisp) {
+      return 'No physical HDMI · OS Services reports Display ' + roDisp + ' (connect an Admin token or open Web UI to switch).'
     }
     if (isUsbDetached(d)) {
-      return 'No HDMI signal & USB detached. Check cables or connect via SSH.'
+      return 'No HDMI signal & USB detached. Check cables, use LAN WOL, or connect via SSH.'
     }
     if (d.osServicesConnected) {
       return 'No HDMI signal · OS Services ' + (d.osServicesVersion || '') + ' active over USB.'
@@ -142,8 +293,8 @@ export function warning(d) {
   }
   return ({
     'Needs token': 'API token required to read screen & telemetry. Click Connect token.',
-    Offline: 'KVM offline. Check its Tailscale connection and retry.',
-    Busy: 'KVM busy. This snapshot is stale. Retry in a few seconds.',
+    Offline: 'KVM unreachable. Check Tailscale connectivity and click Refresh.',
+    Busy: 'KVM API queue busy (503). Backing off automatically; last frame retained.',
     'No HDMI': 'No HDMI signal. Wake the host over USB or check the video cable.'
   })[d.fault] || d.fault
 }

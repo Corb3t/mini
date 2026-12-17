@@ -9,7 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <time.h>
 
+#include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -21,9 +24,15 @@
 #include "jetkvm_access.h"
 #include "jetkvm_hid_input.h"
 #include "jetkvm_memory_policy.h"
+#include "jetkvm_screen.h"
+#include "jetkvm_virtual_media.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include "webrtc_activity.h"
 #include "webrtc_transport.h"
 
 #define API_QUEUE_LENGTH 3U
+#define API_BUSY_RETRY_AFTER_SECONDS "30"
 /* The methods of the control protocol run on this stack as they run on the
  * peer task's. In internal RAM: a method can write flash. */
 #define API_TASK_STACK 16384U
@@ -43,6 +52,8 @@ typedef enum {
     API_ROUTE_RPC,
     API_ROUTE_SCREENSHOT,
     API_ROUTE_MCP,
+    API_ROUTE_AUDIT_EXPORT,
+    API_ROUTE_DISPLAY_CARD,
 } api_route_t;
 
 typedef struct {
@@ -50,6 +61,10 @@ typedef struct {
     api_route_t route;
     jetkvm_api_identity_t identity;
     bool through_tailscale;
+    char header_agent[49];
+    char header_model[49];
+    char header_ua[65];
+    char peer_ip[48];
     char *body;
     size_t body_size;
     bool has_region;
@@ -62,6 +77,43 @@ static QueueHandle_t s_queue;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_task_running;
 static int64_t s_last_pointer_event_us;
+static int64_t s_last_audit_flush_ms;
+static bool s_sd_hydrated;
+static bool s_prev_state_valid;
+static bool s_prev_enabled;
+static bool s_prev_person_control;
+
+void api_add_resp_bytes(api_call_t *call, size_t bytes)
+{
+    webrtc_activity_add_api_tx(bytes);
+    if (call != NULL) {
+        call->resp_bytes += (uint32_t)bytes;
+    }
+}
+
+void api_note_audit_detail(api_call_t *call, const char *tool,
+                           const char *target, const char *outcome,
+                           uint16_t status, const char *action)
+{
+    if (call == NULL) {
+        return;
+    }
+    if (tool != NULL && tool[0] != '\0') {
+        snprintf(call->audit_tool, sizeof(call->audit_tool), "%s", tool);
+    }
+    if (target != NULL && target[0] != '\0') {
+        snprintf(call->audit_target, sizeof(call->audit_target), "%s", target);
+    }
+    if (outcome != NULL && outcome[0] != '\0') {
+        snprintf(call->audit_outcome, sizeof(call->audit_outcome), "%s", outcome);
+    }
+    if (status != 0U) {
+        call->audit_status = status;
+    }
+    if (action != NULL && action[0] != '\0') {
+        snprintf(call->audit_action, sizeof(call->audit_action), "%s", action);
+    }
+}
 
 void api_delay_ms(uint32_t milliseconds)
 {
@@ -94,6 +146,18 @@ void api_set_json_headers(httpd_req_t *req, int status)
     }
 }
 
+static void api_send_busy(httpd_req_t *req)
+{
+    /* Admission can fail under memory pressure, before the request is parsed. */
+    static const char response[] =
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,"
+        "\"message\":\"The JetKVM is busy with other API calls. Try again.\","
+        "\"data\":{\"retry_after\":" API_BUSY_RETRY_AFTER_SECONDS "}}}";
+    api_set_json_headers(req, 503);
+    (void)httpd_resp_set_hdr(req, "Retry-After", API_BUSY_RETRY_AFTER_SECONDS);
+    (void)httpd_resp_send(req, response, sizeof(response) - 1);
+}
+
 void api_send_json(httpd_req_t *req, int status, cJSON *response,
                    api_call_t *call)
 {
@@ -101,16 +165,24 @@ void api_send_json(httpd_req_t *req, int status, cJSON *response,
     if (response && call && call->reply &&
         cJSON_PrintPreallocated(response, call->reply,
                                 (int)JETKVM_MEMORY_RPC_SCRATCH_BYTES, false)) {
-        (void)httpd_resp_send(req, call->reply, HTTPD_RESP_USE_STRLEN);
+        size_t len = strlen(call->reply);
+        (void)httpd_resp_send(req, call->reply, (ssize_t)len);
+        api_add_resp_bytes(call, len);
     } else {
         char *text = response ? cJSON_PrintUnformatted(response) : NULL;
         if (text) {
-            (void)httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
+            size_t len = strlen(text);
+            (void)httpd_resp_send(req, text, (ssize_t)len);
+            api_add_resp_bytes(call, len);
             cJSON_free(text);
         } else {
             httpd_resp_set_status(req, status_line(500));
             (void)httpd_resp_send(req, "{}", 2);
+            api_add_resp_bytes(call, 2U);
         }
+    }
+    if (call != NULL && call->audit_status == 0U) {
+        call->audit_status = (uint16_t)status;
     }
     cJSON_Delete(response);
 }
@@ -118,6 +190,14 @@ void api_send_json(httpd_req_t *req, int status, cJSON *response,
 void api_send_error(httpd_req_t *req, const cJSON *id,
                     const jetkvm_api_error_t *error, api_call_t *call)
 {
+    if (call != NULL && error != NULL) {
+        const char *out = (error->status == 401 || error->status == 403 ||
+                           error->status == 409) ?
+                              "denied" :
+                          (error->status == 503 ? "busy" : "error");
+        api_note_audit_detail(call, NULL, NULL, out, (uint16_t)error->status,
+                              NULL);
+    }
     cJSON *response = cJSON_CreateObject();
     cJSON *body = NULL;
     cJSON *id_copy = id ? cJSON_Duplicate(id, true) : cJSON_CreateNull();
@@ -159,10 +239,87 @@ static bool add_pointer(cJSON *params, const char *name,
                                 (double)point->pointer_y_ppm / 1000000.0);
 }
 
-void api_report_activity(const api_call_t *call, const char *action,
-                         const jetkvm_api_point_t *pointer, bool click,
-                         const jetkvm_api_point_t *drag_from)
+static void api_try_hydrate_from_sd(void);
+
+static void api_flush_audit(bool force)
 {
+    api_try_hydrate_from_sd();
+    int64_t now_ms = esp_timer_get_time() / 1000LL;
+    size_t est = webrtc_activity_pending_audit_bytes();
+    if (est == 0U ||
+        (!force && est < 3072U && s_last_audit_flush_ms != 0 &&
+         now_ms - s_last_audit_flush_ms < 5000LL)) {
+        return;
+    }
+    char *buf = jetkvm_memory_policy_control_alloc(4096U);
+    if (buf == NULL) {
+        return;
+    }
+    unsigned max_chunks = force ? 8U : 1U;
+    for (unsigned c = 0U; c < max_chunks; ++c) {
+        uint32_t lines = 0U;
+        size_t pending = webrtc_activity_peek_audit(buf, 4096U, &lines);
+        if (pending == 0U) {
+            break;
+        }
+        uint64_t file_bytes = 0U;
+        bool card_available = false;
+        esp_err_t err = jetkvm_virtual_media_append_audit(
+            buf, pending, &file_bytes, &card_available);
+        if (err == ESP_OK) {
+            webrtc_activity_consume_audit(pending, lines, card_available,
+                                          file_bytes, 0U);
+            s_last_audit_flush_ms = now_ms;
+        } else if (err == ESP_ERR_NOT_FOUND) {
+            webrtc_activity_set_sd_status(false, 0U, 0U);
+            s_last_audit_flush_ms = now_ms;
+            break;
+        } else {
+            s_last_audit_flush_ms = now_ms;
+            break;
+        }
+    }
+    jetkvm_memory_policy_control_free(buf);
+}
+
+static void api_try_hydrate_from_sd(void)
+{
+    if (s_sd_hydrated) {
+        return;
+    }
+    char *buf = jetkvm_memory_policy_control_alloc(8192U);
+    if (buf == NULL) {
+        return;
+    }
+    size_t out_len = 0U;
+    uint64_t file_bytes = 0U;
+    bool card_available = false;
+    esp_err_t err = jetkvm_virtual_media_read_audit_tail(
+        buf, 8192U, &out_len, &file_bytes, &card_available);
+    if (err == ESP_OK) {
+        webrtc_activity_set_sd_status(card_available, file_bytes,
+                                      file_bytes > 0U ? 1U : 0U);
+        if (out_len > 0U) {
+            (void)webrtc_activity_hydrate_jsonl(buf, out_len);
+            if (webrtc_activity_is_hydrated()) {
+                s_sd_hydrated = true;
+            }
+        } else {
+            s_sd_hydrated = true;
+        }
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        webrtc_activity_set_sd_status(false, 0U, 0U);
+    }
+    jetkvm_memory_policy_control_free(buf);
+}
+
+void api_report_activity_ex(api_call_t *call, const char *action,
+                            const jetkvm_api_point_t *pointer, bool click,
+                            const jetkvm_api_point_t *drag_from, bool is_input)
+{
+    if (is_input) {
+        call->audit_is_input = true;
+    }
     if (pointer && !click) {
         /* A pointer that a script moves at full rate would fill the event
          * slots of the data channel. */
@@ -178,6 +335,48 @@ void api_report_activity(const api_call_t *call, const char *action,
             return;
         }
     }
+    const char *role_name = jetkvm_api_role_name(call->identity.role);
+    const char *source_name = call->through_tailscale ? "tailscale" : "lan";
+    webrtc_activity_record_t rec = {
+        .now_ms = (uint64_t)(esp_timer_get_time() / 1000LL),
+        .unix_sec = (int64_t)time(NULL),
+        .kind = call->audit_kind[0] != '\0' ? call->audit_kind : "api",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .req_bytes = call->req_bytes,
+        .token_id = call->identity.id,
+        .token_name = call->identity.name,
+        .client = call->identity.client,
+        .role = role_name,
+        .source = source_name,
+        .peer = call->peer_ip,
+        .header_agent = call->header_agent,
+        .header_model = call->header_model,
+        .header_ua = call->header_ua,
+        .tool = call->audit_tool,
+        .target = call->audit_target,
+        .action = action,
+        .is_input = is_input,
+        .in_flight = true,
+    };
+    webrtc_activity_actor_t actor = { 0 };
+    uint32_t seq = call->activity_seq;
+    if (seq == 0U) {
+        seq = webrtc_activity_begin_call(&rec, &actor);
+        call->activity_seq = seq;
+    } else {
+        webrtc_activity_actor_input_t in = {
+            .token_id = call->identity.id,
+            .token_name = call->identity.name,
+            .header_agent = call->header_agent,
+            .header_model = call->header_model,
+            .header_ua = call->header_ua,
+        };
+        webrtc_activity_resolve_actor(&in, &actor, rec.now_ms);
+        api_note_audit_detail(call, NULL, NULL, NULL, 0U, action);
+    }
+
     cJSON *event = cJSON_CreateObject();
     cJSON *params = NULL;
     bool built = event &&
@@ -186,11 +385,17 @@ void api_report_activity(const api_call_t *call, const char *action,
         (params = cJSON_AddObjectToObject(event, "params")) &&
         cJSON_AddStringToObject(params, "token", call->identity.name) &&
         cJSON_AddStringToObject(params, "client", call->identity.client) &&
+        cJSON_AddStringToObject(params, "agent", actor.agent) &&
+        cJSON_AddStringToObject(params, "model", actor.model) &&
+        cJSON_AddStringToObject(params, "mcpClient", actor.mcp_client) &&
+        cJSON_AddStringToObject(params, "role", role_name) &&
+        cJSON_AddBoolToObject(params, "input", is_input) &&
+        cJSON_AddStringToObject(params, "source", source_name) &&
         cJSON_AddStringToObject(params, "action", action) &&
         (!pointer || add_pointer(params, "pointer", pointer)) &&
         (!click || cJSON_AddBoolToObject(params, "click", true)) &&
         (!drag_from || add_pointer(params, "dragFrom", drag_from));
-    char text[768];
+    char text[1024];
     if (built && cJSON_PrintPreallocated(event, text, sizeof(text), false)) {
         (void)webrtc_transport_send_rpc_notification((const uint8_t *)text,
                                                      strlen(text));
@@ -198,8 +403,36 @@ void api_report_activity(const api_call_t *call, const char *action,
     cJSON_Delete(event);
 }
 
+void api_report_activity(const api_call_t *call, const char *action,
+                         const jetkvm_api_point_t *pointer, bool click,
+                         const jetkvm_api_point_t *drag_from)
+{
+    api_report_activity_ex((api_call_t *)call, action, pointer, click,
+                           drag_from, true);
+}
+
 static void api_state_changed(bool enabled, bool person_control)
 {
+    uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000LL);
+    int64_t now_sec = (int64_t)time(NULL);
+    if (s_prev_state_valid) {
+        if (person_control != s_prev_person_control) {
+            webrtc_activity_record_control(
+                now_ms, now_sec,
+                person_control ? "Person took control (paused agents)" :
+                                 "Person resumed agent control",
+                person_control);
+        }
+        if (enabled != s_prev_enabled) {
+            webrtc_activity_record_control(
+                now_ms, now_sec,
+                enabled ? "API access enabled" : "API access disabled", false);
+        }
+    }
+    s_prev_state_valid = true;
+    s_prev_enabled = enabled;
+    s_prev_person_control = person_control;
+
     char event[128];
     int length = snprintf(
         event, sizeof(event),
@@ -429,6 +662,59 @@ const char *api_screenshot(const jetkvm_video_screenshot_request_t *request,
     }
 }
 
+typedef struct {
+    jetkvm_api_region_t view;
+    jetkvm_api_screen_t *screen;
+    jetkvm_api_region_t *source;
+    bool *invalid_region;
+} api_view_crop_ctx_t;
+
+static bool resolve_view_crop(void *arg,
+                              const jetkvm_video_screenshot_t *screenshot,
+                              uint16_t *crop_x, uint16_t *crop_y,
+                              uint16_t *crop_width, uint16_t *crop_height)
+{
+    api_view_crop_ctx_t *ctx = arg;
+    *ctx->screen = (jetkvm_api_screen_t) {
+        .source_width = screenshot->source_width,
+        .source_height = screenshot->source_height,
+        .shown_width = screenshot->shown_width,
+        .shown_height = screenshot->shown_height,
+        .view_width = screenshot->width,
+        .view_height = screenshot->height,
+    };
+    if (!jetkvm_api_screen_region(ctx->screen, &ctx->view, ctx->source)) {
+        *ctx->invalid_region = true;
+        return false;
+    }
+    *crop_x = (uint16_t)ctx->source->x;
+    *crop_y = (uint16_t)ctx->source->y;
+    *crop_width = (uint16_t)ctx->source->width;
+    *crop_height = (uint16_t)ctx->source->height;
+    return true;
+}
+
+const char *api_screenshot_view_region(
+    const jetkvm_api_region_t *view, jetkvm_video_screenshot_t *screenshot,
+    jetkvm_api_screen_t *screen, jetkvm_api_region_t *source,
+    bool *invalid_region)
+{
+    *screen = (jetkvm_api_screen_t) { 0 };
+    *source = (jetkvm_api_region_t) { 0 };
+    *invalid_region = false;
+    api_view_crop_ctx_t ctx = {
+        .view = *view,
+        .screen = screen,
+        .source = source,
+        .invalid_region = invalid_region,
+    };
+    const jetkvm_video_screenshot_request_t request = {
+        .resolve_crop = resolve_view_crop,
+        .resolve_crop_ctx = &ctx,
+    };
+    return api_screenshot(&request, screenshot);
+}
+
 static void report_input_activity(const api_call_t *call, const char *method,
                                   const cJSON *params)
 {
@@ -480,6 +766,10 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
         return;
     }
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(request, "id");
+    char rpc_tgt[48];
+    (void)snprintf(rpc_tgt, sizeof(rpc_tgt), "rpc:%.40s", method->valuestring);
+    api_note_audit_detail(call, method->valuestring, rpc_tgt, NULL, 0U,
+                          method->valuestring);
     if (!api_method_allowed(call, method->valuestring, &error)) {
         api_send_error(job->req, id, &error, call);
         cJSON_Delete(request);
@@ -511,6 +801,8 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
     if (ready && api_rpc_run(call, text, size, &reply, &reply_size)) {
         api_set_json_headers(job->req, call->rpc_status);
         (void)httpd_resp_send(job->req, reply, (ssize_t)reply_size);
+        api_add_resp_bytes(call, reply_size);
+        call->audit_status = (uint16_t)call->rpc_status;
         if (jetkvm_api_method_is_input(method->valuestring) &&
             reply_has_result(reply, reply_size)) {
             report_input_activity(
@@ -540,11 +832,11 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
         api_send_error(job->req, NULL, &error, call);
         return;
     }
-    uint16_t probe_width = 0;
-    uint16_t probe_height = 0;
     if (job->has_region) {
         jetkvm_api_region_t view;
+        jetkvm_api_screen_t screen;
         jetkvm_api_region_t source;
+        bool invalid_region = false;
         if (!jetkvm_api_region_parse(job->region, &view)) {
             error = make_error(400, -32602,
                                "region must be x,y,width,height in pixels "
@@ -552,42 +844,17 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
             api_send_error(job->req, NULL, &error, call);
             return;
         }
-        const jetkvm_video_screenshot_request_t probe = {
-            .sizes_only = true,
-        };
-        reason = api_screenshot(&probe, &screenshot);
-        const jetkvm_api_screen_t screen = {
-            .source_width = screenshot.source_width,
-            .source_height = screenshot.source_height,
-            .shown_width = screenshot.shown_width,
-            .shown_height = screenshot.shown_height,
-            .view_width = screenshot.width,
-            .view_height = screenshot.height,
-        };
-        if (!reason && !jetkvm_api_screen_region(&screen, &view, &source)) {
+        reason = api_screenshot_view_region(&view, &screenshot, &screen,
+                                            &source, &invalid_region);
+        if (invalid_region) {
             error = make_error(400, -32602,
                                "the region must be inside the %dx%d screenshot",
                                screen.view_width, screen.view_height);
             api_send_error(job->req, NULL, &error, call);
             return;
         }
-        if (!reason) {
-            request.crop_x = (uint16_t)source.x;
-            request.crop_y = (uint16_t)source.y;
-            request.crop_width = (uint16_t)source.width;
-            request.crop_height = (uint16_t)source.height;
-            probe_width = screenshot.source_width;
-            probe_height = screenshot.source_height;
-        }
-    }
-    if (!reason) {
+    } else {
         reason = api_screenshot(&request, &screenshot);
-        if (!reason && job->has_region &&
-            (screenshot.source_width != probe_width ||
-             screenshot.source_height != probe_height)) {
-            jetkvm_video_screenshot_free(&screenshot);
-            reason = "the screen changed its resolution. Try again";
-        }
     }
     if (reason) {
         ESP_LOGW(TAG, "no screenshot for token %s: %s", call->identity.name,
@@ -596,12 +863,232 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
         api_send_error(job->req, NULL, &error, call);
         return;
     }
-    api_report_activity(call, "Took a screenshot", NULL, false, NULL);
+    api_note_audit_detail(call, "screenshot",
+                          job->has_region ? "region" : "full", "ok", 200U,
+                          "Took a screenshot");
+    api_report_activity_ex(call, "Took a screenshot", NULL, false, NULL, false);
     httpd_resp_set_type(job->req, "image/jpeg");
     httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
     (void)httpd_resp_send(job->req, (const char *)screenshot.jpeg,
                           (ssize_t)screenshot.jpeg_size);
+    api_add_resp_bytes(call, screenshot.jpeg_size);
     jetkvm_video_screenshot_free(&screenshot);
+}
+
+static void run_audit_export(const api_job_t *job, api_call_t *call)
+{
+    if (call->identity.role != JETKVM_API_ROLE_ADMIN) {
+        jetkvm_api_error_t err = make_error(
+            403, -32600, "Admin role is required to export the audit ledger.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+    api_flush_audit(true);
+    char *chunk = jetkvm_memory_policy_control_alloc(4096U);
+    if (chunk == NULL) {
+        jetkvm_api_error_t err = make_error(503, -32603, "No memory free.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+    size_t probe_got = 0U;
+    uint64_t probe_size = 0U;
+    uint8_t probe_cnt = 0U;
+    bool probe_card = false;
+    esp_err_t probe_err = jetkvm_virtual_media_read_audit_segment(
+        0U, 0U, chunk, 4096U, &probe_got, &probe_size, &probe_cnt, &probe_card);
+    if (probe_err != ESP_OK && probe_err != ESP_ERR_NOT_FOUND) {
+        jetkvm_memory_policy_control_free(chunk);
+        jetkvm_api_error_t err = make_error(
+            503, -32603, "MicroSD audit storage is busy. Try again.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+    httpd_resp_set_status(job->req, status_line(200));
+    httpd_resp_set_type(job->req, "application/x-ndjson");
+    httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(job->req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(job->req, "Content-Disposition",
+                       "attachment; filename=\"jetkvm-audit.jsonl\"");
+
+    bool sent_any = false;
+    bool ok = true;
+    for (int seg = 3; ok && seg >= 0; --seg) {
+        uint64_t off = 0U;
+        for (;;) {
+            size_t got = 0U;
+            uint64_t seg_size = 0U;
+            uint8_t seg_cnt = 0U;
+            bool card_avail = false;
+            esp_err_t err = jetkvm_virtual_media_read_audit_segment(
+                (uint8_t)seg, off, chunk, 4096U, &got, &seg_size, &seg_cnt,
+                &card_avail);
+            if (err == ESP_ERR_NOT_FOUND || !card_avail) {
+                break;
+            }
+            if (err != ESP_OK) {
+                ok = false;
+                break;
+            }
+            if (got == 0U) {
+                break;
+            }
+            if (httpd_resp_send_chunk(job->req, chunk, (ssize_t)got) != ESP_OK) {
+                ok = false;
+                break;
+            }
+            api_add_resp_bytes(call, got);
+            sent_any = true;
+            off += got;
+            if (off >= seg_size) {
+                break;
+            }
+        }
+    }
+    if (ok && !sent_any) {
+        char *ram_buf =
+            jetkvm_memory_policy_control_alloc(WEBRTC_ACTIVITY_AUDIT_BUF_CAP);
+        char *src = ram_buf != NULL ? ram_buf : chunk;
+        size_t cap = ram_buf != NULL ? WEBRTC_ACTIVITY_AUDIT_BUF_CAP : 4095U;
+        uint32_t lines = 0U;
+        size_t pending = webrtc_activity_peek_audit(src, cap, &lines);
+        if (pending > 0U) {
+            if (httpd_resp_send_chunk(job->req, src, (ssize_t)pending) ==
+                ESP_OK) {
+                api_add_resp_bytes(call, pending);
+            } else {
+                ok = false;
+            }
+        }
+        jetkvm_memory_policy_control_free(ram_buf);
+    }
+    if (ok) {
+        api_note_audit_detail(call, "audit_export", "jsonl", "ok", 200U,
+                              "Exported audit ledger");
+        (void)httpd_resp_send_chunk(job->req, NULL, 0);
+    } else if (!sent_any) {
+        jetkvm_api_error_t err = make_error(
+            503, -32603, "MicroSD audit storage read failed. Try again.");
+        api_send_error(job->req, NULL, &err, call);
+    } else {
+        api_note_audit_detail(call, "audit_export", "jsonl", "error", 503U,
+                              "Audit export interrupted");
+    }
+    jetkvm_memory_policy_control_free(chunk);
+}
+
+static void copy_json_str(const cJSON *obj, const char *key, char *dst, size_t cap)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsString(item) || item->valuestring == NULL || cap == 0U) {
+        return;
+    }
+    size_t n = strnlen(item->valuestring, cap - 1U);
+    memcpy(dst, item->valuestring, n);
+    dst[n] = '\0';
+}
+
+static void run_display_card(api_job_t *job, api_call_t *call)
+{
+    if (call->identity.role < JETKVM_API_ROLE_CONTROL) {
+        const jetkvm_api_error_t err = make_error(
+            403, -32001, "Control or Admin token required to update the local display.");
+        api_note_audit_detail(call, "display_card", "screen", "denied", 403U,
+                              "Role lacks display control");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+    cJSON *root = cJSON_ParseWithLength(job->body, job->body_size);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        const jetkvm_api_error_t err = make_error(
+            400, -32700, "Send a JSON object describing the desk card.");
+        api_send_error(job->req, NULL, &err, call);
+        return;
+    }
+
+    jetkvm_screen_desk_card_t card = { 0 };
+    copy_json_str(root, "title", card.title, sizeof(card.title));
+    copy_json_str(root, "tag", card.tag, sizeof(card.tag));
+    copy_json_str(root, "value", card.value, sizeof(card.value));
+
+    const cJSON *tone = cJSON_GetObjectItemCaseSensitive(root, "tone");
+    if (cJSON_IsNumber(tone) && tone->valueint >= 1 && tone->valueint <= 5) {
+        card.tone = (uint8_t)tone->valueint;
+    } else {
+        card.tone = 2U;
+    }
+
+    const cJSON *ttl = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
+    if (cJSON_IsNumber(ttl) && ttl->valueint >= 5 && ttl->valueint <= 3600) {
+        card.ttl_sec = (uint16_t)ttl->valueint;
+    } else {
+        card.ttl_sec = 30U;
+    }
+
+    const cJSON *age = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
+    if (cJSON_IsNumber(age) && age->valueint >= 0 && age->valueint <= 604800) {
+        card.age_sec = (uint32_t)age->valueint;
+    }
+
+    const cJSON *activate = cJSON_GetObjectItemCaseSensitive(root, "activate");
+    card.activate = cJSON_IsBool(activate) ? cJSON_IsTrue(activate) : true;
+
+    const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
+    if (cJSON_IsArray(bars)) {
+        int n = cJSON_GetArraySize(bars);
+        if (n > (int)JETKVM_DESK_CARD_BARS_MAX) {
+            n = (int)JETKVM_DESK_CARD_BARS_MAX;
+        }
+        for (int i = 0; i < n; ++i) {
+            const cJSON *b = cJSON_GetArrayItem(bars, i);
+            int v = cJSON_IsNumber(b) ? b->valueint : 0;
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            card.bars[i] = (uint8_t)v;
+        }
+        card.bar_count = (uint8_t)(n > 0 ? n : 0);
+    }
+
+    const cJSON *rows = cJSON_GetObjectItemCaseSensitive(root, "rows");
+    if (cJSON_IsArray(rows)) {
+        int n = cJSON_GetArraySize(rows);
+        if (n > (int)JETKVM_DESK_CARD_ROWS_MAX) {
+            n = (int)JETKVM_DESK_CARD_ROWS_MAX;
+        }
+        uint8_t out_i = 0U;
+        for (int i = 0; i < n; ++i) {
+            const cJSON *pair = cJSON_GetArrayItem(rows, i);
+            if (!cJSON_IsArray(pair) || cJSON_GetArraySize(pair) < 2) {
+                continue;
+            }
+            const cJSON *k = cJSON_GetArrayItem(pair, 0);
+            const cJSON *v = cJSON_GetArrayItem(pair, 1);
+            if (cJSON_IsString(k) && k->valuestring != NULL) {
+                size_t kn = strnlen(k->valuestring, sizeof(card.row_keys[out_i]) - 1U);
+                memcpy(card.row_keys[out_i], k->valuestring, kn);
+                card.row_keys[out_i][kn] = '\0';
+            }
+            if (cJSON_IsString(v) && v->valuestring != NULL) {
+                size_t vn = strnlen(v->valuestring, sizeof(card.row_vals[out_i]) - 1U);
+                memcpy(card.row_vals[out_i], v->valuestring, vn);
+                card.row_vals[out_i][vn] = '\0';
+            }
+            out_i++;
+        }
+        card.row_count = out_i;
+    }
+
+    cJSON_Delete(root);
+    jetkvm_screen_set_desk_card(&card);
+
+    static const char ok_json[] = "{\"ok\":true,\"view\":\"desk_hub\"}";
+    (void)httpd_resp_set_status(job->req, "200 OK");
+    (void)httpd_resp_set_type(job->req, "application/json");
+    (void)httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+    (void)httpd_resp_send(job->req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
+    api_add_resp_bytes(call, sizeof(ok_json) - 1U);
+    api_note_audit_detail(call, "display_card", "screen", "ok", 200U,
+                          "Updated Desk Hub display card");
 }
 
 static void free_job(api_job_t *job)
@@ -624,8 +1111,27 @@ static void run_job(api_job_t *job, api_call_t *call)
     } else {
         call->identity = job->identity;
         call->through_tailscale = job->through_tailscale;
+        memcpy(call->header_agent, job->header_agent,
+               sizeof(call->header_agent));
+        memcpy(call->header_model, job->header_model,
+               sizeof(call->header_model));
+        memcpy(call->header_ua, job->header_ua, sizeof(call->header_ua));
+        memcpy(call->peer_ip, job->peer_ip, sizeof(call->peer_ip));
+        call->activity_seq = 0U;
+        call->start_us = esp_timer_get_time();
+        call->req_bytes = (uint32_t)job->body_size;
+        call->resp_bytes = 0U;
+        call->audit_status = 0U;
+        call->audit_is_input = false;
+        call->audit_outcome[0] = '\0';
+        call->audit_tool[0] = '\0';
+        call->audit_target[0] = '\0';
+        call->audit_action[0] = '\0';
+        const char *kind = job->route == API_ROUTE_MCP ? "mcp" : "api";
+        memcpy(call->audit_kind, kind, strlen(kind) + 1U);
         call->effects = (api_rpc_effects_t) { 0 };
         call->worker_held = false;
+        api_try_hydrate_from_sd();
         switch (job->route) {
         case API_ROUTE_RPC:
             run_rpc(job, call);
@@ -636,10 +1142,67 @@ static void run_job(api_job_t *job, api_call_t *call)
         case API_ROUTE_MCP:
             api_mcp_handle(call, job->req, job->body, job->body_size);
             break;
+        case API_ROUTE_AUDIT_EXPORT:
+            run_audit_export(job, call);
+            break;
+        case API_ROUTE_DISPLAY_CARD:
+            run_display_card(job, call);
+            break;
         }
+        int64_t end_us = esp_timer_get_time();
+        uint32_t dur_ms = end_us > call->start_us ?
+                              (uint32_t)((end_us - call->start_us) / 1000LL) :
+                              0U;
+        uint16_t st = call->audit_status != 0U ? call->audit_status : 200U;
+        const char *outcome = call->audit_outcome[0] != '\0' ?
+                                  call->audit_outcome :
+                                  (st >= 500U ? "busy" :
+                                   (st == 401U || st == 403U || st == 409U ?
+                                        "denied" :
+                                        (st >= 400U ? "error" : "ok")));
+        if (call->activity_seq != 0U) {
+            webrtc_activity_finish_call(
+                call->activity_seq, (uint64_t)(end_us / 1000LL), dur_ms,
+                call->req_bytes, call->resp_bytes, st, outcome,
+                call->audit_tool, call->audit_target, call->audit_action);
+        } else if (call->audit_tool[0] != '\0' || call->audit_action[0] != '\0' ||
+                   strcmp(outcome, "ok") != 0) {
+            webrtc_activity_record_t rec = {
+                .now_ms = (uint64_t)(end_us / 1000LL),
+                .unix_sec = (int64_t)time(NULL),
+                .kind = call->audit_kind,
+                .actor_type = "agent",
+                .outcome = outcome,
+                .status = st,
+                .dur_ms = dur_ms,
+                .req_bytes = call->req_bytes,
+                .resp_bytes = call->resp_bytes,
+                .token_id = call->identity.id,
+                .token_name = call->identity.name,
+                .client = call->identity.client,
+                .role = jetkvm_api_role_name(call->identity.role),
+                .source = call->through_tailscale ? "tailscale" : "lan",
+                .peer = call->peer_ip,
+                .header_agent = call->header_agent,
+                .header_model = call->header_model,
+                .header_ua = call->header_ua,
+                .tool = call->audit_tool,
+                .target = call->audit_target,
+                .action = call->audit_action[0] != '\0' ?
+                              call->audit_action :
+                              (strcmp(outcome, "denied") == 0 ?
+                                   "API call denied" :
+                                   "API call"),
+                .is_input = call->audit_is_input,
+                .in_flight = false,
+            };
+            (void)webrtc_activity_record(&rec, NULL);
+        }
+        api_flush_audit(false);
     }
     (void)httpd_req_async_handler_complete(job->req);
     free_job(job);
+    jetkvm_api_flush_last_used();
     if (call) {
         /* The restart or the deregistration that a reply announced starts
          * only now, with the HTTP response sent. */
@@ -668,6 +1231,7 @@ static void api_task(void *arg)
             run_job(job, call);
             continue;
         }
+        api_flush_audit(true);
         portENTER_CRITICAL(&s_lock);
         bool stop = uxQueueMessagesWaiting(s_queue) == 0;
         if (stop) {
@@ -678,6 +1242,7 @@ static void api_task(void *arg)
             break;
         }
     }
+    jetkvm_api_flush_last_used();
     ESP_LOGI(TAG, "API task ends: stack low mark %u bytes",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     if (call) {
@@ -756,6 +1321,55 @@ static void percent_decode(char *text)
     *out = '\0';
 }
 
+static void copy_optional_header(httpd_req_t *req, const char *name, char *dst,
+                                 size_t dst_cap)
+{
+    if (dst == NULL || dst_cap == 0U || dst[0] != '\0') {
+        return;
+    }
+    char tmp[128];
+    size_t len = httpd_req_get_hdr_value_len(req, name);
+    if (len == 0U || len >= sizeof(tmp)) {
+        return;
+    }
+    if (httpd_req_get_hdr_value_str(req, name, tmp, sizeof(tmp)) == ESP_OK) {
+        size_t n = strnlen(tmp, dst_cap - 1U);
+        memcpy(dst, tmp, n);
+        dst[n] = '\0';
+    }
+}
+
+static void extract_peer_ip(int sockfd, char *dst, size_t dst_cap)
+{
+    if (dst == NULL || dst_cap == 0U) {
+        return;
+    }
+    dst[0] = '\0';
+    if (sockfd < 0) {
+        return;
+    }
+    struct sockaddr_storage addr;
+    socklen_t addr_len = sizeof(addr);
+    if (getpeername(sockfd, (struct sockaddr *)&addr, &addr_len) != 0) {
+        return;
+    }
+    char raw[INET6_ADDRSTRLEN] = { 0 };
+    if (addr.ss_family == AF_INET) {
+        const struct sockaddr_in *in = (const struct sockaddr_in *)&addr;
+        (void)inet_ntop(AF_INET, &in->sin_addr, raw, sizeof(raw));
+    } else if (addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)&addr;
+        (void)inet_ntop(AF_INET6, &in6->sin6_addr, raw, sizeof(raw));
+    }
+    const char *src = strncasecmp(raw, "::ffff:", 7) == 0 ? raw + 7 : raw;
+    size_t n = strlen(src);
+    if (n >= dst_cap) {
+        n = dst_cap - 1U;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static esp_err_t api_handler(httpd_req_t *req)
 {
     if (jetkvm_access_check_host(req) != ESP_OK) {
@@ -775,6 +1389,24 @@ static esp_err_t api_handler(httpd_req_t *req)
     jetkvm_api_identity_t identity;
     jetkvm_api_error_t error;
     if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
+        int sockfd = httpd_req_to_sockfd(req);
+        bool ts = jetkvm_access_socket_through_tailscale(sockfd);
+        char peer[48] = { 0 };
+        char h_agent[49] = { 0 };
+        char h_model[49] = { 0 };
+        char h_ua[65] = { 0 };
+        extract_peer_ip(sockfd, peer, sizeof(peer));
+        copy_optional_header(req, "X-Agent-Name", h_agent, sizeof(h_agent));
+        copy_optional_header(req, "X-JetKVM-Agent", h_agent, sizeof(h_agent));
+        copy_optional_header(req, "X-Agent-Model", h_model, sizeof(h_model));
+        copy_optional_header(req, "X-JetKVM-Model", h_model, sizeof(h_model));
+        copy_optional_header(req, "User-Agent", h_ua, sizeof(h_ua));
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(esp_timer_get_time() / 1000LL), (int64_t)time(NULL),
+            route == API_ROUTE_MCP ? "mcp" : "api", (uint16_t)error.status,
+            ts ? "tailscale" : "lan", peer, h_agent, h_model, h_ua,
+            error.status == 401 ? "Invalid or missing API token" :
+                                  "API access denied");
         api_send_error(req, NULL, &error, NULL);
         return ESP_OK;
     }
@@ -789,8 +1421,26 @@ static esp_err_t api_handler(httpd_req_t *req)
     memset(job, 0, sizeof(*job));
     job->route = route;
     job->identity = identity;
-    job->through_tailscale =
-        jetkvm_access_socket_through_tailscale(httpd_req_to_sockfd(req));
+    int sockfd = httpd_req_to_sockfd(req);
+    job->through_tailscale = jetkvm_access_socket_through_tailscale(sockfd);
+    extract_peer_ip(sockfd, job->peer_ip, sizeof(job->peer_ip));
+    copy_optional_header(req, "X-Agent-Name", job->header_agent,
+                         sizeof(job->header_agent));
+    copy_optional_header(req, "X-MCP-Agent", job->header_agent,
+                         sizeof(job->header_agent));
+    copy_optional_header(req, "X-JetKVM-Agent", job->header_agent,
+                         sizeof(job->header_agent));
+    copy_optional_header(req, "X-Agent-Model", job->header_model,
+                         sizeof(job->header_model));
+    copy_optional_header(req, "X-JetKVM-Model", job->header_model,
+                         sizeof(job->header_model));
+    copy_optional_header(req, "X-Model", job->header_model,
+                         sizeof(job->header_model));
+    copy_optional_header(req, "User-Agent", job->header_ua,
+                         sizeof(job->header_ua));
+    if (req->content_len > 0U) {
+        webrtc_activity_add_api_rx(req->content_len);
+    }
     if (route == API_ROUTE_SCREENSHOT) {
         char query[96];
         if (httpd_req_get_url_query_len(req) >= sizeof(query)) {
@@ -803,6 +1453,9 @@ static esp_err_t api_handler(httpd_req_t *req)
             job->has_region = found == ESP_OK && job->region[0] != '\0';
             percent_decode(job->region);
         }
+    } else if (route == API_ROUTE_AUDIT_EXPORT) {
+        job->body = NULL;
+        job->body_size = 0U;
     } else if (req->content_len == 0 || req->content_len > API_BODY_MAX) {
         error = make_error(
             400, -32700,
@@ -834,9 +1487,13 @@ static esp_err_t api_handler(httpd_req_t *req)
         queued = false;
     }
     if (!queued) {
-        error = make_error(503, -32603,
-                           "The JetKVM is busy with other API calls. Try again.");
-        api_send_error(job->req, NULL, &error, NULL);
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(esp_timer_get_time() / 1000LL), (int64_t)time(NULL),
+            route == API_ROUTE_MCP ? "mcp" : "api", 503U,
+            job->through_tailscale ? "tailscale" : "lan", job->peer_ip,
+            job->header_agent, job->header_model, job->header_ua,
+            "API queue busy (503)");
+        api_send_busy(job->req);
         (void)httpd_req_async_handler_complete(job->req);
         free_job(job);
     }
@@ -858,6 +1515,7 @@ esp_err_t api_server_register(httpd_handle_t server)
         }
     }
     jetkvm_api_set_state_listener(api_state_changed);
+    api_try_hydrate_from_sd();
     const httpd_uri_t routes[] = {
         { .uri = "/api/rpc", .method = HTTP_POST, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_RPC },
@@ -865,6 +1523,10 @@ esp_err_t api_server_register(httpd_handle_t server)
           .user_ctx = (void *)(uintptr_t)API_ROUTE_SCREENSHOT },
         { .uri = "/api/mcp", .method = HTTP_POST, .handler = api_handler,
           .user_ctx = (void *)(uintptr_t)API_ROUTE_MCP },
+        { .uri = "/api/audit.jsonl", .method = HTTP_GET, .handler = api_handler,
+          .user_ctx = (void *)(uintptr_t)API_ROUTE_AUDIT_EXPORT },
+        { .uri = "/api/display/card", .method = HTTP_POST, .handler = api_handler,
+          .user_ctx = (void *)(uintptr_t)API_ROUTE_DISPLAY_CARD },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
         err = httpd_register_uri_handler(server, &routes[i]);

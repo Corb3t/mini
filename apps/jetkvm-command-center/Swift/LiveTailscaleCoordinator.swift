@@ -1,1042 +1,93 @@
 import Foundation
-import Security
 import AppKit
 import WebKit
-
-// MARK: - Keychain & 1Password Reference Token Store
-
-enum KeychainTokenStore {
-    private static let service = "com.corbet.jetkvm.commandcenter.apitoken"
-
-    static func saveToken(_ token: String, for host: String) -> Bool {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let account = host.lowercased()
-        deleteToken(for: account)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
-            return false
-        }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecValueData as String: data
-        ]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
-    }
-
-    static func readToken(for host: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.lowercased(),
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let token = String(data: data, encoding: .utf8),
-              !token.isEmpty else {
-            return nil
-        }
-        return token
-    }
-
-    @discardableResult
-    static func deleteToken(for host: String) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.lowercased()
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
-    }
-
-    static func resolveOnePasswordReference(_ ref: String) async -> Result<String, Error> {
-        await Task.detached(priority: .userInitiated) {
-            let candidates = ["/opt/homebrew/bin/op", "/usr/local/bin/op"]
-            guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-                return .failure(NSError(domain: "1Password", code: 1, userInfo: [NSLocalizedDescriptionKey: "1Password CLI (op) not installed"]))
-            }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: bin)
-            proc.arguments = ["read", "--no-newline", ref]
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = errPipe
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                if proc.terminationStatus == 0 {
-                    let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let val = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if !val.isEmpty { return .success(val) }
-                }
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errMsg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "op read failed"
-                return .failure(NSError(domain: "1Password", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: errMsg]))
-            } catch {
-                return .failure(error)
-            }
-        }.value
-    }
-}
-
-// MARK: - Tailscale Local CLI Discovery
-
-struct DiscoveredTailscaleKVM: Equatable, Sendable {
-    var id: String
-    var defaultName: String
-    var host: String
-    var ip: String
-    var macAddress: String?
-    var model: String
-    var online: Bool
-    var directAddr: String?
-    var relayCode: String?
-    var pairedSSHHost: String
-    var defaultScreen: String
-    var magicDNSSuffix: String
-}
-
-enum TailscaleDiscovery {
-    private struct RawStatus: Decodable {
-        var MagicDNSSuffix: String?
-        var Peer: [String: RawPeer]?
-    }
-
-    private struct RawPeer: Decodable {
-        var HostName: String?
-        var DNSName: String?
-        var OS: String?
-        var TailscaleIPs: [String]?
-        var Online: Bool?
-        var CurAddr: String?
-        var Relay: String?
-    }
-
-    static func extractHardwareMAC(from hostname: String) -> String? {
-        let lower = hostname.lowercased()
-        guard lower.hasPrefix("jetkvm-"), lower.count >= 19 else { return nil }
-        let hexPart = String(lower.dropFirst(7).prefix(12))
-        guard hexPart.count == 12, hexPart.allSatisfy(\.isHexDigit) else { return nil }
-        var pairs: [String] = []
-        var idx = hexPart.startIndex
-        for _ in 0..<6 {
-            let next = hexPart.index(idx, offsetBy: 2)
-            pairs.append(hexPart[idx..<next].uppercased())
-            idx = next
-        }
-        return pairs.joined(separator: ":")
-    }
-
-    static func parseStatusJSON(_ data: Data) throws -> (suffix: String, kvms: [DiscoveredTailscaleKVM]) {
-        let decoded = try JSONDecoder().decode(RawStatus.self, from: data)
-        let suffix = decoded.MagicDNSSuffix ?? "ts.net"
-        let peers = Array((decoded.Peer ?? [:]).values)
-
-        struct NormalizedPeer {
-            var hostName: String
-            var dnsName: String
-            var firstLabel: String
-            var os: String
-            var ipv4: String
-            var online: Bool
-            var curAddr: String
-            var relay: String
-        }
-
-        let normalized: [NormalizedPeer] = peers.compactMap { p in
-            let rawDNS = (p.DNSName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            guard !rawDNS.isEmpty else { return nil }
-            let firstLabel = rawDNS.split(separator: ".").first.map(String.init) ?? rawDNS
-            let ipv4 = (p.TailscaleIPs ?? []).first(where: { !$0.contains(":") }) ?? (p.TailscaleIPs?.first ?? "")
-            return NormalizedPeer(
-                hostName: p.HostName ?? firstLabel,
-                dnsName: rawDNS,
-                firstLabel: firstLabel,
-                os: p.OS ?? "",
-                ipv4: ipv4,
-                online: p.Online ?? false,
-                curAddr: p.CurAddr ?? "",
-                relay: p.Relay ?? ""
-            )
-        }
-
-        var hostByLabel: [String: NormalizedPeer] = [:]
-        for p in normalized {
-            hostByLabel[p.firstLabel.lowercased()] = p
-        }
-
-        var results: [DiscoveredTailscaleKVM] = []
-        for p in normalized {
-            let lowerHost = p.hostName.lowercased()
-            let lowerLabel = p.firstLabel.lowercased()
-            let isKVM = lowerHost.hasPrefix("jetkvm") || lowerLabel.hasSuffix("-kvm") || lowerLabel.hasPrefix("jetkvm")
-            guard isKVM else { continue }
-
-            let baseSlug: String
-            if lowerLabel.hasSuffix("-kvm") {
-                baseSlug = String(lowerLabel.dropLast(4))
-            } else {
-                baseSlug = lowerLabel
-            }
-
-            let paired = hostByLabel[baseSlug]
-            let mac = extractHardwareMAC(from: p.hostName)
-            let isMini = lowerHost.hasPrefix("jetkvm-") || p.os.isEmpty
-
-            let defaultScreen: String
-            let defaultSSH: String
-            let friendlyName: String
-
-            if let paired {
-                friendlyName = paired.hostName
-                let osLower = paired.os.lowercased()
-                let nameLower = paired.hostName.lowercased()
-                if osLower.contains("mac") || osLower.contains("darwin") || nameLower.contains("mac") {
-                    defaultScreen = "mac"
-                    defaultSSH = paired.dnsName
-                } else if nameLower.contains("alexandria") || nameLower.contains("unraid") || nameLower.contains("nas") {
-                    defaultScreen = "unraid"
-                    defaultSSH = "root@\(paired.dnsName)"
-                } else if osLower.contains("windows") {
-                    defaultScreen = "windows"
-                    defaultSSH = paired.dnsName
-                } else if nameLower.contains("pve") || nameLower.contains("proxmox") {
-                    defaultScreen = "server"
-                    defaultSSH = "root@\(paired.dnsName)"
-                } else {
-                    defaultScreen = "linux"
-                    defaultSSH = paired.dnsName
-                }
-            } else {
-                friendlyName = baseSlug
-                    .split(separator: "-")
-                    .map { $0.capitalized }
-                    .joined(separator: " ")
-                if baseSlug.contains("mac") {
-                    defaultScreen = "mac"
-                } else if baseSlug.contains("alexandria") || baseSlug.contains("unraid") || baseSlug.contains("nas") {
-                    defaultScreen = "unraid"
-                } else {
-                    defaultScreen = "linux"
-                }
-                defaultSSH = ""
-            }
-
-            results.append(DiscoveredTailscaleKVM(
-                id: lowerLabel,
-                defaultName: friendlyName.isEmpty ? p.firstLabel : friendlyName,
-                host: p.dnsName,
-                ip: p.ipv4,
-                macAddress: mac,
-                model: isMini ? "JetKVM Mini" : "JetKVM",
-                online: p.online,
-                directAddr: p.curAddr.isEmpty ? nil : p.curAddr,
-                relayCode: p.relay.isEmpty ? nil : p.relay,
-                pairedSSHHost: defaultSSH,
-                defaultScreen: defaultScreen,
-                magicDNSSuffix: suffix
-            ))
-        }
-
-        results.sort { a, b in
-            if a.online != b.online { return a.online && !b.online }
-            return a.defaultName.localizedCaseInsensitiveCompare(b.defaultName) == .orderedAscending
-        }
-        return (suffix, results)
-    }
-
-    static func fetchLiveStatus() async throws -> (suffix: String, kvms: [DiscoveredTailscaleKVM]) {
-        try await Task.detached(priority: .utility) {
-            let candidates = [
-                "/usr/local/bin/tailscale",
-                "/opt/homebrew/bin/tailscale",
-                "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-            ]
-            guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-                throw NSError(domain: "Tailscale", code: 1, userInfo: [NSLocalizedDescriptionKey: "Tailscale CLI not found"])
-            }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: bin)
-            proc.arguments = ["status", "--json"]
-            let out = Pipe()
-            proc.standardOutput = out
-            proc.standardError = Pipe()
-            try proc.run()
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0, !data.isEmpty else {
-                throw NSError(domain: "Tailscale", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "Tailscale status command failed"])
-            }
-            return try parseStatusJSON(data)
-        }.value
-    }
-}
-
-// MARK: - Serialized Per-Device JetKVM Mini Client
-// JetKVM Mini runs one API call at a time with queue depth 2 (docs/api.md).
-// Isolating all HTTP/RPC/MCP traffic for a single device inside one Swift actor prevents 503 queue overflows.
-
-struct LiveDevicePollSnapshot: Sendable {
-    var latencyMs: Int?
-    var videoReady: Bool = false
-    var streamingViewers: Int = 0
-    var resolutionLabel: String?
-    var fps: Int?
-    var guestOS: String?
-    var usbState: String?
-    var firmware: String?
-    var sku: String?
-    var keyboardLayout: String?
-    var lanIP: String?
-    var ipv6Address: String?
-    var networkInterface: String?
-    var deviceID: String?
-    var macAddress: String?
-    var wifiConnected: Bool = false
-    var wifiSSID: String?
-    var wifiRSSI: Int?
-    var wifiHotspotActive: Bool = false
-    var wifiHotspotSSID: String?
-    var wifiHotspotStations: Int = 0
-    var cloudConnected: Bool = false
-    var cloudDomain: String?
-    var displayRotation: String = "270"
-    var backlightBrightness: Int = 35
-    var backlightDimAfter: Int = 0
-    var backlightOffAfter: Int = 0
-    var usbDebuggingActive: Bool = false
-    var tailscaleOnlyEnabled: Bool = false
-    var jigglerEnabled: Bool = false
-    var wolDevices: [LiveWOLDevice] = []
-    var tokenRole: String?
-    var osServicesConnected: Bool = false
-    var osServicesVersion: String?
-    var osServicesVideoActive: Bool = false
-    var osServicesVideoEnabledSetting: Bool = false
-    var osServicesCaptureDisplay: String?
-    var osServicesAvailableDisplays: [String] = []
-    var guestClipboardReady: Bool = false
-    var guestTerminalReady: Bool = false
-    var media: [LiveMediaItem]?
-    var screenshotDataURL: String?
-    var screenshotCapturedAt: Date?
-    var fault: String?
-    var authError: String?
-}
-
-struct LiveActionOutcome: Sendable {
-    var ok: Bool
-    var message: String
-    var updatedScreenshotDataURL: String?
-    var capturedAt: Date?
-}
-
-actor JetKVMDeviceSession {
-    let host: String
-    private var baseURL: URL
-    private let urlSession: URLSession
-    private var cachedTokenHash: Int?
-    private var cachedRole: String?
-    private var cachedFirmware: String?
-    private var cachedSKU: String?
-    private var cachedKeyboardLayout: String?
-    private var cachedLanIP: String?
-    private var cachedIPv6: String?
-    private var cachedInterface: String?
-    private var cachedDeviceID: String?
-    private var cachedMAC: String?
-    private var cachedWifiConnected: Bool = false
-    private var cachedWifiSSID: String?
-    private var cachedWifiRSSI: Int?
-    private var cachedHotspotActive: Bool = false
-    private var cachedHotspotSSID: String?
-    private var cachedHotspotStations: Int = 0
-    private var cachedCloudConnected: Bool = false
-    private var cachedCloudDomain: String?
-    private var cachedDisplayRotation: String = "270"
-    private var cachedBacklightBrightness: Int = 35
-    private var cachedBacklightDimAfter: Int = 0
-    private var cachedBacklightOffAfter: Int = 0
-    private var cachedUsbDebuggingActive: Bool = false
-    private var cachedTailscaleOnly: Bool = false
-    private var cachedJigglerEnabled: Bool = false
-    private var cachedWOLDevices: [LiveWOLDevice] = []
-    private var cachedOsVideoEnabledSetting: Bool = false
-    private var cachedOsCaptureDisplay: String?
-    private var cachedMedia: [LiveMediaItem] = []
-    private var lastMediaRefresh: Date = .distantPast
-
-    init(host: String, explicitBaseURL: URL? = nil) {
-        self.host = host
-        // JetKVM Mini disables local TLS ("tls": false in device_contract.c) and encrypts HTTP inside the WireGuard/Tailscale tunnel.
-        if let explicitBaseURL {
-            self.baseURL = explicitBaseURL
-        } else {
-            self.baseURL = URL(string: "http://\(host)")!
-        }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 11.0
-        cfg.timeoutIntervalForResource = 14.0
-        cfg.httpMaximumConnectionsPerHost = 1
-        self.urlSession = URLSession(configuration: cfg)
-    }
-
-    func currentBaseURLString() -> String {
-        baseURL.absoluteString
-    }
-
-    func invalidateStaticCache() {
-        cachedTokenHash = nil
-        cachedRole = nil
-        lastMediaRefresh = .distantPast
-    }
-
-    func poll(token: String, includeScreenshot: Bool, forceMetadata: Bool = false) async -> LiveDevicePollSnapshot {
-        var snap = LiveDevicePollSnapshot()
-        let tokenHash = token.hashValue
-        if cachedTokenHash != tokenHash {
-            cachedTokenHash = tokenHash
-            cachedRole = nil
-            cachedFirmware = nil
-            cachedSKU = nil
-            cachedKeyboardLayout = nil
-            cachedLanIP = nil
-            cachedIPv6 = nil
-            cachedInterface = nil
-            cachedDeviceID = nil
-            cachedMAC = nil
-            cachedWifiConnected = false
-            cachedWifiSSID = nil
-            cachedWifiRSSI = nil
-            cachedHotspotActive = false
-            cachedHotspotSSID = nil
-            cachedHotspotStations = 0
-            cachedCloudConnected = false
-            cachedCloudDomain = nil
-            cachedDisplayRotation = "270"
-            cachedBacklightBrightness = 35
-            cachedBacklightDimAfter = 0
-            cachedBacklightOffAfter = 0
-            cachedUsbDebuggingActive = false
-            cachedTailscaleOnly = false
-            cachedJigglerEnabled = false
-            cachedWOLDevices = []
-            cachedOsVideoEnabledSetting = false
-            cachedOsCaptureDisplay = nil
-            cachedMedia = []
-            lastMediaRefresh = .distantPast
-        }
-
-        // 1. When screenshots are requested, call GET /api/screenshot first because the Mini auto-sleeps video capture
-        // 30s after idle and wakes capture on /api/screenshot (docs/api.md), ensuring getVideoState reads live dimensions.
-        var screenshotSucceeded = false
-        var screenshotError: RPCWireError?
-        if includeScreenshot {
-            let shotStart = ContinuousClock.now
-            let shotResult = await fetchScreenshot(token: token)
-            let shotElapsed = shotStart.duration(to: ContinuousClock.now)
-            let shotMs = Int(shotElapsed.components.seconds * 1000 + shotElapsed.components.attoseconds / 1_000_000_000_000_000)
-            snap.latencyMs = max(1, shotMs)
-            switch shotResult {
-            case .success(let dataURL):
-                snap.screenshotDataURL = dataURL
-                snap.screenshotCapturedAt = Date()
-                snap.fault = nil
-                screenshotSucceeded = true
-            case .failure(let err):
-                screenshotError = err
-                if err.httpStatus == 401 || err.httpStatus == 403 || err.httpStatus == 0 {
-                    applyError(err, into: &snap)
-                    return snap
-                }
-            }
-        }
-
-        // 2. Fast telemetry call: getVideoState (measures lightweight JSON-RPC RTT)
-        let start = ContinuousClock.now
-        let videoResp = await callRPC(method: "getVideoState", params: nil, token: token)
-        let elapsed = start.duration(to: ContinuousClock.now)
-        let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
-        snap.latencyMs = max(1, ms)
-
-        switch videoResp {
-        case .failure(let err):
-            if !screenshotSucceeded {
-                applyError(err, into: &snap)
-                return snap
-            }
-        case .success(let resultObj):
-            if let dict = resultObj as? [String: Any] {
-                let ready = (dict["ready"] as? Bool) ?? false
-                snap.videoReady = ready || screenshotSucceeded
-                snap.streamingViewers = (dict["streaming"] as? NSNumber)?.intValue ?? 0
-                let w = (dict["width"] as? NSNumber)?.intValue ?? 0
-                let h = (dict["height"] as? NSNumber)?.intValue ?? 0
-                if w > 0 && h > 0 {
-                    snap.resolutionLabel = "\(w) × \(h)"
-                }
-                if let fpsNum = dict["fps"] as? NSNumber, fpsNum.doubleValue > 0 {
-                    snap.fps = Int(fpsNum.doubleValue.rounded())
-                }
-                if let guest = dict["guestClipboard"] as? [String: Any] {
-                    if let os = guest["os"] as? String, os != "unknown" {
-                        snap.guestOS = os
-                    }
-                    let canRead = (guest["read"] as? Bool) ?? false
-                    let canWrite = (guest["write"] as? Bool) ?? false
-                    snap.guestClipboardReady = canRead || canWrite
-                }
-                snap.guestTerminalReady = (dict["guestTerminal"] as? Bool) ?? false
-                if let osObj = dict["osServices"] as? [String: Any] {
-                    snap.osServicesConnected = (osObj["connected"] as? Bool) ?? false
-                    snap.osServicesVideoActive = (osObj["video"] as? Bool) ?? false
-                    if let sender = osObj["sender"] as? [String: Any] {
-                        snap.osServicesVersion = sender["version"] as? String
-                        if let displays = sender["displays"] as? [String] {
-                            snap.osServicesAvailableDisplays = displays
-                        }
-                    }
-                }
-                if !ready && !screenshotSucceeded {
-                    snap.fault = "No HDMI"
-                }
-            }
-        }
-
-        if !screenshotSucceeded, let screenshotError {
-            applyError(screenshotError, into: &snap)
-        }
-
-        // 3. USB state (View role)
-        if case .success(let usbVal) = await callRPC(method: "getUSBState", params: nil, token: token),
-           let usbStr = usbVal as? String {
-            snap.usbState = usbStr
-        }
-
-        // 4. Static / periodic metadata (role via /api/mcp tools/list, firmware, layout, TF card storage)
-        let needsMeta = forceMetadata || cachedRole == nil || Date().timeIntervalSince(lastMediaRefresh) > 15
-        if needsMeta {
-            if cachedRole == nil {
-                cachedRole = await detectTokenRole(token: token)
-            }
-            if cachedFirmware == nil {
-                if case .success(let verVal) = await callRPC(method: "getLocalVersion", params: nil, token: token),
-                   let dict = verVal as? [String: Any] {
-                    cachedFirmware = (dict["appVersion"] as? String) ?? (dict["systemVersion"] as? String)
-                    cachedSKU = dict["sku"] as? String
-                }
-            }
-            if cachedDeviceID == nil {
-                if case .success(let idVal) = await callRPC(method: "getDeviceID", params: nil, token: token),
-                   let idStr = idVal as? String {
-                    cachedDeviceID = idStr
-                }
-            }
-            if cachedKeyboardLayout == nil {
-                if case .success(let layVal) = await callRPC(method: "getKeyboardLayout", params: nil, token: token),
-                   let layStr = layVal as? String {
-                    cachedKeyboardLayout = layStr
-                }
-            }
-            if case .success(let jigVal) = await callRPC(method: "getJigglerState", params: nil, token: token),
-               let jigBool = jigVal as? Bool {
-                cachedJigglerEnabled = jigBool
-            }
-            if cachedRole == "Control" || cachedRole == "Admin" {
-                if case .success(let wolVal) = await callRPC(method: "getWakeOnLanDevices", params: nil, token: token),
-                   let wolArr = wolVal as? [[String: Any]] {
-                    cachedWOLDevices = wolArr.compactMap { item in
-                        guard let name = item["name"] as? String,
-                              let mac = item["macAddress"] as? String else { return nil }
-                        return LiveWOLDevice(name: name, macAddress: mac, broadcastIP: item["broadcastIP"] as? String)
-                    }
-                }
-            }
-            if cachedRole == "Admin" {
-                if case .success(let netVal) = await callRPC(method: "getNetworkState", params: nil, token: token),
-                   let dict = netVal as? [String: Any] {
-                    let ipv4 = (dict["ipv4_address"] as? String)
-                        ?? (dict["ipv4_addresses"] as? [String])?.first
-                        ?? (dict["ipv4"] as? String)
-                    if let ipv4, !ipv4.isEmpty {
-                        cachedLanIP = ipv4
-                    }
-                    if let v6Arr = dict["ipv6_addresses"] as? [[String: Any]],
-                       let v6 = v6Arr.first?["address"] as? String, !v6.isEmpty {
-                        cachedIPv6 = v6
-                    } else {
-                        cachedIPv6 = nil
-                    }
-                    if let iface = dict["interface_name"] as? String, !iface.isEmpty {
-                        cachedInterface = iface
-                    }
-                    if let mac = dict["mac_address"] as? String, !mac.isEmpty {
-                        cachedMAC = mac.uppercased()
-                    }
-                }
-                if cachedSKU == "jetkvm-mini-wireless" {
-                    if case .success(let wifiVal) = await callRPC(method: "getWifiSettings", params: nil, token: token),
-                       let wDict = wifiVal as? [String: Any] {
-                        cachedWifiConnected = (wDict["connected"] as? Bool) ?? false
-                        cachedWifiSSID = wDict["ssid"] as? String
-                        cachedWifiRSSI = (wDict["rssi"] as? NSNumber)?.intValue
-                    }
-                    if case .success(let apVal) = await callRPC(method: "getWifiAccessPoint", params: nil, token: token),
-                       let apDict = apVal as? [String: Any] {
-                        let enabled = (apDict["enabled"] as? Bool) ?? false
-                        let active = (apDict["active"] as? Bool) ?? false
-                        cachedHotspotActive = enabled && active
-                        cachedHotspotSSID = apDict["ssid"] as? String
-                        cachedHotspotStations = (apDict["stations"] as? NSNumber)?.intValue ?? 0
-                    }
-                }
-                if case .success(let cloudVal) = await callRPC(method: "getCloudState", params: nil, token: token),
-                   let cDict = cloudVal as? [String: Any] {
-                    cachedCloudConnected = (cDict["connected"] as? Bool) ?? false
-                    cachedCloudDomain = cDict["url"] as? String
-                }
-                if case .success(let rotVal) = await callRPC(method: "getDisplayRotation", params: nil, token: token),
-                   let rDict = rotVal as? [String: Any],
-                   let rot = rDict["rotation"] as? String {
-                    cachedDisplayRotation = rot
-                }
-                if case .success(let blVal) = await callRPC(method: "getBacklightSettings", params: nil, token: token),
-                   let bDict = blVal as? [String: Any] {
-                    cachedBacklightBrightness = (bDict["max_brightness"] as? NSNumber)?.intValue ?? 35
-                    cachedBacklightDimAfter = (bDict["dim_after"] as? NSNumber)?.intValue ?? 0
-                    cachedBacklightOffAfter = (bDict["off_after"] as? NSNumber)?.intValue ?? 0
-                }
-                if case .success(let dbgVal) = await callRPC(method: "getUsbDebuggingState", params: nil, token: token),
-                   let dDict = dbgVal as? [String: Any] {
-                    cachedUsbDebuggingActive = (dDict["active"] as? Bool) ?? ((dDict["enabled"] as? Bool) ?? false)
-                }
-                if case .success(let tsVal) = await callRPC(method: "getTailscaleOnlyAccess", params: nil, token: token),
-                   let tDict = tsVal as? [String: Any] {
-                    cachedTailscaleOnly = (tDict["enabled"] as? Bool) ?? false
-                }
-                if snap.osServicesConnected,
-                   case .success(let osSetVal) = await callRPC(method: "getOsServicesSettings", params: nil, token: token),
-                   let osDict = osSetVal as? [String: Any] {
-                    cachedOsVideoEnabledSetting = (osDict["video_enabled"] as? Bool) ?? false
-                    cachedOsCaptureDisplay = osDict["capture_display"] as? String
-                }
-            }
-            cachedMedia = await fetchStorageMedia(token: token)
-            lastMediaRefresh = Date()
-        }
-
-        snap.tokenRole = cachedRole
-        snap.firmware = cachedFirmware
-        snap.sku = cachedSKU
-        snap.deviceID = cachedDeviceID
-        snap.keyboardLayout = cachedKeyboardLayout
-        snap.lanIP = cachedLanIP
-        snap.ipv6Address = cachedIPv6
-        snap.networkInterface = cachedInterface
-        snap.macAddress = cachedMAC
-        snap.wifiConnected = cachedWifiConnected
-        snap.wifiSSID = cachedWifiSSID
-        snap.wifiRSSI = cachedWifiRSSI
-        snap.wifiHotspotActive = cachedHotspotActive
-        snap.wifiHotspotSSID = cachedHotspotSSID
-        snap.wifiHotspotStations = cachedHotspotStations
-        snap.cloudConnected = cachedCloudConnected
-        snap.cloudDomain = cachedCloudDomain
-        snap.displayRotation = cachedDisplayRotation
-        snap.backlightBrightness = cachedBacklightBrightness
-        snap.backlightDimAfter = cachedBacklightDimAfter
-        snap.backlightOffAfter = cachedBacklightOffAfter
-        snap.usbDebuggingActive = cachedUsbDebuggingActive
-        snap.tailscaleOnlyEnabled = cachedTailscaleOnly
-        snap.jigglerEnabled = cachedJigglerEnabled
-        snap.wolDevices = cachedWOLDevices
-        snap.osServicesVideoEnabledSetting = cachedOsVideoEnabledSetting
-        snap.osServicesCaptureDisplay = cachedOsCaptureDisplay
-        snap.media = cachedMedia
-
-        return snap
-    }
-
-    func pressShortcut(keys: String, token: String) async -> LiveActionOutcome {
-        await callMCPInputTool(name: "press_key", arguments: ["keys": keys], token: token)
-    }
-
-    func typeText(_ text: String, token: String) async -> LiveActionOutcome {
-        await callMCPInputTool(name: "type_text", arguments: ["text": text], token: token)
-    }
-
-    func wakeHost(token: String) async -> LiveActionOutcome {
-        let res = await callMCPInputTool(name: "power", arguments: ["action": "wake"], token: token)
-        if res.ok { return res }
-        switch await callRPC(method: "wakeHost", params: nil, token: token) {
-        case .success:
-            return LiveActionOutcome(ok: true, message: "Sent USB wake signal", updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func toggleStorageMedia(filename: String, mount: Bool, token: String) async -> LiveActionOutcome {
-        let result: Result<Any, RPCWireError>
-        if mount {
-            let lower = filename.lowercased()
-            let mode = lower.hasSuffix(".iso") ? "CDROM" : "Disk"
-            // rpc_virtual_media.c requires mountWithStorage params to have exactly 2 fields: filename and mode.
-            result = await callRPC(method: "mountWithStorage", params: ["filename": filename, "mode": mode], token: token)
-        } else {
-            result = await callRPC(method: "unmountImage", params: nil, token: token)
-        }
-        lastMediaRefresh = .distantPast
-        switch result {
-        case .success:
-            return LiveActionOutcome(ok: true, message: (mount ? "Mounted " : "Ejected ") + filename, updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func updatePhysicalDisplayRotation(rotation: String, token: String) async -> LiveActionOutcome {
-        // rpc_display_settings.c requires double-nested params: {"params": {"rotation": "0"|"90"|"180"|"270"}}.
-        switch await callRPC(method: "setDisplayRotation", params: ["params": ["rotation": rotation]], token: token) {
-        case .success:
-            cachedDisplayRotation = rotation
-            lastMediaRefresh = .distantPast
-            return LiveActionOutcome(ok: true, message: "Rotated physical display to \(rotation)°", updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func updatePhysicalBacklight(maxBrightness: Int, token: String) async -> LiveActionOutcome {
-        let clamped = max(0, min(255, maxBrightness))
-        let inner: [String: Any] = [
-            "max_brightness": clamped,
-            "dim_after": cachedBacklightDimAfter,
-            "off_after": cachedBacklightOffAfter
-        ]
-        switch await callRPC(method: "setBacklightSettings", params: ["params": inner], token: token) {
-        case .success:
-            cachedBacklightBrightness = clamped
-            lastMediaRefresh = .distantPast
-            let label = clamped == 0 ? "Turned off physical display backlight" : "Set physical display brightness to \(clamped)/255"
-            return LiveActionOutcome(ok: true, message: label, updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func setJiggler(enabled: Bool, token: String) async -> LiveActionOutcome {
-        switch await callRPC(method: "setJigglerState", params: ["enabled": enabled], token: token) {
-        case .success:
-            cachedJigglerEnabled = enabled
-            lastMediaRefresh = .distantPast
-            return LiveActionOutcome(ok: true, message: enabled ? "Enabled USB mouse jiggler" : "Disabled USB mouse jiggler", updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func sendWakeOnLan(macAddress: String, broadcastIP: String?, token: String) async -> LiveActionOutcome {
-        var params: [String: Any] = ["macAddress": macAddress]
-        if let broadcastIP, !broadcastIP.isEmpty {
-            params["broadcastIP"] = broadcastIP
-        }
-        switch await callRPC(method: "sendWOLMagicPacket", params: params, token: token) {
-        case .success:
-            return LiveActionOutcome(ok: true, message: "Sent Wake-on-LAN magic packet to \(macAddress)", updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func fetchRegionScreenshotDataURL(x: Int, y: Int, width: Int, height: Int, token: String) async -> (ok: Bool, dataURLOrError: String) {
-        var comps = URLComponents(url: baseURL.appendingPathComponent("api/screenshot"), resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "region", value: "\(max(0, x)),\(max(0, y)),\(max(32, width)),\(max(32, height))")]
-        var req = URLRequest(url: comps.url!)
-        req.httpMethod = "GET"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        do {
-            let (data, resp) = try await urlSession.data(for: req)
-            let status = (resp as? HTTPURLResponse)?.statusCode ?? 200
-            if status == 200 && data.count > 4 && data[0] == 0xFF && data[1] == 0xD8 {
-                return (true, "data:image/jpeg;base64,\(data.base64EncodedString())")
-            }
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let errObj = json?["error"] as? [String: Any]
-            let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
-            return (false, msg)
-        } catch {
-            return (false, error.localizedDescription)
-        }
-    }
-
-    func clickRemoteScreen(x: Int, y: Int, rightClick: Bool, doubleClick: Bool, token: String) async -> LiveActionOutcome {
-        var args: [String: Any] = [
-            "x": max(0, x),
-            "y": max(0, y),
-            "button": rightClick ? "right" : "left"
-        ]
-        if doubleClick { args["double"] = true }
-        return await callMCPInputTool(name: "click", arguments: args, token: token)
-    }
-
-    func updateOsServicesVideo(displayId: String?, enabled: Bool, token: String) async -> LiveActionOutcome {
-        var settings: [String: Any] = ["video_enabled": enabled]
-        if let displayId, !displayId.isEmpty {
-            settings["capture_display"] = displayId
-        }
-        lastMediaRefresh = .distantPast
-        switch await callRPC(method: "setOsServicesSettings", params: ["settings": settings], token: token) {
-        case .success:
-            cachedOsVideoEnabledSetting = enabled
-            if let displayId, !displayId.isEmpty { cachedOsCaptureDisplay = displayId }
-            let msg = enabled ? "OS Services capture set to Display \(displayId ?? "default")" : "Switched video source to physical HDMI"
-            return LiveActionOutcome(ok: true, message: msg, updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func executeGuestTerminal(input: String, token: String) async -> LiveActionOutcome {
-        await callMCPInputTool(name: "terminal", arguments: ["input": input], token: token)
-    }
-
-    func pushGuestClipboard(text: String, token: String) async -> LiveActionOutcome {
-        switch await callRPC(method: "guestClipboardSet", params: ["text": text], token: token) {
-        case .success(let obj):
-            let status = (obj as? [String: Any])?["status"] as? String ?? "ok"
-            if status == "ok" {
-                return LiveActionOutcome(ok: true, message: "Copied \(text.count) chars to host clipboard via OS Services", updatedScreenshotDataURL: nil, capturedAt: nil)
-            }
-            return LiveActionOutcome(ok: false, message: "Host clipboard returned \(status)", updatedScreenshotDataURL: nil, capturedAt: nil)
-        case .failure(let err):
-            return LiveActionOutcome(ok: false, message: err.userMessage, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-
-    func pullGuestClipboard(token: String) async -> (ok: Bool, value: String) {
-        switch await callRPC(method: "guestClipboardGet", params: nil, token: token) {
-        case .success(let obj):
-            guard let dict = obj as? [String: Any],
-                  (dict["status"] as? String) == "ok",
-                  let text = dict["text"] as? String else {
-                let st = (obj as? [String: Any])?["status"] as? String ?? "empty"
-                return (false, "Host clipboard is \(st)")
-            }
-            return (true, text)
-        case .failure(let err):
-            return (false, err.userMessage)
-        }
-    }
-
-    // MARK: - Internal Wire Helpers
-
-    private struct RPCWireError: Error {
-        var httpStatus: Int
-        var rpcCode: Int?
-        var userMessage: String
-    }
-
-    private func applyError(_ err: RPCWireError, into snap: inout LiveDevicePollSnapshot) {
-        if err.httpStatus == 401 || err.rpcCode == -32001 {
-            snap.fault = "Token invalid"
-            snap.authError = err.userMessage
-        } else if err.httpStatus == 403 || err.rpcCode == -32004 || err.rpcCode == -32002 {
-            snap.fault = "API off"
-            snap.authError = err.userMessage
-        } else if err.httpStatus == 503 {
-            let lower = err.userMessage.lowercased()
-            if lower.contains("busy") || lower.contains("wait") || lower.contains("place") {
-                snap.fault = "Busy"
-            } else {
-                snap.fault = "No HDMI"
-            }
-        } else if err.httpStatus == 0 {
-            snap.fault = "Offline"
-        } else {
-            snap.fault = "No HDMI"
-        }
-    }
-
-    private func callRPC(method: String, params: [String: Any]?, token: String) async -> Result<Any, RPCWireError> {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/rpc"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        var body: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": method]
-        if let params { body["params"] = params }
-        guard let encoded = try? JSONSerialization.data(withJSONObject: body) else {
-            return .failure(RPCWireError(httpStatus: 400, rpcCode: -32700, userMessage: "Invalid request encoding"))
-        }
-        req.httpBody = encoded
-
-        do {
-            let (data, resp) = try await urlSession.data(for: req)
-            let status = (resp as? HTTPURLResponse)?.statusCode ?? 200
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            if let errObj = json?["error"] as? [String: Any] {
-                let code = (errObj["code"] as? NSNumber)?.intValue
-                let msg = (errObj["data"] as? String) ?? (errObj["message"] as? String) ?? "HTTP \(status)"
-                return .failure(RPCWireError(httpStatus: status, rpcCode: code, userMessage: msg))
-            }
-            if status >= 400 {
-                return .failure(RPCWireError(httpStatus: status, rpcCode: nil, userMessage: "HTTP \(status)"))
-            }
-            return .success(json?["result"] ?? NSNull())
-        } catch {
-            return .failure(RPCWireError(httpStatus: 0, rpcCode: nil, userMessage: error.localizedDescription))
-        }
-    }
-
-    private func detectTokenRole(token: String) async -> String? {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/mcp"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let body: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/list"]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-
-        guard let (data, resp) = try? await urlSession.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let result = json["result"] as? [String: Any],
-              let tools = result["tools"] as? [[String: Any]] else {
-            return nil
-        }
-        let names = Set(tools.compactMap { $0["name"] as? String })
-        if names.contains("call_method") { return "Admin" }
-        if names.contains("press_key") { return "Control" }
-        if names.contains("screenshot") { return "View" }
-        return nil
-    }
-
-    private func fetchStorageMedia(token: String) async -> [LiveMediaItem] {
-        var mountedFilename: String?
-        if case .success(let vmVal) = await callRPC(method: "getVirtualMediaState", params: nil, token: token),
-           let vmDict = vmVal as? [String: Any] {
-            mountedFilename = (vmDict["filename"] as? String) ?? (vmDict["url"] as? String)
-        }
-
-        guard case .success(let listVal) = await callRPC(method: "listStorageFiles", params: nil, token: token),
-              let dict = listVal as? [String: Any],
-              let files = dict["files"] as? [[String: Any]] else {
-            if let mountedFilename {
-                return [LiveMediaItem(id: mountedFilename, filename: mountedFilename, size: "Mounted", source: "Virtual Media", mounted: true)]
-            }
-            return []
-        }
-
-        return files.compactMap { f in
-            guard let name = f["filename"] as? String else { return nil }
-            let bytes = (f["size"] as? NSNumber)?.int64Value ?? 0
-            let sizeStr = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-            return LiveMediaItem(
-                id: name,
-                filename: name,
-                size: sizeStr,
-                source: "TF Card",
-                mounted: mountedFilename == name
-            )
-        }
-    }
-
-    private func fetchScreenshot(token: String) async -> Result<String, RPCWireError> {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/screenshot"))
-        req.httpMethod = "GET"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        do {
-            let (data, resp) = try await urlSession.data(for: req)
-            let status = (resp as? HTTPURLResponse)?.statusCode ?? 200
-            let mime = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-            if status == 200 && (mime.contains("image/jpeg") || (data.count > 4 && data[0] == 0xFF && data[1] == 0xD8)) {
-                return .success("data:image/jpeg;base64,\(data.base64EncodedString())")
-            }
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let errObj = json?["error"] as? [String: Any]
-            let code = (errObj?["code"] as? NSNumber)?.intValue
-            let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
-            return .failure(RPCWireError(httpStatus: status, rpcCode: code, userMessage: msg))
-        } catch {
-            return .failure(RPCWireError(httpStatus: 0, rpcCode: nil, userMessage: error.localizedDescription))
-        }
-    }
-
-    private func callMCPInputTool(name: String, arguments: [String: Any], token: String) async -> LiveActionOutcome {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/mcp"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let body: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": ["name": name, "arguments": arguments]
-        ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-
-        do {
-            let (data, resp) = try await urlSession.data(for: req)
-            let status = (resp as? HTTPURLResponse)?.statusCode ?? 200
-            guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                return LiveActionOutcome(ok: false, message: "HTTP \(status)", updatedScreenshotDataURL: nil, capturedAt: nil)
-            }
-            if let errObj = json["error"] as? [String: Any] {
-                let msg = (errObj["message"] as? String) ?? "HTTP \(status)"
-                return LiveActionOutcome(ok: false, message: msg, updatedScreenshotDataURL: nil, capturedAt: nil)
-            }
-            guard let result = json["result"] as? [String: Any] else {
-                return LiveActionOutcome(ok: false, message: "Empty response", updatedScreenshotDataURL: nil, capturedAt: nil)
-            }
-            let isError = (result["isError"] as? Bool) ?? false
-            let content = (result["content"] as? [[String: Any]]) ?? []
-            let textPart = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
-            var shotURL: String?
-            if let imgPart = content.first(where: { ($0["type"] as? String) == "image" }),
-               let b64 = imgPart["data"] as? String, !b64.isEmpty {
-                shotURL = "data:image/jpeg;base64,\(b64)"
-            }
-            if isError {
-                return LiveActionOutcome(ok: false, message: textPart ?? "Action refused by JetKVM", updatedScreenshotDataURL: nil, capturedAt: nil)
-            }
-            return LiveActionOutcome(
-                ok: true,
-                message: textPart ?? "Completed",
-                updatedScreenshotDataURL: shotURL,
-                capturedAt: shotURL != nil ? Date() : nil
-            )
-        } catch {
-            return LiveActionOutcome(ok: false, message: error.localizedDescription, updatedScreenshotDataURL: nil, capturedAt: nil)
-        }
-    }
-}
-
-// MARK: - Live Native WebRTC Window (Direct Interactive Session to JetKVM Mini)
 
 @MainActor
 final class LiveWebRTCWindowManager {
     static let shared = LiveWebRTCWindowManager()
-    private var windows: [String: NSWindow] = [:]
+
+    @MainActor
+    private final class SessionEntry: NSObject, WKNavigationDelegate, NSWindowDelegate {
+        let id: String
+        let allowedHost: String
+        let allowedPort: Int?
+        let allowedScheme: String
+        let window: NSWindow
+        let webView: WKWebView
+        var onClose: ((String) -> Void)?
+
+        init(id: String, allowedHost: String, allowedPort: Int?, allowedScheme: String, window: NSWindow, webView: WKWebView) {
+            self.id = id
+            self.allowedHost = allowedHost.lowercased()
+            self.allowedPort = allowedPort
+            self.allowedScheme = allowedScheme.lowercased()
+            self.window = window
+            self.webView = webView
+            super.init()
+            self.webView.navigationDelegate = self
+            self.window.delegate = self
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url,
+                  let scheme = url.scheme?.lowercased() else {
+                decisionHandler(.cancel)
+                return
+            }
+            if scheme == "about" || scheme == "blob" || scheme == "data" {
+                decisionHandler(.allow)
+                return
+            }
+            guard scheme == "http" || scheme == "https" else {
+                decisionHandler(.cancel)
+                return
+            }
+            let targetHost = url.host?.lowercased() ?? ""
+            if targetHost == allowedHost && url.port == allowedPort {
+                let secureEnough = scheme == "https" || (scheme == "http" && allowedScheme == "http" && JetKVMHostValidator.isTrustedTailscaleHost(targetHost))
+                decisionHandler(secureEnough ? .allow : .cancel)
+            } else {
+                if navigationAction.navigationType == .linkActivated {
+                    NSWorkspace.shared.open(url)
+                }
+                decisionHandler(.cancel)
+            }
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            webView.stopLoading()
+            webView.loadHTMLString("", baseURL: nil)
+            webView.navigationDelegate = nil
+            window.contentView = nil
+            window.delegate = nil
+            onClose?(id)
+        }
+    }
+
+    private var entries: [String: SessionEntry] = [:]
 
     func openInteractiveSession(id: String, name: String, baseURLString: String) {
-        guard let url = URL(string: baseURLString) else { return }
-        if let existing = windows[id], existing.isVisible {
-            existing.makeKeyAndOrderFront(nil)
+        guard let url = URL(string: baseURLString),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host,
+              (scheme == "https" || (scheme == "http" && JetKVMHostValidator.isTrustedTailscaleHost(host))) else {
+            return
+        }
+
+        if let existing = entries[id] {
+            existing.window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
             return
         }
+
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = .nonPersistent()
         cfg.mediaTypesRequiringUserActionForPlayback = []
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1180, height: 740), configuration: cfg)
-        wv.load(URLRequest(url: url))
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
@@ -1044,104 +95,251 @@ final class LiveWebRTCWindowManager {
             backing: .buffered,
             defer: false
         )
-        win.title = "\(name) — Live JetKVM WebRTC (\(url.host ?? baseURLString))"
+        win.title = "\(name) · Live JetKVM WebRTC (\(host))"
         win.contentView = wv
         win.minSize = NSSize(width: 720, height: 480)
         win.center()
         win.isReleasedWhenClosed = false
+
+        let entry = SessionEntry(id: id, allowedHost: host, allowedPort: url.port, allowedScheme: scheme, window: win, webView: wv)
+        entry.onClose = { [weak self] closedId in
+            self?.entries.removeValue(forKey: closedId)
+        }
+        entries[id] = entry
+
+        wv.load(URLRequest(url: url))
         win.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        windows[id] = win
     }
 }
 
-// MARK: - MainActor Live Fleet Coordinator
+struct LiveRefreshSummary: Sendable {
+    var refreshedShots: Int = 0
+    var sleepingOrNoHDMI: Int = 0
+    var authErrors: Int = 0
+    var missingTokens: Int = 0
+    var offlineCount: Int = 0
+    var tailscaleError: String?
+
+    var userNotice: String {
+        if let tailscaleError, refreshedShots == 0 && sleepingOrNoHDMI == 0 && authErrors == 0 && missingTokens == 0 {
+            return tailscaleError
+        }
+        if refreshedShots > 0 {
+            if sleepingOrNoHDMI > 0 {
+                return "Refreshed \(refreshedShots) live snapshot\(refreshedShots == 1 ? "" : "s") · \(sleepingOrNoHDMI) without HDMI"
+            }
+            return "Refreshed \(refreshedShots) live snapshot\(refreshedShots == 1 ? "" : "s")"
+        }
+        if authErrors > 0 {
+            return "API token rejected or unavailable — review Settings"
+        }
+        if sleepingOrNoHDMI > 0 {
+            return "Tailscale telemetry updated · no active HDMI/OS display frame (\(sleepingOrNoHDMI) idle)"
+        }
+        if missingTokens > 0 {
+            return "Tailscale refreshed — connect an API token in Settings to capture screens"
+        }
+        if offlineCount > 0 {
+            return "Discovered KVMs are currently offline in Tailscale"
+        }
+        return "Tailscale scan complete — no JetKVM devices found"
+    }
+}
 
 @MainActor
 final class LiveFleetCoordinator: ObservableObject {
     static let shared = LiveFleetCoordinator()
+
+    @MainActor
+    private struct WeakWindowBox {
+        weak var window: NSWindow?
+        var isActivelyVisible: Bool {
+            guard let win = window else { return false }
+            return win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+        }
+    }
+
+    private struct CachedOpSecret {
+        var token: String
+        var expiresAt: Date
+    }
+
+    private enum TokenResolveError: Error {
+        case notConfigured
+        case failed(String)
+    }
 
     private let overridesDefaultsKey = "com.corbet.jetkvm.commandcenter.deviceOverrides"
     private let manualDefaultsKey = "com.corbet.jetkvm.commandcenter.manualDevices"
 
     @Published private(set) var devices: [LiveDeviceUIModel] = []
     @Published private(set) var tailnetSuffix: String = "ts.net"
+    @Published private(set) var tailscaleError: String?
+    @Published private(set) var liveAuditEvents: [LiveAuditEvent] = []
     @Published var isLiveModeActive: Bool = false
     @Published var isPollingPaused: Bool = false
 
     private var discovered: [DiscoveredTailscaleKVM] = []
     private var manualEntries: [ManualLiveDeviceEntry] = []
     private var overrides: [String: LiveDeviceOverride] = [:]
-    private var resolvedOpTokens: [String: String] = [:]
+    private var keychainKnownHosts: [String: Bool] = [:]
+    private var resolvedOpTokens: [String: CachedOpSecret] = [:]
     private var pollSnapshots: [String: LiveDevicePollSnapshot] = [:]
+    private var mutationEpoch: [String: UInt64] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
-    private var listeners: [UUID: (([LiveDeviceUIModel], String) -> Void)] = [:]
-    private var pollTask: Task<Void, Never>?
-    private var inFlightRefreshTask: Task<Void, Never>?
-    private var visibleSurfaceCount = 0
+    private struct InFlightDeviceRefresh {
+        let runID: UUID
+        let task: Task<LiveRefreshSummary, Never>
+        let includeScreenshots: Bool
+        let forceMetadata: Bool
+        let startEpoch: UInt64
+    }
 
-    private var keyWindowObserver: NSObjectProtocol?
+    private struct InFlightFleetRefresh {
+        let runID: UUID
+        let task: Task<LiveRefreshSummary, Never>
+        let includeScreenshots: Bool
+        let forceMetadata: Bool
+        let startEpochSum: UInt64
+    }
+
+    private var listeners: [UUID: (([LiveDeviceUIModel], String, String?, [LiveAuditEvent]) -> Void)] = [:]
+    private var visibilityListeners: [UUID: ((Bool) -> Void)] = [:]
+    private var pollTask: Task<Void, Never>?
+    private var inFlightRefreshTask: InFlightFleetRefresh?
+    private var inFlightDeviceRefreshes: [String: InFlightDeviceRefresh] = [:]
+    private var popoverVisible = false
+    private var trackedWindows: [WeakWindowBox] = []
+    private var occlusionObserver: NSObjectProtocol?
+    private var screenSleepObserver: NSObjectProtocol?
 
     private init() {
         loadPersistedConfig()
-        keyWindowObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didBecomeKeyNotification,
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let win = note.object as? NSWindow, win.frame.height >= 200 else { return }
+            guard let win = note.object as? NSWindow else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.isLiveModeActive, !self.isPollingPaused else { return }
-                await self.refreshNow(includeScreenshots: true, forceMetadata: false)
+                guard let self else { return }
+                let nowVisible = self.hasActivelyVisibleSurface()
+                self.broadcastVisibility(nowVisible)
+                guard self.isLiveModeActive, !self.isPollingPaused else { return }
+                if self.trackedWindows.contains(where: { $0.window === win && $0.isActivelyVisible }) {
+                    _ = await self.refreshNow(includeScreenshots: true, forceMetadata: false)
+                }
+            }
+        }
+        screenSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.resolvedOpTokens.removeAll()
             }
         }
     }
 
-    func addListener(_ handler: @escaping ([LiveDeviceUIModel], String) -> Void) -> UUID {
+    func registerCommandCenterWindow(_ window: NSWindow) {
+        trackedWindows.removeAll(where: { $0.window == nil || $0.window === window })
+        trackedWindows.append(WeakWindowBox(window: window))
+        broadcastVisibility(hasActivelyVisibleSurface())
+    }
+
+    func unregisterCommandCenterWindow(_ window: NSWindow) {
+        trackedWindows.removeAll(where: { $0.window == nil || $0.window === window })
+        broadcastVisibility(hasActivelyVisibleSurface())
+    }
+
+    func setPopoverVisible(_ visible: Bool) {
+        guard popoverVisible != visible else { return }
+        popoverVisible = visible
+        let active = hasActivelyVisibleSurface()
+        broadcastVisibility(active)
+        if visible && isLiveModeActive && !isPollingPaused {
+            Task { _ = await refreshNow(includeScreenshots: true, forceMetadata: false) }
+        }
+    }
+
+    func hasActivelyVisibleSurface() -> Bool {
+        trackedWindows.removeAll(where: { $0.window == nil })
+        return popoverVisible || trackedWindows.contains(where: \.isActivelyVisible)
+    }
+
+    func addVisibilityListener(_ handler: @escaping (Bool) -> Void) -> UUID {
+        let id = UUID()
+        visibilityListeners[id] = handler
+        handler(hasActivelyVisibleSurface())
+        return id
+    }
+
+    private func broadcastVisibility(_ visible: Bool) {
+        for fn in visibilityListeners.values {
+            fn(visible)
+        }
+    }
+
+    func addListener(_ handler: @escaping ([LiveDeviceUIModel], String, String?, [LiveAuditEvent]) -> Void) -> UUID {
         let id = UUID()
         listeners[id] = handler
-        if !devices.isEmpty {
-            handler(devices, tailnetSuffix)
+        if !devices.isEmpty || tailscaleError != nil {
+            handler(devices, tailnetSuffix, tailscaleError, liveAuditEvents)
         }
         return id
     }
 
     func removeListener(_ id: UUID) {
         listeners.removeValue(forKey: id)
-    }
-
-    func setSurfaceVisible(_ visible: Bool) {
-        if visible {
-            visibleSurfaceCount += 1
-            if isLiveModeActive && !isPollingPaused {
-                Task { await refreshNow(includeScreenshots: true, forceMetadata: false) }
-            }
-        } else {
-            visibleSurfaceCount = max(0, visibleSurfaceCount - 1)
-        }
+        visibilityListeners.removeValue(forKey: id)
     }
 
     func activateLiveMode() {
         isLiveModeActive = true
         ensurePollLoopRunning()
-        Task { await refreshNow(includeScreenshots: true, forceMetadata: true) }
+        let shouldCapture = hasActivelyVisibleSurface() && !isPollingPaused
+        Task { _ = await refreshNow(includeScreenshots: shouldCapture, forceMetadata: true) }
     }
 
     func deactivateLiveMode() {
         isLiveModeActive = false
+        resolvedOpTokens.removeAll()
     }
 
     func setPollingPaused(_ paused: Bool) {
         isPollingPaused = paused
-        if !paused && isLiveModeActive {
-            Task { await refreshNow(includeScreenshots: true, forceMetadata: false) }
+        if !paused && isLiveModeActive && hasActivelyVisibleSurface() {
+            Task { _ = await refreshNow(includeScreenshots: true, forceMetadata: false) }
         }
     }
 
     func cycleLCDPage(deviceId: String) {
-        lcdPages[deviceId] = ((lcdPages[deviceId] ?? 0) + 1) % 3
+        lcdPages[deviceId] = ((lcdPages[deviceId] ?? 0) + 1) % 4
         rebuildProjectedModels()
+    }
+
+    func setLCDPage(deviceId: String, page: Int) {
+        lcdPages[deviceId] = max(0, min(3, page))
+        rebuildProjectedModels()
+    }
+
+    private func bumpEpoch(for deviceId: String) -> UInt64 {
+        let next = (mutationEpoch[deviceId] ?? 0) &+ 1
+        mutationEpoch[deviceId] = next
+        return next
+    }
+
+    private func keychainHasTokenCached(for host: String) -> Bool {
+        let key = host.lowercased()
+        if let cached = keychainKnownHosts[key] {
+            return cached
+        }
+        let exists = KeychainTokenStore.hasToken(for: key)
+        keychainKnownHosts[key] = exists
+        return exists
     }
 
     func saveDeviceSettings(
@@ -1151,35 +349,58 @@ final class LiveFleetCoordinator: ObservableObject {
         screen: String?,
         model: String?,
         rawTokenOrOpRef: String?
-    ) async -> String {
+    ) async -> (ok: Bool, message: String) {
         guard let current = devices.first(where: { $0.id == deviceId }) else {
-            return "Device not found"
+            return (false, "Device not found")
         }
+
+        let trimmedSSH = ssh?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let t = trimmedSSH, !t.isEmpty, JetKVMHostValidator.buildSSHURL(t) == nil {
+            return (false, "Invalid SSH target — expected user@hostname or hostname")
+        }
+        let tokenInput = rawTokenOrOpRef?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let tok = tokenInput, !tok.isEmpty, tok.hasPrefix("op://"), !JetKVMHostValidator.isValidOnePasswordRef(tok) {
+            return (false, "Invalid 1Password reference — expected op://vault/item/field")
+        }
+
+        _ = bumpEpoch(for: deviceId)
         var ov = overrides[deviceId] ?? LiveDeviceOverride()
-        if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { ov.name = name.trimmingCharacters(in: .whitespaces) }
-        if let ssh { ov.ssh = ssh.trimmingCharacters(in: .whitespaces) }
+        if let name {
+            let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            ov.name = t.isEmpty ? nil : t
+        }
+        if let t = trimmedSSH {
+            ov.ssh = t.isEmpty ? nil : t
+        }
         if let screen, !screen.isEmpty { ov.screen = screen }
         if let model, !model.isEmpty { ov.model = model }
 
-        var statusNote = "Saved settings for \(ov.name ?? current.name)"
+        let displayLabel = ov.name ?? current.name
+        var statusNote = "Saved settings for \(displayLabel)"
+        var tokenOK = true
 
-        if let tokenInput = rawTokenOrOpRef?.trimmingCharacters(in: .whitespacesAndNewlines), !tokenInput.isEmpty {
-            if tokenInput.hasPrefix("op://") {
-                ov.opTokenRef = tokenInput
+        if let tok = tokenInput, !tok.isEmpty {
+            let hostKey = current.host.lowercased()
+            if tok.hasPrefix("op://") {
+                ov.opTokenRef = tok
                 KeychainTokenStore.deleteToken(for: current.host)
-                switch await KeychainTokenStore.resolveOnePasswordReference(tokenInput) {
+                keychainKnownHosts[hostKey] = false
+                switch await KeychainTokenStore.resolveOnePasswordReference(tok) {
                 case .success(let resolved):
-                    resolvedOpTokens[current.host.lowercased()] = resolved
-                    statusNote = "Connected 1Password token reference for \(ov.name ?? current.name)"
+                    resolvedOpTokens[hostKey] = CachedOpSecret(token: resolved, expiresAt: Date().addingTimeInterval(300))
+                    statusNote = "Connected 1Password token reference for \(displayLabel)"
                 case .failure(let err):
-                    statusNote = "Saved op:// ref, but op read failed: \(err.localizedDescription)"
+                    tokenOK = false
+                    statusNote = "1Password read failed: \(err.localizedDescription)"
                 }
             } else {
                 ov.opTokenRef = nil
-                resolvedOpTokens.removeValue(forKey: current.host.lowercased())
-                if KeychainTokenStore.saveToken(tokenInput, for: current.host) {
-                    statusNote = "API token saved to macOS Keychain for \(ov.name ?? current.name)"
+                resolvedOpTokens.removeValue(forKey: hostKey)
+                if KeychainTokenStore.saveToken(tok, for: current.host) {
+                    keychainKnownHosts[hostKey] = true
+                    statusNote = "API token saved to macOS Keychain for \(displayLabel)"
                 } else {
+                    tokenOK = false
                     statusNote = "Keychain write failed for \(current.host)"
                 }
             }
@@ -1191,14 +412,17 @@ final class LiveFleetCoordinator: ObservableObject {
         overrides[deviceId] = ov
         persistConfig()
         rebuildProjectedModels()
-        await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
-        return statusNote
+        _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
+        return (tokenOK, statusNote)
     }
 
     func clearDeviceToken(deviceId: String) async -> String {
         guard let current = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        _ = bumpEpoch(for: deviceId)
+        let hostKey = current.host.lowercased()
         KeychainTokenStore.deleteToken(for: current.host)
-        resolvedOpTokens.removeValue(forKey: current.host.lowercased())
+        keychainKnownHosts[hostKey] = false
+        resolvedOpTokens.removeValue(forKey: hostKey)
         var ov = overrides[deviceId] ?? LiveDeviceOverride()
         ov.opTokenRef = nil
         overrides[deviceId] = ov
@@ -1211,223 +435,533 @@ final class LiveFleetCoordinator: ObservableObject {
         return "Removed API token from Keychain for \(current.name)"
     }
 
-    func addManualDevice(name: String, hostOrURL: String, screen: String, model: String, ssh: String, token: String?) async -> String {
-        var cleanedHost = hostOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let parsed = URL(string: cleanedHost), let h = parsed.host {
-            cleanedHost = parsed.port != nil ? "\(h):\(parsed.port!)" : h
+    func addManualDevice(name: String, hostOrURL: String, screen: String, model: String, ssh: String, token: String?) async -> (ok: Bool, message: String) {
+        guard let parsed = JetKVMHostValidator.parseEndpoint(hostOrURL),
+              let baseURL = JetKVMHostValidator.buildBaseURL(for: parsed) else {
+            return (false, "Invalid endpoint — enter a valid Tailscale hostname/IP or https://host")
         }
-        cleanedHost = cleanedHost.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !cleanedHost.isEmpty else { return "Enter a valid Tailscale hostname or IP" }
+        if baseURL.scheme == "http" && !JetKVMHostValidator.isTrustedTailscaleHost(parsed.host) {
+            return (false, "Refused cleartext http:// outside Tailscale — use a Tailscale address or https://")
+        }
+        let trimmedSSH = ssh.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSSH.isEmpty && JetKVMHostValidator.buildSSHURL(trimmedSSH) == nil {
+            return (false, "Invalid SSH target — expected user@hostname or hostname")
+        }
+        let trimmedTok = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedTok.isEmpty && trimmedTok.hasPrefix("op://") && !JetKVMHostValidator.isValidOnePasswordRef(trimmedTok) {
+            return (false, "Invalid 1Password reference — expected op://vault/item/field")
+        }
 
-        let slug = cleanedHost.split(separator: ".").first.map(String.init)?.lowercased() ?? UUID().uuidString
+        let canonicalHost = parsed.canonicalAuthority
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if parsed.port == nil,
+           let discoveredPeer = discovered.first(where: {
+               $0.host.caseInsensitiveCompare(canonicalHost) == .orderedSame
+                   || $0.ip.caseInsensitiveCompare(parsed.host) == .orderedSame
+           }) {
+            return await saveDeviceSettings(
+                deviceId: discoveredPeer.id,
+                name: cleanName.isEmpty ? nil : cleanName,
+                ssh: trimmedSSH.isEmpty ? nil : trimmedSSH,
+                screen: screen,
+                model: model,
+                rawTokenOrOpRef: trimmedTok.isEmpty ? nil : trimmedTok
+            )
+        }
+
+        let slug: String
+        if let existingManual = manualEntries.first(where: { $0.host.caseInsensitiveCompare(canonicalHost) == .orderedSame }) {
+            slug = existingManual.id
+        } else {
+            let normalizedChars = canonicalHost.lowercased().map { ch -> Character in
+                (ch.isLetter || ch.isNumber) ? ch : "-"
+            }
+            let collapsed = String(normalizedChars)
+                .split(separator: "-", omittingEmptySubsequences: true)
+                .joined(separator: "-")
+            let baseSlug = "manual-" + (collapsed.isEmpty ? "kvm" : collapsed)
+            let reservedIDs = Set(discovered.map(\.id) + manualEntries.map(\.id))
+            var candidate = baseSlug
+            var suffixNum = 2
+            while reservedIDs.contains(candidate) {
+                candidate = "\(baseSlug)-\(suffixNum)"
+                suffixNum += 1
+            }
+            slug = candidate
+        }
+
         let entry = ManualLiveDeviceEntry(
             id: slug,
-            name: name.isEmpty ? slug : name,
-            host: cleanedHost,
-            ip: cleanedHost,
+            name: cleanName.isEmpty ? canonicalHost : cleanName,
+            host: canonicalHost,
+            ip: parsed.host,
             screen: screen,
             model: model,
-            ssh: ssh
+            ssh: trimmedSSH
         )
-        manualEntries.removeAll(where: { $0.id == slug || $0.host.caseInsensitiveCompare(cleanedHost) == .orderedSame })
+        _ = bumpEpoch(for: slug)
+        manualEntries.removeAll(where: { $0.host.caseInsensitiveCompare(canonicalHost) == .orderedSame })
         manualEntries.append(entry)
-        if let token = token?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-            if token.hasPrefix("op://") {
+
+        if !trimmedTok.isEmpty {
+            let hostKey = canonicalHost.lowercased()
+            if trimmedTok.hasPrefix("op://") {
                 var ov = overrides[slug] ?? LiveDeviceOverride()
-                ov.opTokenRef = token
+                ov.opTokenRef = trimmedTok
                 overrides[slug] = ov
-            } else {
-                _ = KeychainTokenStore.saveToken(token, for: cleanedHost)
+            } else if KeychainTokenStore.saveToken(trimmedTok, for: canonicalHost) {
+                keychainKnownHosts[hostKey] = true
             }
         }
         persistConfig()
         rebuildProjectedModels()
-        await refreshNow(onlyDeviceId: slug, includeScreenshots: true, forceMetadata: true)
-        return "Added \(entry.name) (\(cleanedHost))"
+        _ = await refreshNow(onlyDeviceId: slug, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
+        return (true, "Added \(entry.name) (\(canonicalHost))")
     }
 
-    func performShortcut(deviceId: String, label: String, keys: String) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
+    func removeManualDevice(deviceId: String) async -> (ok: Bool, message: String) {
+        guard let idx = manualEntries.firstIndex(where: { $0.id == deviceId }) else {
+            return (false, "Only manually added endpoints can be removed")
         }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.pressShortcut(keys: keys, token: token)
-        if let shot = outcome.updatedScreenshotDataURL {
-            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
-            snap.screenshotDataURL = shot
-            snap.screenshotCapturedAt = outcome.capturedAt ?? Date()
-            snap.fault = nil
-            pollSnapshots[deviceId] = snap
-            rebuildProjectedModels()
-        } else if outcome.ok {
-            Task { await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: false) }
-        }
-        return outcome.ok ? "Sent \(label) to \(dev.name)" : "\(dev.name): \(outcome.message)"
+        let removed = manualEntries.remove(at: idx)
+        _ = bumpEpoch(for: deviceId)
+        KeychainTokenStore.deleteToken(for: removed.host)
+        keychainKnownHosts.removeValue(forKey: removed.host.lowercased())
+        resolvedOpTokens.removeValue(forKey: removed.host.lowercased())
+        overrides.removeValue(forKey: deviceId)
+        pollSnapshots.removeValue(forKey: deviceId)
+        sessions.removeValue(forKey: removed.host)
+        persistConfig()
+        rebuildProjectedModels()
+        return (true, "Removed manual KVM \(removed.name)")
     }
 
-    func performTypeText(deviceId: String, text: String) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
+    private func applyActionOutcome(_ outcome: LiveActionOutcome, for deviceId: String) {
+        var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+        var touched = false
+        if outcome.personControlLocked {
+            snap.personControlUntil = Date().addingTimeInterval(5.0)
+            touched = true
         }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.typeText(text, token: token)
         if let shot = outcome.updatedScreenshotDataURL {
-            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
             snap.screenshotDataURL = shot
-            snap.screenshotCapturedAt = outcome.capturedAt ?? Date()
-            snap.fault = nil
-            pollSnapshots[deviceId] = snap
-            rebuildProjectedModels()
-        }
-        return outcome.ok ? "Typed \(text.count) characters on \(dev.name)" : "\(dev.name): \(outcome.message)"
-    }
-
-    func performWake(deviceId: String) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
-        }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.wakeHost(token: token)
-        if let shot = outcome.updatedScreenshotDataURL {
-            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
-            snap.screenshotDataURL = shot
+            if let w = outcome.screenshotWidth { snap.screenshotWidth = w }
+            if let h = outcome.screenshotHeight { snap.screenshotHeight = h }
             snap.screenshotCapturedAt = outcome.capturedAt ?? Date()
             snap.videoReady = true
             snap.fault = nil
+            touched = true
+        }
+        if touched {
+            pollSnapshots[deviceId] = snap
+            rebuildProjectedModels()
+        }
+    }
+
+    private struct TokenRequirementError: Error {
+        let message: String
+    }
+
+    private func requireToken(for dev: LiveDeviceUIModel) async -> Result<String, TokenRequirementError> {
+        switch await activeToken(for: dev.host, deviceId: dev.id) {
+        case .success(let tok):
+            return .success(tok)
+        case .failure(.notConfigured):
+            return .failure(TokenRequirementError(message: "Configure an API token in Settings first"))
+        case .failure(.failed(let msg)):
+            return .failure(TokenRequirementError(message: msg))
+        }
+    }
+
+    func performShortcut(deviceId: String, label: String, keys: String) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.pressShortcut(keys: keys, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        if outcome.ok && outcome.updatedScreenshotDataURL == nil {
+            Task { _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: false) }
+        }
+        return (outcome.ok, outcome.ok ? "Sent \(label) to \(dev.name)" : "\(dev.name): \(outcome.message)")
+    }
+
+    func performReleaseKeys(deviceId: String) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.releaseAllKeys(token: token)
+        if outcome.ok {
+            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            snap.heldKeyCount = 0
+            snap.heldModifiersMask = 0
             pollSnapshots[deviceId] = snap
             rebuildProjectedModels()
         } else {
-            Task {
-                try? await Task.sleep(for: .milliseconds(900))
-                await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: false)
-            }
+            applyActionOutcome(outcome, for: deviceId)
         }
-        return outcome.ok ? "Sent USB wake pulse to \(dev.name)" : "\(dev.name): \(outcome.message)"
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
     }
 
-    func performToggleMedia(deviceId: String, filename: String, mount: Bool) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
-        }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.toggleStorageMedia(filename: filename, mount: mount, token: token)
-        await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
-        return outcome.message
-    }
-
-    func performSetPhysicalRotation(deviceId: String, rotation: String) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure an Admin API token in Settings first"
-        }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.updatePhysicalDisplayRotation(rotation: rotation, token: token)
-        await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
-        return "\(dev.name): \(outcome.message)"
-    }
-
-    func performSetPhysicalBacklight(deviceId: String, brightness: Int) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure an Admin API token in Settings first"
-        }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.updatePhysicalBacklight(maxBrightness: brightness, token: token)
-        await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
-        return "\(dev.name): \(outcome.message)"
-    }
-
-    func performSetJiggler(deviceId: String, enabled: Bool) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
-        }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.setJiggler(enabled: enabled, token: token)
-        await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
-        return "\(dev.name): \(outcome.message)"
-    }
-
-    func performSendWOL(deviceId: String, macAddress: String, broadcastIP: String?) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
-        }
-        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.sendWakeOnLan(macAddress: macAddress, broadcastIP: broadcastIP, token: token)
-        return "\(dev.name): \(outcome.message)"
-    }
-
-    func performRegionZoom(deviceId: String, x: Int, y: Int, width: Int, height: Int) async -> (ok: Bool, dataURLOrError: String) {
+    func performTypeText(deviceId: String, text: String) async -> (ok: Bool, message: String) {
         guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return (false, "API token required")
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
         }
+        _ = bumpEpoch(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        return await session.fetchRegionScreenshotDataURL(x: x, y: y, width: width, height: height, token: token)
+        let outcome = await session.typeText(text, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        return (outcome.ok, outcome.ok ? "Typed \(text.count) characters on \(dev.name)" : "\(dev.name): \(outcome.message)")
     }
 
-    func performRemoteClick(deviceId: String, x: Int, y: Int, rightClick: Bool, doubleClick: Bool) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
+    func performWake(deviceId: String) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
         }
+        _ = bumpEpoch(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.clickRemoteScreen(x: x, y: y, rightClick: rightClick, doubleClick: doubleClick, token: token)
-        if let shot = outcome.updatedScreenshotDataURL {
-            var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
-            snap.screenshotDataURL = shot
-            snap.screenshotCapturedAt = outcome.capturedAt ?? Date()
-            snap.fault = nil
+        let outcome = await session.wakeHost(token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        if outcome.updatedScreenshotDataURL == nil && outcome.ok {
+            try? await Task.sleep(for: .milliseconds(900))
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: false)
+        }
+        return (outcome.ok, outcome.ok ? "Sent USB wake pulse to \(dev.name)" : "\(dev.name): \(outcome.message)")
+    }
+
+    func performToggleMedia(deviceId: String, filename: String, mount: Bool) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        if var snap = pollSnapshots[deviceId], let existing = snap.media {
+            snap.media = existing.map { m in
+                var copy = m
+                copy.mounted = m.filename == filename ? mount : false
+                return copy
+            }
             pollSnapshots[deviceId] = snap
             rebuildProjectedModels()
         }
-        return outcome.ok ? "Clicked (\(x), \(y)) on \(dev.name)" : "\(dev.name): \(outcome.message)"
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.toggleStorageMedia(filename: filename, mount: mount, token: token)
+        _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
+        return (outcome.ok, outcome.message)
     }
 
-    func performSetOsServicesDisplay(deviceId: String, displayId: String?, enabled: Bool) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure an Admin API token in Settings first"
+    func performSetPhysicalRotation(deviceId: String, rotation: String) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
         }
+        _ = bumpEpoch(for: deviceId)
+        let previous = pollSnapshots[deviceId]?.displayRotation
+        var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+        snap.displayRotation = rotation
+        pollSnapshots[deviceId] = snap
+        rebuildProjectedModels()
+
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.updatePhysicalDisplayRotation(rotation: rotation, token: token)
+        if !outcome.ok {
+            var revert = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            revert.displayRotation = previous
+            pollSnapshots[deviceId] = revert
+            rebuildProjectedModels()
+        }
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
+    }
+
+    func performSetPhysicalBacklight(deviceId: String, brightness: Int) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let previous = pollSnapshots[deviceId]?.backlightBrightness
+        var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+        snap.backlightBrightness = max(0, min(255, brightness))
+        pollSnapshots[deviceId] = snap
+        rebuildProjectedModels()
+
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.updatePhysicalBacklight(maxBrightness: brightness, token: token)
+        if !outcome.ok {
+            var revert = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            revert.backlightBrightness = previous
+            pollSnapshots[deviceId] = revert
+            rebuildProjectedModels()
+        }
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
+    }
+
+    func performSetJiggler(deviceId: String, enabled: Bool) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let previous = pollSnapshots[deviceId]?.jigglerEnabled ?? false
+        var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+        snap.jigglerEnabled = enabled
+        pollSnapshots[deviceId] = snap
+        rebuildProjectedModels()
+
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.setJiggler(enabled: enabled, token: token)
+        if !outcome.ok {
+            var revert = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            revert.jigglerEnabled = previous
+            pollSnapshots[deviceId] = revert
+            rebuildProjectedModels()
+        }
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
+    }
+
+    func performSetForce1080p60(deviceId: String, enabled: Bool) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let previous = pollSnapshots[deviceId]?.force1080p60Enabled
+        var snap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+        snap.force1080p60Enabled = enabled
+        pollSnapshots[deviceId] = snap
+        rebuildProjectedModels()
+
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.setForce1080p60(enabled: enabled, token: token)
+        if outcome.ok {
+            try? await Task.sleep(for: .milliseconds(600))
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
+        } else {
+            var revert = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
+            revert.force1080p60Enabled = previous
+            pollSnapshots[deviceId] = revert
+            rebuildProjectedModels()
+        }
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
+    }
+
+    func performSendWOL(deviceId: String, macAddress: String, broadcastIP: String?) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.sendWakeOnLan(macAddress: macAddress, broadcastIP: broadcastIP, token: token)
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
+    }
+
+    func performRegionZoom(
+        deviceId: String,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        maxWidth: Int?,
+        maxHeight: Int?
+    ) async -> (ok: Bool, dataURLOrError: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        return await session.fetchRegionScreenshotDataURL(
+            x: x,
+            y: y,
+            width: width,
+            height: height,
+            maxWidth: maxWidth ?? dev.screenshotWidth,
+            maxHeight: maxHeight ?? dev.screenshotHeight,
+            token: token
+        )
+    }
+
+    func performRemoteClick(deviceId: String, x: Int, y: Int, rightClick: Bool, doubleClick: Bool) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.clickRemoteScreen(x: x, y: y, rightClick: rightClick, doubleClick: doubleClick, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        let verb = doubleClick ? "Double-clicked" : (rightClick ? "Right-clicked" : "Clicked")
+        return (outcome.ok, outcome.ok ? "\(verb) (\(x), \(y)) on \(dev.name)" : "\(dev.name): \(outcome.message)")
+    }
+
+    func performRemoteDrag(deviceId: String, x1: Int, y1: Int, x2: Int, y2: Int) async -> String {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return err.message
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.dragRemoteScreen(x1: x1, y1: y1, x2: x2, y2: y2, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        return outcome.ok ? "Dragged on \(dev.name)" : "\(dev.name): \(outcome.message)"
+    }
+
+    func performRemoteScroll(deviceId: String, x: Int, y: Int, dx: Int, dy: Int) async -> String {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return err.message
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let outcome = await session.scrollRemoteScreen(x: x, y: y, dx: dx, dy: dy, token: token)
+        applyActionOutcome(outcome, for: deviceId)
+        return outcome.ok ? "" : "\(dev.name): \(outcome.message)"
+    }
+
+    func performLoadCategory(deviceId: String, category: String) async -> String? {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return nil }
+        let token: String?
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure: token = nil
+        }
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        var payload = await session.loadSettingsCategory(category: category, token: token)
+        payload["id"] = deviceId
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return json
+    }
+
+    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String) async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, nil, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (nil, nil, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let res = await session.invokeAllowedRPC(method: method, params: params, token: token)
+        if res.ok && res.isWrite && method != "reboot" && method != "factoryReset" {
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
+        }
+        let replyObj: [String: Any] = [
+            "id": deviceId,
+            "method": method,
+            "ok": res.ok,
+            "result": res.result ?? NSNull(),
+            "error": res.ok ? NSNull() : res.message
+        ]
+        let rpcJSON = (try? JSONSerialization.data(withJSONObject: replyObj)).flatMap { String(data: $0, encoding: .utf8) }
+        var settingsJSON: String?
+        if res.ok && !refreshCategory.isEmpty && method != "reboot" && method != "factoryReset" {
+            settingsJSON = await performLoadCategory(deviceId: deviceId, category: refreshCategory)
+        }
+        let note = !res.ok ? "\(dev.name): \(res.message)" : (res.isWrite && !label.isEmpty ? "\(dev.name): \(label)" : "")
+        return (rpcJSON, settingsJSON, note)
+    }
+
+    func performLocalAuth(deviceId: String, op: String, mode: String, password: String, oldPassword: String, newPassword: String) async -> (authJSON: String?, notice: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, "Device not found") }
+        _ = bumpEpoch(for: deviceId)
+        let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+        let out = await session.manageLocalAuth(op: op, mode: mode, password: password, oldPassword: oldPassword, newPassword: newPassword)
+        let ok = (out["ok"] as? Bool) ?? false
+        let msg = (out["message"] as? String) ?? ""
+        var authJSON: String?
+        if let state = out["localAuth"] {
+            let env: [String: Any] = ["id": deviceId, "state": state]
+            authJSON = (try? JSONSerialization.data(withJSONObject: env)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let note = (op == "status" && ok) ? "" : "\(dev.name): \(msg)"
+        return (authJSON, note)
+    }
+
+    func performSetOsServicesDisplay(deviceId: String, displayId: String?, enabled: Bool) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
+        }
+        _ = bumpEpoch(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
         if outcome.ok {
             try? await Task.sleep(for: .milliseconds(700))
-            await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
         }
-        return "\(dev.name): \(outcome.message)"
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
     }
 
     func performGuestTerminal(deviceId: String, command: String) async -> (ok: Bool, output: String) {
         guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return (false, "API token required")
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
         }
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let payload = command.isEmpty ? "" : (command.hasSuffix("\n") ? command : command + "\n")
         let outcome = await session.executeGuestTerminal(input: payload, token: token)
+        applyActionOutcome(outcome, for: deviceId)
         return (outcome.ok, outcome.message)
     }
 
-    func performPushGuestClipboard(deviceId: String, text: String) async -> String {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return "Device not found" }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return "Configure a Control API token in Settings first"
+    func performPushGuestClipboard(deviceId: String, text: String) async -> (ok: Bool, message: String) {
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
         }
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.pushGuestClipboard(text: text, token: token)
-        return "\(dev.name): \(outcome.message)"
+        return (outcome.ok, "\(dev.name): \(outcome.message)")
     }
 
     func performPullGuestClipboard(deviceId: String) async -> (ok: Bool, textOrError: String) {
         guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
-        guard let token = await activeToken(for: dev.host, deviceId: deviceId) else {
-            return (false, "Configure a Control API token in Settings first")
+        let token: String
+        switch await requireToken(for: dev) {
+        case .success(let t): token = t
+        case .failure(let err): return (false, err.message)
         }
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let res = await session.pullGuestClipboard(token: token)
@@ -1441,10 +975,14 @@ final class LiveFleetCoordinator: ObservableObject {
     }
 
     func openBrowserWebUI(deviceId: String, path: String = "") {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return }
-        let cleanPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
-        let target = cleanPath.isEmpty ? dev.baseURL : "\(dev.baseURL)/\(cleanPath)"
-        if let url = URL(string: target) {
+        guard let dev = devices.first(where: { $0.id == deviceId }),
+              let base = URL(string: dev.baseURL),
+              let scheme = base.scheme?.lowercased(),
+              let host = base.host,
+              (scheme == "https" || (scheme == "http" && JetKVMHostValidator.isTrustedTailscaleHost(host))) else { return }
+        let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let url = cleanPath.isEmpty ? base : base.appendingPathComponent(cleanPath)
+        if let urlScheme = url.scheme?.lowercased(), urlScheme == "http" || urlScheme == "https" {
             NSWorkspace.shared.open(url)
         }
     }
@@ -1455,17 +993,11 @@ final class LiveFleetCoordinator: ObservableObject {
     }
 
     func launchSSHInTerminal(sshTarget: String) -> Bool {
-        let trimmed = sshTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_@:")
-        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
-        if let sshURL = URL(string: "ssh://\(trimmed)"), NSWorkspace.shared.open(sshURL) {
-            return true
+        guard let sshURL = JetKVMHostValidator.buildSSHURL(sshTarget) else {
+            return false
         }
-        return false
+        return NSWorkspace.shared.open(sshURL)
     }
-
-    // MARK: - Discovery & Polling Loop
 
     private func ensurePollLoopRunning() {
         guard pollTask == nil else { return }
@@ -1476,79 +1008,179 @@ final class LiveFleetCoordinator: ObservableObject {
                 guard let self else { return }
                 if !self.isLiveModeActive { continue }
                 tick += 1
-                let surfaceOpen = NSApp.windows.contains(where: { $0.isVisible && $0.frame.height >= 200 })
-                if surfaceOpen && !self.isPollingPaused {
-                    await self.refreshNow(includeScreenshots: true, forceMetadata: tick % 6 == 0)
+                if self.hasActivelyVisibleSurface() && !self.isPollingPaused {
+                    _ = await self.refreshNow(includeScreenshots: true, forceMetadata: tick % 14 == 0)
                 } else if tick % 4 == 0 {
-                    // Closed menu bar: update zero-frame Tailscale online state only so the menu bar badge stays accurate.
                     await self.refreshTailscaleOnly()
-                } else {
-                    self.rebuildProjectedModels()
                 }
             }
         }
     }
 
     func refreshTailscaleOnly() async {
-        if let (suffix, found) = try? await TailscaleDiscovery.fetchLiveStatus() {
+        do {
+            let (suffix, found) = try await TailscaleDiscovery.fetchLiveStatus()
+            let changed = self.tailnetSuffix != suffix || self.discovered != found || self.tailscaleError != nil
             self.tailnetSuffix = suffix
             self.discovered = found
-            rebuildProjectedModels()
+            self.tailscaleError = nil
+            if changed {
+                rebuildProjectedModels()
+            }
+        } catch {
+            if self.tailscaleError != error.localizedDescription {
+                self.tailscaleError = error.localizedDescription
+                rebuildProjectedModels()
+            }
         }
     }
 
-    func refreshNow(onlyDeviceId: String? = nil, includeScreenshots: Bool = true, forceMetadata: Bool = false) async {
-        if let existing = inFlightRefreshTask, onlyDeviceId == nil {
-            await existing.value
-            return
+    @discardableResult
+    func refreshNow(onlyDeviceId: String? = nil, includeScreenshots: Bool = true, forceMetadata: Bool = false) async -> LiveRefreshSummary {
+        if let devId = onlyDeviceId {
+            while let existing = inFlightDeviceRefreshes[devId] {
+                let res = await existing.task.value
+                if inFlightDeviceRefreshes[devId]?.runID == existing.runID {
+                    inFlightDeviceRefreshes.removeValue(forKey: devId)
+                }
+                let needsUpgrade = (includeScreenshots && !existing.includeScreenshots)
+                    || (forceMetadata && !existing.forceMetadata)
+                    || ((mutationEpoch[devId] ?? 0) != existing.startEpoch)
+                if !needsUpgrade {
+                    return res
+                }
+            }
+            let runID = UUID()
+            let startEpoch = mutationEpoch[devId] ?? 0
+            let task = Task { @MainActor in
+                await self.performRefreshBody(onlyDeviceId: devId, includeScreenshots: includeScreenshots, forceMetadata: forceMetadata)
+            }
+            inFlightDeviceRefreshes[devId] = InFlightDeviceRefresh(
+                runID: runID,
+                task: task,
+                includeScreenshots: includeScreenshots,
+                forceMetadata: forceMetadata,
+                startEpoch: startEpoch
+            )
+            let res = await task.value
+            if inFlightDeviceRefreshes[devId]?.runID == runID {
+                inFlightDeviceRefreshes.removeValue(forKey: devId)
+            }
+            return res
         }
+
+        while let existing = inFlightRefreshTask {
+            let summary = await existing.task.value
+            if inFlightRefreshTask?.runID == existing.runID {
+                inFlightRefreshTask = nil
+            }
+            let currentSum = mutationEpoch.values.reduce(0, &+)
+            let needsUpgrade = (includeScreenshots && !existing.includeScreenshots)
+                || (forceMetadata && !existing.forceMetadata)
+                || (currentSum != existing.startEpochSum)
+            if !needsUpgrade {
+                return summary
+            }
+        }
+        let runID = UUID()
+        let startSum = mutationEpoch.values.reduce(0, &+)
         let task = Task { @MainActor in
-            await self.performRefreshBody(onlyDeviceId: onlyDeviceId, includeScreenshots: includeScreenshots, forceMetadata: forceMetadata)
+            await self.performRefreshBody(onlyDeviceId: nil, includeScreenshots: includeScreenshots, forceMetadata: forceMetadata)
         }
-        if onlyDeviceId == nil {
-            inFlightRefreshTask = task
-        }
-        await task.value
-        if onlyDeviceId == nil {
+        inFlightRefreshTask = InFlightFleetRefresh(
+            runID: runID,
+            task: task,
+            includeScreenshots: includeScreenshots,
+            forceMetadata: forceMetadata,
+            startEpochSum: startSum
+        )
+        let summary = await task.value
+        if inFlightRefreshTask?.runID == runID {
             inFlightRefreshTask = nil
         }
+        return summary
     }
 
-    private func performRefreshBody(onlyDeviceId: String?, includeScreenshots: Bool, forceMetadata: Bool) async {
-        if onlyDeviceId == nil, let (suffix, found) = try? await TailscaleDiscovery.fetchLiveStatus() {
-            self.tailnetSuffix = suffix
-            self.discovered = found
+    private func performRefreshBody(onlyDeviceId: String?, includeScreenshots: Bool, forceMetadata: Bool) async -> LiveRefreshSummary {
+        var summary = LiveRefreshSummary()
+        if onlyDeviceId == nil {
+            do {
+                let (suffix, found) = try await TailscaleDiscovery.fetchLiveStatus()
+                self.tailnetSuffix = suffix
+                self.discovered = found
+                self.tailscaleError = nil
+            } catch {
+                self.tailscaleError = error.localizedDescription
+                summary.tailscaleError = error.localizedDescription
+            }
         }
         rebuildProjectedModels()
 
         let targets = devices.filter { d in
-            if let onlyDeviceId, d.id != onlyDeviceId { return false }
-            return d.fault != "Offline"
+            if let onlyDeviceId { return d.id == onlyDeviceId }
+            return d.tailscaleOnline
         }
 
-        await withTaskGroup(of: (String, LiveDevicePollSnapshot?).self) { group in
+        summary.offlineCount = devices.filter { !$0.tailscaleOnline }.count
+
+        struct PollOutcome: Sendable {
+            var id: String
+            var epoch: UInt64
+            var hadFreshShot: Bool
+            var snapshot: LiveDevicePollSnapshot?
+        }
+
+        var missingTok = 0
+        await withTaskGroup(of: PollOutcome.self) { group in
             for dev in targets {
-                guard let token = await activeToken(for: dev.host, deviceId: dev.id) else {
+                let startEpoch = mutationEpoch[dev.id] ?? 0
+                switch await activeToken(for: dev.host, deviceId: dev.id) {
+                case .failure(.notConfigured):
+                    missingTok += 1
                     continue
-                }
-                let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-                group.addTask {
-                    let snap = await session.poll(token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
-                    return (dev.id, snap)
+                case .failure(.failed(let errMsg)):
+                    var errSnap = pollSnapshots[dev.id] ?? LiveDevicePollSnapshot()
+                    errSnap.fault = "Token invalid"
+                    errSnap.authError = errMsg
+                    pollSnapshots[dev.id] = errSnap
+                    summary.authErrors += 1
+                    continue
+                case .success(let token):
+                    let devName = dev.name
+                    let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
+                    group.addTask {
+                        let snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
+                        return PollOutcome(id: dev.id, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, snapshot: snap)
+                    }
                 }
             }
-            for await (id, snap) in group {
-                if let snap {
-                    var merged = snap
-                    if merged.screenshotDataURL == nil, let prev = pollSnapshots[id] {
-                        merged.screenshotDataURL = prev.screenshotDataURL
-                        merged.screenshotCapturedAt = prev.screenshotCapturedAt
-                    }
-                    pollSnapshots[id] = merged
+            for await out in group {
+                guard let snap = out.snapshot else { continue }
+                guard (mutationEpoch[out.id] ?? 0) == out.epoch else { continue }
+
+                if out.hadFreshShot {
+                    summary.refreshedShots += 1
+                } else if snap.fault == "Token invalid" || snap.fault == "API off" || snap.fault == "Insecure HTTP" {
+                    summary.authErrors += 1
+                } else if snap.fault == "Offline" {
+                    summary.offlineCount += 1
+                } else {
+                    summary.sleepingOrNoHDMI += 1
                 }
+
+                var merged = snap
+                if merged.screenshotDataURL == nil, let prev = pollSnapshots[out.id] {
+                    merged.screenshotDataURL = prev.screenshotDataURL
+                    merged.screenshotWidth = prev.screenshotWidth
+                    merged.screenshotHeight = prev.screenshotHeight
+                    merged.screenshotCapturedAt = prev.screenshotCapturedAt
+                }
+                pollSnapshots[out.id] = merged
             }
         }
+        summary.missingTokens = missingTok
         rebuildProjectedModels()
+        return summary
     }
 
     private func sessionFor(host: String, baseURLString: String) -> JetKVMDeviceSession {
@@ -1558,233 +1190,101 @@ final class LiveFleetCoordinator: ObservableObject {
         return created
     }
 
-    private func activeToken(for host: String, deviceId: String) async -> String? {
+    private func activeToken(for host: String, deviceId: String) async -> Result<String, TokenResolveError> {
+        let hostKey = host.lowercased()
         if let kc = KeychainTokenStore.readToken(for: host) {
-            return kc
+            keychainKnownHosts[hostKey] = true
+            return .success(kc)
+        }
+        let hadKeychainEntry = KeychainTokenStore.hasToken(for: host)
+        keychainKnownHosts[hostKey] = hadKeychainEntry
+        if hadKeychainEntry {
+            return .failure(.failed("macOS Keychain item for \(host) could not be read — replace token in Settings"))
         }
         if let opRef = overrides[deviceId]?.opTokenRef, !opRef.isEmpty {
-            if let cached = resolvedOpTokens[host.lowercased()] {
-                return cached
+            if let cached = resolvedOpTokens[hostKey], cached.expiresAt > Date() {
+                return .success(cached.token)
             }
-            if case .success(let val) = await KeychainTokenStore.resolveOnePasswordReference(opRef) {
-                resolvedOpTokens[host.lowercased()] = val
-                return val
+            resolvedOpTokens.removeValue(forKey: hostKey)
+            switch await KeychainTokenStore.resolveOnePasswordReference(opRef) {
+            case .success(let val):
+                resolvedOpTokens[hostKey] = CachedOpSecret(token: val, expiresAt: Date().addingTimeInterval(300))
+                return .success(val)
+            case .failure(let err):
+                return .failure(.failed(err.localizedDescription))
             }
         }
-        return nil
+        return .failure(.notConfigured)
     }
 
     private func rebuildProjectedModels() {
         let now = Date()
         var built: [LiveDeviceUIModel] = []
         var seenHosts = Set<String>()
+        var mergedAudit: [LiveAuditEvent] = []
 
         for item in discovered {
             seenHosts.insert(item.host.lowercased())
-            built.append(projectDevice(
+            let snap = pollSnapshots[item.id]
+            if let evs = snap?.auditEvents {
+                mergedAudit.append(contentsOf: evs)
+            }
+            built.append(PureLiveProjection.projectDevice(
                 id: item.id,
                 defaultName: item.defaultName,
                 host: item.host,
                 ip: item.ip,
                 defaultMAC: item.macAddress,
                 defaultModel: item.model,
-                online: item.online,
+                isManual: false,
+                tailscaleOnline: item.online,
                 directAddr: item.directAddr,
                 relayCode: item.relayCode,
                 defaultSSH: item.pairedSSHHost,
                 defaultScreen: item.defaultScreen,
+                override: overrides[item.id],
+                hasKeychainToken: keychainHasTokenCached(for: item.host),
+                snapshot: snap,
+                lcdPage: lcdPages[item.id] ?? 0,
                 now: now
             ))
         }
 
         for m in manualEntries where !seenHosts.contains(m.host.lowercased()) {
-            built.append(projectDevice(
+            let snap = pollSnapshots[m.id]
+            if let evs = snap?.auditEvents {
+                mergedAudit.append(contentsOf: evs)
+            }
+            built.append(PureLiveProjection.projectDevice(
                 id: m.id,
                 defaultName: m.name,
                 host: m.host,
                 ip: m.ip,
                 defaultMAC: nil,
                 defaultModel: m.model,
-                online: true,
+                isManual: true,
+                tailscaleOnline: true,
                 directAddr: nil,
                 relayCode: nil,
                 defaultSSH: m.ssh,
                 defaultScreen: m.screen,
+                override: overrides[m.id],
+                hasKeychainToken: keychainHasTokenCached(for: m.host),
+                snapshot: snap,
+                lcdPage: lcdPages[m.id] ?? 0,
                 now: now
             ))
         }
 
+        mergedAudit.sort { $0.timestampMs > $1.timestampMs }
+        self.liveAuditEvents = Array(mergedAudit.prefix(24))
         self.devices = built
         for listener in listeners.values {
-            listener(built, tailnetSuffix)
+            listener(built, tailnetSuffix, tailscaleError, liveAuditEvents)
         }
-    }
-
-    private func projectDevice(
-        id: String,
-        defaultName: String,
-        host: String,
-        ip: String,
-        defaultMAC: String?,
-        defaultModel: String,
-        online: Bool,
-        directAddr: String?,
-        relayCode: String?,
-        defaultSSH: String,
-        defaultScreen: String,
-        now: Date
-    ) -> LiveDeviceUIModel {
-        let ov = overrides[id]
-        let kcTokenExists = KeychainTokenStore.readToken(for: host) != nil
-        let opRef = ov?.opTokenRef
-        let hasToken = kcTokenExists || (opRef != nil && !(opRef?.isEmpty ?? true))
-        let tokenSource = kcTokenExists ? "Keychain" : (opRef != nil ? "1Password" : nil)
-
-        let snap = pollSnapshots[id]
-        let model = ov?.model ?? defaultModel
-        let baseScheme = (model == "JetKVM Mini" || host.hasSuffix(".ts.net") || host.hasPrefix("100.")) ? "http" : "https"
-        let baseURL = "\(baseScheme)://\(host)"
-
-        var screen = ov?.screen ?? defaultScreen
-        if ov?.screen == nil, let guestOS = snap?.guestOS {
-            if guestOS == "macos" { screen = "mac" }
-            else if guestOS == "windows" { screen = "windows" }
-        }
-
-        let isRelay = online && directAddr == nil && relayCode != nil
-        let fault: String?
-        if !online {
-            fault = "Offline"
-        } else if !hasToken {
-            fault = "Needs token"
-        } else {
-            fault = snap?.fault
-        }
-
-        let ageSeconds: Int?
-        let capturedMs: Double?
-        if let cap = snap?.screenshotCapturedAt {
-            ageSeconds = max(0, Int(now.timeIntervalSince(cap).rounded()))
-            capturedMs = cap.timeIntervalSince1970 * 1000.0
-        } else {
-            ageSeconds = nil
-            capturedMs = nil
-        }
-
-        var ladder: [LiveLadderTier] = []
-        if !online {
-            ladder.append(LiveLadderTier(id: "ts-down", tier: "Tailscale WireGuard", endpoint: ip, state: "Failed", detail: "Peer offline in tailnet"))
-        } else if let directAddr {
-            let rttText = snap?.latencyMs.map { "\($0) ms HTTP RTT" } ?? "Direct UDP active"
-            ladder.append(LiveLadderTier(id: "ts-direct", tier: "Tailscale Direct UDP", endpoint: directAddr, state: "Selected", detail: rttText))
-            if let relayCode {
-                ladder.append(LiveLadderTier(id: "ts-derp", tier: "Tailscale DERP (\(relayCode))", endpoint: "derp-\(relayCode)", state: "Standby", detail: "Fallback relay ready"))
-            }
-        } else {
-            let code = relayCode ?? "derp"
-            ladder.append(LiveLadderTier(id: "ts-direct", tier: "Tailscale Direct UDP", endpoint: ip, state: "Skipped", detail: "No direct UDP path"))
-            ladder.append(LiveLadderTier(id: "ts-derp", tier: "Tailscale DERP (\(code))", endpoint: "derp-\(code)", state: "Selected", detail: snap?.latencyMs.map { "\($0) ms relayed" } ?? "Relayed"))
-        }
-        ladder.append(LiveLadderTier(
-            id: "api-http",
-            tier: "JetKVM API (\(baseScheme.uppercased()))",
-            endpoint: "\(host)/api/rpc",
-            state: hasToken && fault != "Token invalid" && fault != "API off" ? "Selected" : (hasToken ? "Failed" : "Standby"),
-            detail: hasToken ? (snap?.tokenRole.map { "\($0) token authenticated" } ?? (snap?.authError ?? "Authenticated")) : "Awaiting API token"
-        ))
-
-        if let lanIP = snap?.lanIP, !lanIP.isEmpty {
-            let iface = snap?.networkInterface.map { " (\($0))" } ?? ""
-            ladder.append(LiveLadderTier(
-                id: "lan-ip",
-                tier: "Local LAN\(iface)",
-                endpoint: lanIP,
-                state: "Standby",
-                detail: "Physical Mini display IP"
-            ))
-        }
-
-        return LiveDeviceUIModel(
-            id: id,
-            name: ov?.name ?? defaultName,
-            screen: screen,
-            age: ageSeconds,
-            capturedAtMs: capturedMs,
-            liveImage: snap?.screenshotDataURL,
-            model: model,
-            ip: ip,
-            lanIP: snap?.lanIP ?? ip,
-            ipv6Address: snap?.ipv6Address,
-            networkInterface: snap?.networkInterface,
-            sku: snap?.sku,
-            deviceID: snap?.deviceID,
-            macAddress: snap?.macAddress ?? defaultMAC,
-            wifiConnected: snap?.wifiConnected ?? false,
-            wifiSSID: snap?.wifiSSID,
-            wifiRSSI: snap?.wifiRSSI,
-            wifiHotspotActive: snap?.wifiHotspotActive ?? false,
-            wifiHotspotSSID: snap?.wifiHotspotSSID,
-            wifiHotspotStations: snap?.wifiHotspotStations ?? 0,
-            cloudConnected: snap?.cloudConnected ?? false,
-            cloudDomain: snap?.cloudDomain,
-            displayRotation: snap?.displayRotation ?? "270",
-            backlightBrightness: snap?.backlightBrightness ?? 35,
-            backlightDimAfter: snap?.backlightDimAfter ?? 0,
-            backlightOffAfter: snap?.backlightOffAfter ?? 0,
-            usbDebuggingActive: snap?.usbDebuggingActive ?? false,
-            tailscaleOnlyEnabled: snap?.tailscaleOnlyEnabled ?? false,
-            jigglerEnabled: snap?.jigglerEnabled ?? false,
-            wolDevices: snap?.wolDevices ?? [],
-            host: host,
-            baseURL: baseURL,
-            ssh: ov?.ssh ?? defaultSSH,
-            latency: snap?.latencyMs,
-            relay: isRelay,
-            relayCode: relayCode,
-            layout: snap?.keyboardLayout ?? "en-US",
-            quality: "Auto",
-            resolutionLabel: snap?.resolutionLabel,
-            fps: snap?.fps,
-            streamingViewers: snap?.streamingViewers,
-            usbState: snap?.usbState,
-            firmware: snap?.firmware,
-            osServicesConnected: snap?.osServicesConnected ?? false,
-            osServicesVersion: snap?.osServicesVersion,
-            osServicesVideoActive: snap?.osServicesVideoActive ?? false,
-            osServicesVideoEnabledSetting: snap?.osServicesVideoEnabledSetting ?? false,
-            osServicesCaptureDisplay: snap?.osServicesCaptureDisplay,
-            osServicesAvailableDisplays: snap?.osServicesAvailableDisplays ?? [],
-            guestClipboardReady: snap?.guestClipboardReady ?? false,
-            guestTerminalReady: snap?.guestTerminalReady ?? false,
-            tokenConfigured: hasToken,
-            tokenSource: tokenSource,
-            tokenRole: snap?.tokenRole,
-            authError: snap?.authError,
-            fault: fault,
-            lcdPage: lcdPages[id] ?? 0,
-            media: snap?.media ?? [],
-            ladder: ladder,
-            isLive: true
-        )
-    }
-
-    private struct SharedConfigFile: Codable {
-        var overrides: [String: LiveDeviceOverride]
-        var manualEntries: [ManualLiveDeviceEntry]
-    }
-
-    private var sharedConfigURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/jetkvm-command-center/config.json")
     }
 
     private func loadPersistedConfig() {
-        if let fileData = try? Data(contentsOf: sharedConfigURL),
-           let shared = try? JSONDecoder().decode(SharedConfigFile.self, from: fileData) {
-            overrides = shared.overrides
-            manualEntries = shared.manualEntries
-            return
-        }
         let ud = UserDefaults.standard
         if let data = ud.data(forKey: overridesDefaultsKey),
            let decoded = try? JSONDecoder().decode([String: LiveDeviceOverride].self, from: data) {
@@ -1803,14 +1303,6 @@ final class LiveFleetCoordinator: ObservableObject {
         }
         if let data = try? JSONEncoder().encode(manualEntries) {
             ud.set(data, forKey: manualDefaultsKey)
-        }
-        let dir = sharedConfigURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let fileData = try? encoder.encode(SharedConfigFile(overrides: overrides, manualEntries: manualEntries)) {
-            try? fileData.write(to: sharedConfigURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sharedConfigURL.path)
         }
     }
 }

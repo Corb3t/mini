@@ -25,6 +25,7 @@ for required_key in (
     "stageAge",
     "networkTiming",
     "ethernetRx",
+    "wifi",
     "memoryBudget",
     "taskStacks",
     "firmware",

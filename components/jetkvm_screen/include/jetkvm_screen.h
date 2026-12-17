@@ -137,6 +137,55 @@ typedef struct {
     char kernel_version[JETKVM_SCREEN_METADATA_CAPACITY];
     char cpu_serial[JETKVM_SCREEN_METADATA_CAPACITY];
 
+#define JETKVM_SCREEN_ACTIVITY_ICON_NONE 0U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CLAUDE 1U
+#define JETKVM_SCREEN_ACTIVITY_ICON_GEMINI 2U
+#define JETKVM_SCREEN_ACTIVITY_ICON_OPENAI 3U
+#define JETKVM_SCREEN_ACTIVITY_ICON_ANTIGRAVITY 4U
+#define JETKVM_SCREEN_ACTIVITY_ICON_MCP 5U
+#define JETKVM_SCREEN_ACTIVITY_ICON_EYE 6U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CODEX 7U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CURSOR 8U
+#define JETKVM_SCREEN_ACTIVITY_ICON_LOCAL 9U
+#define JETKVM_SCREEN_ACTIVITY_ICON_TAILSCALE 10U
+#define JETKVM_SCREEN_ACTIVITY_ICON_CLOUD 11U
+#define JETKVM_SCREEN_ACTIVITY_ICON_HOTSPOT 12U
+#define JETKVM_SCREEN_HOME_ICONS_MAX 3U
+#define JETKVM_SCREEN_STATUS_AGENTS_MAX 3U
+
+    uint8_t activity_badge_kind;
+    uint8_t activity_icon_id;
+    uint8_t status_viewer_icon_id;
+    uint8_t status_agent_icon_id;
+    uint8_t home_icon_ids[JETKVM_SCREEN_HOME_ICONS_MAX];
+    uint8_t home_icon_count;
+    uint8_t home_spotlight_index;
+    uint8_t home_extra_count;
+    uint8_t active_agent_total;
+    uint8_t status_agent_icon_ids[JETKVM_SCREEN_STATUS_AGENTS_MAX];
+    uint8_t status_agent_count;
+    char header_status[24];
+    char home_activity[48];
+    char home_tx[12];
+    char home_rx[12];
+    char status_viewer[48];
+    char status_agent[64];
+    char status_agents[JETKVM_SCREEN_STATUS_AGENTS_MAX][64];
+    char status_traffic[48];
+    char hdmi_detail[16];
+    uint8_t hdmi_tone;
+    char usb_detail[16];
+    uint8_t usb_tone;
+    char link_badge[12];
+    uint8_t link_tone;
+    char sd_pill[10];
+    uint8_t sd_tone;
+    char ram_pill[10];
+    uint8_t ram_tone;
+    char sec_pill[10];
+    uint8_t sec_tone;
+    bool sec_is_uptime;
+
     jetkvm_screen_page_t page;
 } jetkvm_screen_state_t;
 
@@ -240,6 +289,26 @@ void jetkvm_screen_set_wifi_setup_handler(jetkvm_screen_wifi_setup_handler_t han
 typedef const char *(*jetkvm_screen_wifi_access_point_handler_t)(bool enable);
 void jetkvm_screen_set_wifi_access_point_handler(
     jetkvm_screen_wifi_access_point_handler_t handler);
+
+#define JETKVM_DESK_CARD_BARS_MAX 16U
+#define JETKVM_DESK_CARD_ROWS_MAX 3U
+
+typedef struct {
+    char title[28];
+    char tag[16];
+    char value[20];
+    uint8_t tone;
+    uint8_t bars[JETKVM_DESK_CARD_BARS_MAX];
+    uint8_t bar_count;
+    char row_keys[JETKVM_DESK_CARD_ROWS_MAX][14];
+    char row_vals[JETKVM_DESK_CARD_ROWS_MAX][18];
+    uint8_t row_count;
+    uint16_t ttl_sec;
+    uint32_t age_sec;
+    bool activate;
+} jetkvm_screen_desk_card_t;
+
+void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card);
 
 #ifdef __cplusplus
 }

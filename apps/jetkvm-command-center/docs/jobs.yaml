@@ -1,72 +1,97 @@
-base_url: http://127.0.0.1:7890/
+base_url: http://127.0.0.1:8920/
+widths:
+  popover:
+    width: 620
+    height: 478
 jobs:
-  - id: desktop-open-console-and-shortcuts
-    says: Select a KVM on desktop, open its KVM Console, and launch Keyboard Shortcuts
-    width: desktop
-    start: "?data=ideal"
+  - id: glance-fleet-health
+    says: Glance at connected host screens and physical JetKVM displays without scrolling
+    width: popover
+    start: "?v=a&data=ideal&node=devices"
     steps:
-      - tap: '[data-unit="alex"]'
-      - tap: '.actions .primary:visible'
-      - tap: '.console-actions button:has-text("Shortcuts")'
-    budget: { taps: 3, scrolls: 0 }
+      - wait: ".grid.pairs"
+    budget:
+      taps: 0
+      scrolls: 0
+    done:
+      - visible: ".grid.pairs"
+      - eval: "document.querySelectorAll('.pair .host-frame').length === 4 && document.querySelectorAll('.pair .lcd').length === 4"
+  - id: quick-switch-search
+    says: Filter devices by name or IP in Quick Switch and select a host
+    width: popover
+    start: "?v=b&data=ideal&node=devices"
+    steps:
+      - type:
+          into: "#search"
+          text: "Alexandria"
+          clear: true
+    budget:
+      taps: 1
+      scrolls: 0
+      words: 1
+    done:
+      - text: "Alexandria"
+      - visible: ".film .pair"
+  - id: wake-no-hdmi-host
+    says: Trigger USB HID wake recovery directly from a No HDMI host tile
+    width: popover
+    start: "?v=a&data=edge&node=devices"
+    steps:
+      - tap: "[data-unit=build]"
+      - tap: ".actions .primary"
+    budget:
+      taps: 2
+      scrolls: 1
+    done:
+      - text: "Builder"
+  - id: send-hid-shortcut
+    says: Open the keyboard shortcuts sheet and review Type clipboard via USB HID
+    width: popover
+    start: "?v=a&data=ideal&node=console&id=win"
+    steps:
+      - tap: ".console-actions button:nth-child(3)"
+    budget:
+      taps: 1
+      scrolls: 0
     done:
       - visible: "dialog.keys"
       - text: "Type clipboard via USB HID"
-
-  - id: desktop-quick-switch-search
-    says: Switch to Quick Switch and filter KVMs by hostname or OS
-    width: desktop
-    start: "?data=ideal"
+  - id: review-mcp-activity
+    says: Check active MCP sessions and filter the activity log
+    width: popover
+    start: "?v=a&data=ideal&node=devices"
     steps:
-      - tap: 'button[aria-label="Quick Switch"]'
-      - type: { into: "#search", text: "Unraid", clear: true }
-    budget: { taps: 2, scrolls: 0, words: 1 }
+      - tap: "footer .foot-link"
+    budget:
+      taps: 1
+      scrolls: 0
     done:
-      - visible: '[data-unit="alex"]'
-      - text: "Alexandria"
+      - visible: ".agents-page"
+      - text: "Activity log"
 
-  - id: desktop-toggle-compact-twin
-    says: Toggle between Expanded WebUI and Compact 620px macOS menubar twin layout
+  - id: desktop-replace-webui-device-settings
+    says: Open a KVM's full on-device Settings workspace on desktop and switch across Video and Network sections without leaving Command Center
     width: desktop
     start: "?data=ideal&layout=wide"
     steps:
-      - tap: 'button[data-action="toggle-layout"]'
-    budget: { taps: 1, scrolls: 0 }
+      - tap: '[data-unit="alex"]'
+      - tap: '.actions button:has-text("Settings")'
+      - tap: '.ds-rail button[data-tab="video"]'
+      - tap: '.ds-rail button[data-tab="network"]'
+    budget: { taps: 4, scrolls: 0 }
     done:
-      - url_matches: "layout=compact"
-      - eval: "document.documentElement.dataset.layout === 'compact'"
+      - visible: ".settings-workspace"
+      - text: "IP, mDNS & time synchronization"
+      - eval: "!document.body.textContent.includes('Open Web UI')"
 
-  - id: desktop-inspect-lcd-pages
-    says: Open the physical JetKVM display inspector and switch on-device LCD screen
-    width: desktop
+  - id: phone-tweak-device-settings
+    says: Open a KVM's full Settings workspace on a phone and jump directly to Virtual Media
+    width: phone
     start: "?data=ideal"
     steps:
-      - tap: '.tools .lcd-pill:visible'
-      - tap: 'dialog.lcd .lcd-filter button:has-text("Video")'
-    budget: { taps: 2, scrolls: 0 }
-    done:
-      - visible: "dialog.lcd"
-      - eval: "document.querySelector('dialog.lcd .lcd-filter button[aria-pressed=\"true\"]')?.textContent.trim() === 'Video'"
-
-  - id: phone-select-and-recover-no-hdmi
-    says: Select a No HDMI host on a phone and trigger USB HID wake recovery
-    width: phone
-    start: "?data=edge"
-    steps:
-      - tap: '[data-unit="build"]'
-      - tap: '.actions .primary:visible'
-    budget: { taps: 2, scrolls: 2 }
-    done:
-      - text: "Builder"
-
-  - id: phone-review-mcp-activity
-    says: Open MCP activity on a phone and filter audit events to AI Agents
-    width: phone
-    start: "?data=edge"
-    steps:
-      - tap: 'footer .foot-link'
-      - tap: '.mini-filter button:has-text("AI Agents")'
+      - tap: '.actions button:has-text("Settings")'
+      - tap: '.ds-quick-tabs button:has-text("Media")'
     budget: { taps: 2, scrolls: 1 }
     done:
-      - visible: ".agents-page"
-      - eval: "document.querySelector('.mini-filter button[aria-pressed=\"true\"]')?.textContent.trim() === 'AI Agents'"
+      - visible: ".settings-workspace"
+      - text: "Mount from HTTP / HTTPS URL"

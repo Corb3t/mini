@@ -24,9 +24,11 @@ for variant in wifi ethernet; do
     cmake -S "$component_dir/tests/host_renderer" -B "$build_dir" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DJETKVM_BOARD_VARIANT="$variant" >/dev/null
     cmake --build "$build_dir" --target jetkvm_home_address_fit_test \
-        jetkvm_tailscale_only_menu_test jetkvm_access_point_screen_test >/dev/null
+        jetkvm_tailscale_only_menu_test jetkvm_access_point_screen_test \
+        jetkvm_activity_screen_fit_test >/dev/null
     echo "$variant board:"
     "$build_dir/jetkvm_home_address_fit_test"
     "$build_dir/jetkvm_tailscale_only_menu_test"
     "$build_dir/jetkvm_access_point_screen_test"
+    "$build_dir/jetkvm_activity_screen_fit_test"
 done

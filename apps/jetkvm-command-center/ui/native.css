@@ -1,4 +1,3 @@
-/* Only the menu content is presented in the SwiftUI MenuBarExtra. */
 :root{--pad:18px;--gap:16px}
 html,body,#root,.desktop{background:var(--panel)}
 .desktop{height:100%;background-image:none}

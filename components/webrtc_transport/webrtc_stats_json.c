@@ -19,6 +19,7 @@
 #include "freertos/freertos_debug.h"
 #include "freertos/task.h"
 #include "jetkvm_ethernet_stats.h"
+#include "jetkvm_c5_wifi.h"
 #include "jetkvm_flash_read_mode.h"
 #include "jetkvm_hid_input.h"
 #include "jetkvm_memory_owners.h"
@@ -27,6 +28,7 @@
 #include "jetkvm_video_tuning.h"
 #include "jetkvm_virtual_media.h"
 #include "playout_delay.h"
+#include "webrtc_activity.h"
 #include "webrtc_transport.h"
 #include "webrtc_transport_private.h"
 
@@ -146,6 +148,27 @@ void webrtc_transport_set_guest_video_source(bool (*source)(cJSON *object))
     s_guest_video = source;
 }
 
+static void add_activity(cJSON *root)
+{
+    webrtc_transport_activity_summary_t snap;
+    webrtc_transport_get_activity_summary(&snap);
+    cJSON *activity = cJSON_AddObjectToObject(root, "activity");
+    if (!activity) {
+        return;
+    }
+    cJSON_AddBoolToObject(activity, "viewerConnected", snap.viewer_connected);
+    cJSON_AddStringToObject(activity, "viewerSource", snap.viewer_source);
+    cJSON_AddStringToObject(activity, "viewerPeer", snap.viewer_peer);
+    cJSON_AddStringToObject(activity, "activeAgent",
+                            snap.has_active_agent ? snap.active_agent : "");
+    cJSON_AddStringToObject(activity, "activeModel",
+                            snap.has_active_agent ? snap.active_model : "");
+    cJSON_AddNumberToObject(activity, "txBps", (double)snap.tx_bps);
+    cJSON_AddNumberToObject(activity, "rxBps", (double)snap.rx_bps);
+    cJSON_AddBoolToObject(activity, "sdAuditAvailable", snap.sd_card_available);
+    cJSON_AddNumberToObject(activity, "sdAuditBytes", (double)snap.sd_file_bytes);
+}
+
 static void add_guest_video(cJSON *root)
 {
     cJSON *object = cJSON_CreateObject();
@@ -183,6 +206,48 @@ static void add_audio(cJSON *root)
         cJSON_AddNumberToObject(audio, "encodeErrors", audio_stats.encode_errors);
         cJSON_AddNumberToObject(audio, "droppedFrames", audio_stats.dropped_frames);
     }
+}
+
+/* Cached snapshot only: querying the C5 over SDIO from httpd would stall
+ * stats polling when the radio or SDIO bus is busy. */
+static void add_wifi(cJSON *root)
+{
+    jetkvm_wifi_link_stats_t wifi_stats = {0};
+    jetkvm_c5_wifi_get_link_stats(&wifi_stats);
+    cJSON *wifi = cJSON_AddObjectToObject(root, "wifi");
+    if (!wifi) {
+        return;
+    }
+    cJSON_AddBoolToObject(wifi, "supported", wifi_stats.supported);
+    if (!wifi_stats.supported) {
+        return;
+    }
+    cJSON_AddBoolToObject(wifi, "ready", wifi_stats.ready);
+    cJSON_AddBoolToObject(wifi, "associated", wifi_stats.associated);
+    cJSON_AddBoolToObject(wifi, "connected", wifi_stats.connected);
+    cJSON_AddBoolToObject(wifi, "accessPointActive", wifi_stats.access_point_active);
+    cJSON_AddBoolToObject(wifi, "scanning", wifi_stats.scanning);
+    if (wifi_stats.link_sampled) {
+        cJSON_AddNumberToObject(wifi, "channel", wifi_stats.channel);
+        cJSON_AddNumberToObject(wifi, "bandwidthMhz", wifi_stats.bandwidth_mhz);
+        cJSON_AddNumberToObject(wifi, "rssiDbm", wifi_stats.rssi_dbm);
+        if (wifi_stats.phy_mode[0] != '\0') {
+            cJSON_AddStringToObject(wifi, "phyMode", wifi_stats.phy_mode);
+        } else {
+            cJSON_AddNullToObject(wifi, "phyMode");
+        }
+        cJSON_AddNumberToObject(wifi, "sampleAgeMs", wifi_stats.sample_age_ms);
+    } else {
+        cJSON_AddNullToObject(wifi, "channel");
+        cJSON_AddNullToObject(wifi, "bandwidthMhz");
+        cJSON_AddNullToObject(wifi, "rssiDbm");
+        cJSON_AddNullToObject(wifi, "phyMode");
+        cJSON_AddNullToObject(wifi, "sampleAgeMs");
+    }
+    cJSON_AddNumberToObject(wifi, "connects", wifi_stats.connects);
+    cJSON_AddNumberToObject(wifi, "disconnects", wifi_stats.disconnects);
+    cJSON_AddNumberToObject(wifi, "lastDisconnectReason", wifi_stats.last_disconnect_reason);
+    cJSON_AddNumberToObject(wifi, "linkRefreshFailures", wifi_stats.link_refresh_failures);
 }
 
 static void add_video_encode(cJSON *root)
@@ -1747,6 +1812,8 @@ static esp_err_t stats_json_create(cJSON **root_out, bool detailed)
     add_video_encode(root);
     add_hdmi_receiver(root);
     add_audio(root);
+    add_wifi(root);
+    add_activity(root);
     *root_out = root;
     return ESP_OK;
 }
@@ -1833,6 +1900,7 @@ esp_err_t webrtc_stats_json_create_bitrate(cJSON **root_out)
 #endif
     add_hdmi_receiver(root);
     add_audio(root);
+    add_wifi(root);
     static const char *const phase_names[WEBRTC_PEER_PHASE_COUNT] = {
         "wait", "control", "media", "mainLoop", "rpc",
     };
