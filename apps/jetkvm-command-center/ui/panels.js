@@ -327,10 +327,10 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
       ${icon('mcp', 19)}
       ${d.isLive
         ? html`<span>${d.tokenConfigured
-            ? (d.tokenSource || 'Keychain') + ' · ' + (d.tokenRole || 'Checking…') +
+            ? (d.tokenSource || 'Local Vault') + ' · ' + (d.tokenRole || 'Checking…') +
               (d.liveAgents?.length ? ' · ' + d.liveAgents[0].agent + (d.liveAgents[0].model ? ' (' + d.liveAgents[0].model + ')' : '') : d.lastAgentName ? ' · Last: ' + d.lastAgentName : '') +
               (d.osServicesConnected ? ' · OS Svc ' + (d.osServicesVersion || '') : '')
-            : 'No API token saved in Keychain'}</span>
+            : 'No API token saved'}</span>
             <span class="spacer"></span>
             ${d.fault === '1080p60 refused' && d.tokenRole === 'Admin' && html`<button class="primary compact-btn" disabled=${busyOp('force1080p60')} onClick=${() => go('enable1080p60', d.id)}>Allow 1080p60</button>`}
             ${disableLegacyOs && d.tokenRole === 'Admin' && html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: '', enabled: false })}>Use HDMI</button>`}
@@ -1306,7 +1306,7 @@ export function Sheet({
         `}
         <button class="row key-row compact-key-row" onClick=${() => go('network')}>${icon('tails')} Tailscale devices <span class="spacer"></span>${icon('right', 14)}</button>
         <button class="row key-row compact-key-row" onClick=${() => go('add')}>${icon('plus')} ${isLiveMode ? 'Add a Tailscale KVM…' : 'Add a demo KVM…'}</button>
-        <p class="quiet compact-p">${isLiveMode ? 'Live mode active. API tokens stay in macOS Keychain; screenshot polling pauses when closed or covered.' : 'Demo mode active (simulated fleet).'}</p>
+        <p class="quiet compact-p">${isLiveMode ? 'Live mode active. API tokens stay in 1Password or Local Vault (0600); screenshot polling pauses when closed or covered.' : 'Demo mode active (simulated fleet).'}</p>
         ${!isLiveMode && html`<div class="row"><button class="control compact-btn" onClick=${() => go('reset')}>Reset demo</button></div>`}`}
 
       ${panel === 'network' && html`
@@ -1411,7 +1411,7 @@ export function Sheet({
             `}
           ` : html`
             <div class="row token-actions">
-              <span><strong>Connected · ${d.tokenRole || 'Admin'}</strong> <span class="caption">(${d.tokenSource || 'Keychain'})</span></span>
+              <span><strong>Connected · ${d.tokenRole || 'Admin'}</strong> <span class="caption">(${d.tokenSource || 'Local Vault'})</span></span>
               <span class="spacer"></span>
               <button type="button" class="control compact-btn" onClick=${() => { showReplaceToken.value = !showReplaceToken.value }}>
                 ${showReplaceToken.value ? 'Cancel replace' : 'Replace token'}

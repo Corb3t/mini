@@ -160,11 +160,6 @@ final class LiveFleetCoordinator: ObservableObject {
         }
     }
 
-    private struct CachedOpSecret {
-        var token: String
-        var expiresAt: Date
-    }
-
     private enum TokenResolveError: Error {
         case notConfigured
         case failed(String)
@@ -189,7 +184,7 @@ final class LiveFleetCoordinator: ObservableObject {
     private var resolvedKeychainTokens: [String: String] = [:]
     private var keychainDeniedHosts: Set<String> = []
     private var hasAttemptedInteractiveKeychainRead: Bool = false
-    private var resolvedOpTokens: [String: CachedOpSecret] = [:]
+    private var resolvedOpTokens: [String: String] = [:]
     private var pollSnapshots: [String: LiveDevicePollSnapshot] = [:]
     private var mutationEpoch: [String: UInt64] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
@@ -424,7 +419,9 @@ final class LiveFleetCoordinator: ObservableObject {
                 keychainKnownHosts[hostKey] = false
                 switch await KeychainTokenStore.resolveOnePasswordReference(tok) {
                 case .success(let resolved):
-                    resolvedOpTokens[hostKey] = CachedOpSecret(token: resolved, expiresAt: Date().addingTimeInterval(300))
+                    resolvedOpTokens[hostKey] = resolved
+                    _ = KeychainTokenStore.saveToken(resolved, for: current.host)
+                    keychainKnownHosts[hostKey] = true
                     statusNote = "Connected 1Password token reference for \(displayLabel)"
                 case .failure(let err):
                     tokenOK = false
@@ -436,10 +433,10 @@ final class LiveFleetCoordinator: ObservableObject {
                 if KeychainTokenStore.saveToken(tok, for: current.host) {
                     keychainKnownHosts[hostKey] = true
                     resolvedKeychainTokens[hostKey] = tok
-                    statusNote = "API token saved to macOS Keychain for \(displayLabel)"
+                    statusNote = "API token saved to Local Vault for \(displayLabel)"
                 } else {
                     tokenOK = false
-                    statusNote = "Keychain write failed for \(current.host)"
+                    statusNote = "Local Vault write failed for \(current.host)"
                 }
             }
             if let sess = sessions[current.host] {
@@ -463,7 +460,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 return (false, refreshed.authError ?? "Refused cleartext HTTP outside Tailscale.")
             }
             if refreshed.fault == "Offline" {
-                return (false, "Saved to Keychain, but \(displayLabel) is unreachable over Tailscale right now.")
+                return (false, "Saved to Local Vault, but \(displayLabel) is unreachable over Tailscale right now.")
             }
             if let role = refreshed.tokenRole {
                 statusNote = "Connected to \(displayLabel) · \(role) access verified"
@@ -490,7 +487,7 @@ final class LiveFleetCoordinator: ObservableObject {
         }
         persistConfig()
         rebuildProjectedModels()
-        return "Removed API token from Keychain for \(current.name)"
+        return "Removed API token from Local Vault for \(current.name)"
     }
 
     func addManualDevice(name: String, hostOrURL: String, screen: String, model: String, ssh: String, token: String?) async -> (ok: Bool, message: String) {
@@ -1846,6 +1843,13 @@ final class LiveFleetCoordinator: ObservableObject {
                     summary.refreshedShots += 1
                 } else if snap.fault == "Token invalid" || snap.fault == "API off" || snap.fault == "Insecure HTTP" {
                     summary.authErrors += 1
+                    if snap.fault == "Token invalid",
+                       !(overrides[out.id]?.opTokenRef ?? "").isEmpty,
+                       let dev = devices.first(where: { $0.id == out.id }) {
+                        let hostKey = dev.host.lowercased()
+                        resolvedOpTokens.removeValue(forKey: hostKey)
+                        KeychainTokenStore.deleteToken(for: dev.host)
+                    }
                 } else if snap.fault == "Offline" {
                     summary.offlineCount += 1
                 } else {
@@ -1950,13 +1954,19 @@ final class LiveFleetCoordinator: ObservableObject {
     private func activeToken(for host: String, deviceId: String, allowKeychainUI: Bool = false) async -> Result<String, TokenResolveError> {
         let hostKey = host.lowercased()
         if let opRef = overrides[deviceId]?.opTokenRef, !opRef.isEmpty {
-            if let cached = resolvedOpTokens[hostKey], cached.expiresAt > Date() {
-                return .success(cached.token)
+            if let cached = resolvedOpTokens[hostKey] {
+                return .success(cached)
             }
-            resolvedOpTokens.removeValue(forKey: hostKey)
+            if let diskCached = KeychainTokenStore.readToken(for: host) {
+                resolvedOpTokens[hostKey] = diskCached
+                keychainKnownHosts[hostKey] = true
+                return .success(diskCached)
+            }
             switch await KeychainTokenStore.resolveOnePasswordReference(opRef) {
             case .success(let val):
-                resolvedOpTokens[hostKey] = CachedOpSecret(token: val, expiresAt: Date().addingTimeInterval(300))
+                resolvedOpTokens[hostKey] = val
+                _ = KeychainTokenStore.saveToken(val, for: host)
+                keychainKnownHosts[hostKey] = true
                 return .success(val)
             case .failure(let err):
                 return .failure(.failed(err.localizedDescription))
@@ -1966,30 +1976,14 @@ final class LiveFleetCoordinator: ObservableObject {
             keychainKnownHosts[hostKey] = true
             return .success(cachedKC)
         }
-        if keychainDeniedHosts.contains(hostKey) && !allowKeychainUI {
-            return .failure(.failed("Keychain access locked or denied — click Refresh or update token in Settings"))
-        }
-        let permitUI = allowKeychainUI || !hasAttemptedInteractiveKeychainRead
-        switch KeychainTokenStore.readTokenOutcome(for: host, allowInteraction: permitUI) {
-        case .found(let kc):
+        if let kc = KeychainTokenStore.readToken(for: host) {
             resolvedKeychainTokens[hostKey] = kc
             keychainDeniedHosts.remove(hostKey)
             keychainKnownHosts[hostKey] = true
             return .success(kc)
-        case .notFound:
-            if !permitUI && KeychainTokenStore.hasToken(for: host) {
-                keychainDeniedHosts.insert(hostKey)
-                keychainKnownHosts[hostKey] = true
-                return .failure(.failed("Keychain access locked — click Refresh to unlock"))
-            }
-            keychainKnownHosts[hostKey] = false
-            return .failure(.notConfigured)
-        case .denied:
-            hasAttemptedInteractiveKeychainRead = true
-            keychainDeniedHosts.insert(hostKey)
-            keychainKnownHosts[hostKey] = true
-            return .failure(.failed("Keychain access denied — click Refresh or paste an op:// reference in Settings"))
         }
+        keychainKnownHosts[hostKey] = false
+        return .failure(.notConfigured)
     }
 
     private func rebuildProjectedModels() {
@@ -2018,7 +2012,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 defaultSSH: item.pairedSSHHost,
                 defaultScreen: item.defaultScreen,
                 override: overrides[item.id],
-                hasKeychainToken: ((overrides[item.id]?.opTokenRef ?? "").isEmpty) ? keychainHasTokenCached(for: item.host) : false,
+                hasKeychainToken: keychainHasTokenCached(for: item.host),
                 snapshot: snap,
                 lcdPage: lcdPages[item.id] ?? 0,
                 now: now
@@ -2044,7 +2038,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 defaultSSH: m.ssh,
                 defaultScreen: m.screen,
                 override: overrides[m.id],
-                hasKeychainToken: ((overrides[m.id]?.opTokenRef ?? "").isEmpty) ? keychainHasTokenCached(for: m.host) : false,
+                hasKeychainToken: keychainHasTokenCached(for: m.host),
                 snapshot: snap,
                 lcdPage: lcdPages[m.id] ?? 0,
                 now: now
@@ -2087,6 +2081,12 @@ final class LiveFleetCoordinator: ObservableObject {
             }
             for entry in shared.manualEntries where !manualEntries.contains(where: { $0.id == entry.id || $0.host.caseInsensitiveCompare(entry.host) == .orderedSame }) {
                 manualEntries.append(entry)
+            }
+            if let data = try? JSONEncoder().encode(overrides) {
+                ud.set(data, forKey: overridesDefaultsKey)
+            }
+            if let data = try? JSONEncoder().encode(manualEntries) {
+                ud.set(data, forKey: manualDefaultsKey)
             }
         }
     }

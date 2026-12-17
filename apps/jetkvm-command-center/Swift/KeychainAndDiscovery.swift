@@ -1,6 +1,4 @@
 import Foundation
-import LocalAuthentication
-import Security
 
 enum SubprocessRunner {
     struct Output: Sendable {
@@ -100,71 +98,90 @@ enum SubprocessRunner {
 enum KeychainReadOutcome: Sendable {
     case found(String)
     case notFound
-    case denied(OSStatus)
+    case denied(Int32)
 }
 
 enum KeychainTokenStore {
-    private static let service = "com.corbet.jetkvm.commandcenter.apitoken"
+    private static let lock = NSLock()
+
+    private static var vaultFileURL: URL {
+        if let envPath = ProcessInfo.processInfo.environment["JETKVM_TOKENS_FILE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            return URL(fileURLWithPath: envPath)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/jetkvm-command-center/tokens.json")
+    }
+
+    private static func readVaultLocked() -> [String: String] {
+        let url = vaultFileURL
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func writeVaultLocked(_ dict: [String: String]) -> Bool {
+        let url = vaultFileURL
+        let dir = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(dict)
+            let tmp = dir.appendingPathComponent(".tokens-\(UUID().uuidString).tmp")
+            FileManager.default.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            try data.write(to: tmp, options: [])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+            if FileManager.default.fileExists(atPath: url.path) {
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            } else {
+                try FileManager.default.moveItem(at: tmp, to: url)
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch {
+            return false
+        }
+    }
 
     static func saveToken(_ token: String, for host: String) -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = host.lowercased()
-        deleteToken(for: account)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
+        guard !trimmed.isEmpty, !account.isEmpty else {
             return false
         }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecValueData as String: data
-        ]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        return lock.withLock {
+            var vault = readVaultLocked()
+            vault[account] = trimmed
+            return writeVaultLocked(vault)
+        }
     }
 
     static func hasToken(for host: String) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.lowercased(),
-            kSecReturnData as String: false,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        let account = host.lowercased()
+        return lock.withLock {
+            let val = readVaultLocked()[account]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return !val.isEmpty
+        }
     }
 
-    static func readTokenOutcome(for host: String, allowInteraction: Bool) -> KeychainReadOutcome {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.lowercased(),
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        if !allowInteraction {
-            let ctx = LAContext()
-            ctx.interactionNotAllowed = true
-            query[kSecUseAuthenticationContext as String] = ctx
-        }
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess {
-            guard let data = item as? Data,
-                  let token = String(data: data, encoding: .utf8),
-                  !token.isEmpty else {
-                return .notFound
+    static func readTokenOutcome(for host: String, allowInteraction: Bool = false) -> KeychainReadOutcome {
+        _ = allowInteraction
+        let account = host.lowercased()
+        return lock.withLock {
+            if let val = readVaultLocked()[account]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty {
+                return .found(val)
             }
-            return .found(token)
-        }
-        if status == errSecItemNotFound {
             return .notFound
         }
-        return .denied(status)
     }
 
     static func readToken(for host: String) -> String? {
-        if case .found(let tok) = readTokenOutcome(for: host, allowInteraction: true) {
+        if case .found(let tok) = readTokenOutcome(for: host, allowInteraction: false) {
             return tok
         }
         return nil
@@ -172,13 +189,14 @@ enum KeychainTokenStore {
 
     @discardableResult
     static func deleteToken(for host: String) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.lowercased()
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        let account = host.lowercased()
+        return lock.withLock {
+            var vault = readVaultLocked()
+            if vault.removeValue(forKey: account) == nil {
+                return true
+            }
+            return writeVaultLocked(vault)
+        }
     }
 
     static func resolveOnePasswordReference(_ ref: String) async -> Result<String, Error> {

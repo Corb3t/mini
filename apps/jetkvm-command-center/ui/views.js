@@ -111,7 +111,7 @@ export function Actions({ d, go, pendingOps = {} }) {
 
   return html`<div class="actions">
     ${liveNeedsAuth
-      ? html`<button class="primary" onClick=${() => go('settings')} title="Configure API token in macOS Keychain (D)">${icon('keys')}Connect token</button>`
+      ? html`<button class="primary" onClick=${() => go('settings')} title="Connect API token (D)">${icon('keys')}Connect token</button>`
       : d.fault === '1080p60 refused'
       ? (d.tokenRole === 'Admin'
           ? html`<button class="primary" disabled=${busyOp('force1080p60')} onClick=${() => go('enable1080p60', d.id)} title="Allow 1920×1080@60 capture (encoded at 30 fps)">${icon('monitor')}${busyOp('force1080p60') ? 'Enabling…' : 'Allow 1080p60'}</button>`

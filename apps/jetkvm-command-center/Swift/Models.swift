@@ -341,10 +341,10 @@ enum JetKVMHostValidator {
     static func isValidOnePasswordRef(_ ref: String) -> Bool {
         let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("op://"), trimmed.count <= 240 else { return false }
-        guard !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else { return false }
+        guard !trimmed.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return false }
         let body = String(trimmed.dropFirst(5))
         let segments = body.split(separator: "/", omittingEmptySubsequences: false)
-        guard segments.count >= 3, segments.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else {
+        guard segments.count >= 3, segments.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("-") }) else {
             return false
         }
         return true
@@ -724,7 +724,7 @@ enum PureLiveProjection {
         let opRef = ov?.opTokenRef
         let hasOpRef = opRef != nil && !(opRef?.isEmpty ?? true)
         let hasToken = hasKeychainToken || hasOpRef
-        let tokenSource = hasKeychainToken ? "Keychain" : (hasOpRef ? "1Password" : nil)
+        let tokenSource = hasOpRef ? "1Password" : (hasKeychainToken ? "Local Vault" : nil)
 
         let model = ov?.model ?? defaultModel
         let parsed = JetKVMHostValidator.parseEndpoint(host)
