@@ -4,7 +4,26 @@ import { useSignal } from '@preact/signals'
 import { icon } from './icons.js'
 import { Indicator, Snapshot, Actions } from './views.js'
 import { Display } from './displays.js'
-import { age, online, available, connected, controlled, platform, warning, status, isAuthFault, isUsbDetached, suggestedOsDisplay } from './data/model.js'
+import {
+  age,
+  ageSeconds,
+  online,
+  available,
+  connected,
+  controlled,
+  platform,
+  warning,
+  status,
+  isAuthFault,
+  canControlLive,
+  isUsbDetached,
+  suggestedOsDisplay,
+  shouldDisableLegacyOsVideo,
+  isStaleLiveFrame,
+  hasHeldHidKeys,
+  formatUptime,
+  formatAuditAge
+} from './data/model.js'
 import { Playback, caption } from './feeds.js'
 import { previewMotion, zoomMotion } from './motion.js'
 import { Hardware, Portrait, Platform } from './hardware.js'
@@ -12,24 +31,15 @@ import { route, nav } from './route.js'
 import {
   hasNativeHost,
   hasLiveTransport,
-  isAppleClient,
   openDetachedKVMWindow,
   readClipboard,
   openLiveWebUI,
   openLiveWebRTCWindow,
   launchLiveSSH,
   requestLiveRefresh,
-  setLiveOsDisplay,
-  runLiveGuestTerminal,
-  pushLiveGuestClipboard,
-  pullLiveGuestClipboard,
-  setLiveDisplayRotation,
-  setLiveBacklight,
-  setLiveJiggler,
-  sendLiveWOL,
   requestLiveRegionZoom,
-  sendLiveRemoteClick,
-  setNativeLaunchAtLogin
+  setNativeLaunchAtLogin,
+  setNativeDemoScenariosVisible
 } from './bridge.js'
 
 const commands = {
@@ -70,32 +80,59 @@ const commands = {
   ]
 }
 
-export function Console({ d, detached = false, go }) {
-  const totalPages = d.isLive ? 4 : 3
+function computeRenderedImageBox(img) {
+  const rect = img.getBoundingClientRect()
+  if (!rect.width || !rect.height || !img.naturalWidth || !img.naturalHeight) return null
+  const imgRatio = img.naturalWidth / img.naturalHeight
+  const boxRatio = rect.width / rect.height
+  if (imgRatio > boxRatio) {
+    const drawH = rect.width / imgRatio
+    return {
+      left: rect.left,
+      top: rect.top + (rect.height - drawH) / 2,
+      width: rect.width,
+      height: drawH
+    }
+  }
+  const drawW = rect.height * imgRatio
+  return {
+    left: rect.left + (rect.width - drawW) / 2,
+    top: rect.top,
+    width: drawW,
+    height: rect.height
+  }
+}
+
+export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, go }) {
+  const totalPages = d.isLive && d.model === 'JetKVM Mini' ? 4 : 3
   const pageNum = ((d.lcdPage || 0) % totalPages) + 1
   const quickMacros = (commands[d.screen] || []).slice(0, 4)
   const usbDetached = isUsbDetached(d)
   const osDisp = suggestedOsDisplay(d)
+  const disableLegacyOs = shouldDisableLegacyOsVideo(d)
+  const busyOp = prefix => !!pendingOps[d.id + ':' + prefix]
+  const liveCtrl = canControlLive(d)
   const canSendHid = d.isLive
-    ? online(d) && d.tokenConfigured && !isAuthFault(d) && d.tokenRole !== 'View' && !usbDetached
+    ? online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && !d.webUIControlActive
     : (available(d) || d.fault === 'No HDMI') && !controlled(d)
   const resDisplay = d.isLive ? (d.resolutionLabel || '') : (d.age != null ? d.qualityLabel : '')
   const skuTag = d.sku === 'jetkvm-mini-wireless' ? 'Wi-Fi' : d.sku === 'jetkvm-mini-ethernet' ? 'Ethernet' : ''
+  const warnText = warning(d)
+  const opErr = opErrors[d.id]
 
   return html`<section class=${'page console scroll' + (detached ? ' detached-console' : '')}>
     ${!detached && html`<div class="row">
       <button class="device-info" data-point="target" onClick=${() => go('info')}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('info', 15)}</button>
       <span class="spacer"></span>
-      ${d.isLive && html`
-        <button class="control compact-btn" title="Open live interactive WebRTC KVM session" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Live KVM</button>
-        <button class="subtle" title="Open JetKVM Web UI" onClick=${() => openLiveWebUI(d, '')}>${icon('launch', 13)} Web UI</button>
+      ${d.isLive && hasLiveTransport() && html`
+        <button class="control compact-btn" title="Open live interactive WebRTC KVM window" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Live KVM</button>
+        <button class="subtle" title="Open JetKVM Web UI in default browser" onClick=${() => openLiveWebUI(d, '')}>${icon('launch', 13)} Web UI</button>
       `}
-      <button class="subtle" title="Open detached paired preview window" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>
+      ${hasLiveTransport() && html`<button class="subtle" title="Open detached paired preview window" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
       <button class="icon" title="Previous device" aria-label="Previous device" onClick=${() => go('prev')}>${icon('left')}</button>
       <button class="icon" title="Next device" aria-label="Next device" onClick=${() => go('next')}>${icon('right')}</button>
     </div>`}
-    <button class="large-pick" data-point="snapshot" title="Enlarge snapshot" onClick=${() => go('preview')}>
-      <span class="sr">Enlarge ${d.name} snapshot · </span>
+    <button class="large-pick" data-point="snapshot" aria-label="Enlarge snapshot" onClick=${() => go('preview')}>
       <${Snapshot} d=${d} tag=${false} showAgentRing=${true} onCycleLcd=${id => go('cycleLcd', id)} />
       <span class="stamp">${icon('expand', 15)}</span>
     </button>
@@ -105,23 +142,33 @@ export function Console({ d, detached = false, go }) {
       <span>· ${caption(d)}${skuTag ? ' · ' + skuTag : ''}</span>
       <button class="subtle lcd-pill" onClick=${() => go('cycleLcd', d.id)} title="Cycle physical JetKVM display page">LCD p${pageNum}/${totalPages}</button>
       <button class="subtle lcd-pill" onClick=${() => go('lcd', d.id)} title="Inspect live physical JetKVM display (V)">Display</button>
-      ${d.isLive && canSendHid && html`
-        <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} title="Toggle USB Mouse Jiggler to prevent host sleep"
-          onClick=${() => setLiveJiggler(d.id, !d.jigglerEnabled)}>${d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}</button>
+      ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
+        <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} disabled=${busyOp('jiggler')} title="Toggle USB Mouse Jiggler to prevent host sleep"
+          onClick=${() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled })}>${busyOp('jiggler') ? 'Saving…' : d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}</button>
+      `}
+      ${hasHeldHidKeys(d) && liveCtrl && html`
+        <button class="subtle lcd-pill warn-pill" disabled=${busyOp('releaseKeys')} title="Held USB HID keys detected — release all keys"
+          onClick=${() => go('releaseKeys', d.id)}>Release keys</button>
       `}
       <span class="spacer"></span>
       ${resDisplay}
     </div>
-    ${d.fault && html`<p class="warning">${icon('warn')}${warning(d)}</p>`}
+    ${opErr
+      ? html`<div class="row warning">${icon('warn')}<span>${opErr}</span><span class="spacer"></span><button class="subtle compact-btn" onClick=${() => go('clearOpError', d.id)}>Dismiss</button></div>`
+      : warnText && html`<p class="warning">${icon('warn')}${warnText}</p>`}
     <div class="row" data-point="access">
       ${icon('mcp', 19)}
       ${d.isLive
         ? html`<span>${d.tokenConfigured
-            ? (d.tokenSource || 'Vault') + ' · ' + (d.tokenRole || 'Auth') + (d.osServicesConnected ? ' · OS Services ' + (d.osServicesVersion || '') : '')
-            : 'No API token saved'}</span>
+            ? (d.tokenSource || 'Keychain') + ' · ' + (d.tokenRole || 'Checking…') +
+              (d.liveAgents?.length ? ' · ' + d.liveAgents[0].agent + (d.liveAgents[0].model ? ' (' + d.liveAgents[0].model + ')' : '') : d.lastAgentName ? ' · Last: ' + d.lastAgentName : '') +
+              (d.osServicesConnected ? ' · OS Svc ' + (d.osServicesVersion || '') : '')
+            : 'No API token saved in Keychain'}</span>
             <span class="spacer"></span>
-            ${osDisp && html`<button class="primary compact-btn" onClick=${() => go('setOsDisplay', { id: d.id, displayId: osDisp, enabled: true })}>Use Display ${osDisp}</button>`}
-            ${d.isLive && detached && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>Live WebRTC</button>`}
+            ${d.fault === '1080p60 refused' && d.tokenRole === 'Admin' && html`<button class="primary compact-btn" disabled=${busyOp('force1080p60')} onClick=${() => go('enable1080p60', d.id)}>Allow 1080p60</button>`}
+            ${disableLegacyOs && d.tokenRole === 'Admin' && html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: '', enabled: false })}>Use HDMI</button>`}
+            ${osDisp && html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: osDisp, enabled: true })}>Use Display ${osDisp}</button>`}
+            ${d.isLive && detached && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>Live WebRTC</button>`}
             <button class="subtle" onClick=${() => go('agents')}>MCP ${icon('right', 12)}</button>`
         : html`<span>${connected(d) ? d.agent + ' · ' + (d.taken ? 'Input paused (-32005)' : d.role + ' access') : 'No active MCP session'}</span>
             <span class="spacer"></span>
@@ -131,12 +178,12 @@ export function Console({ d, detached = false, go }) {
     </div>
     ${detached && canSendHid && html`<div class="row quick-macro-bar">
       <span class="caption">USB HID:</span>
-      ${quickMacros.map(([act, , wire]) => html`<button key=${act} class="control compact-btn" onClick=${() => go('send', { label: act, keys: wire })}>${act}</button>`)}
+      ${quickMacros.map(([act, , wire]) => html`<button key=${act} class="control compact-btn" disabled=${busyOp('shortcut')} onClick=${() => go('send', { label: act, keys: wire })}>${act}</button>`)}
     </div>`}
     <div class="actions console-actions">
       <button class="primary" onClick=${() => go('preview')}>${icon('expand')}${detached ? 'Zoom 2×' : 'Expand'}</button>
       <button disabled=${!d.ssh && !d.guestTerminalReady} onClick=${() => go('ssh')}>${icon('terminal')}SSH</button>
-      <button disabled=${!(canSendHid || d.guestClipboardReady || (d.isLive && usbDetached && d.tokenRole !== 'View'))} onClick=${() => go('keys')}>${icon('keys')}${d.isLive && usbDetached ? 'LAN WOL' : 'Shortcuts'}</button>
+      <button disabled=${!(canSendHid || d.guestClipboardReady || (d.isLive && usbDetached && liveCtrl))} onClick=${() => go('keys')}>${icon('keys')}${d.isLive && usbDetached ? 'LAN WOL' : 'Shortcuts'}</button>
       <button onClick=${() => go('settings')}>${icon('sliders')}Settings</button>
     </div>
   </section>`
@@ -144,30 +191,46 @@ export function Console({ d, detached = false, go }) {
 
 export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go }) {
   const filteredAudit = actorFilter === 'all' ? audit : audit.filter(e => e.actorKind === actorFilter)
-  const pauseHint = isAppleClient() ? 'Global MCP HID Kill-Switch (⌘⇧.)' : 'Global MCP HID Kill-Switch (Ctrl+Shift+.)'
 
   if (isLiveMode) {
-    const authedCount = rows.filter(x => x.tokenConfigured && !isAuthFault(x) && online(x)).length
+    const authedCount = rows.filter(x => x.tokenConfigured && !isAuthFault(x) && online(x) && x.tokenRole != null).length
+    const activeAgentsTotal = rows.reduce((sum, x) => sum + (x.liveAgents?.length || 0), 0)
     return html`<section class="page scroll agents-page">
       <div class="row agent-head">
-        <h2 class="agent-count" data-point="mcp">${authedCount} of ${rows.length} Minis authenticated</h2>
+        <h2 class="agent-count" data-point="mcp">${activeAgentsTotal > 0 ? activeAgentsTotal + ' active MCP agent' + (activeAgentsTotal === 1 ? '' : 's') : authedCount + ' of ' + rows.length + ' Minis authenticated'}</h2>
         <span class="spacer"></span>
       </div>
       <div data-point="access">
         ${rows.length === 0 && html`<p>No Tailscale JetKVM devices discovered yet.</p>`}
         ${rows.map(d => {
           const mcpURL = (d.baseURL || ('http://' + d.host)) + '/api/mcp'
+          const activeActors = d.liveAgents || []
+          const chainBadge = d.auditChainIntact === false
+            ? 'Audit chain warning'
+            : (d.auditCardAvailable && d.auditChainIntact === true && (d.auditVerifiedLines || 0) > 0)
+            ? 'SHA-256 audit intact (' + d.auditVerifiedLines + ')'
+            : ''
           return html`<section class="agent compact-agent" key=${d.id}>
             <div class="row">
               <button class="device-info" onClick=${() => go('console', d.id)}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('right', 12)}</button>
               <span class="spacer"></span>
-              <span class="caption"><strong>${d.tokenConfigured ? (d.tokenRole || 'Checking') : 'No token'}</strong> · ${!online(d) ? 'Offline' : isAuthFault(d) ? d.fault : 'API ready'}</span>
+              <span class="caption"><strong>${d.tokenConfigured ? (d.tokenRole || (isAuthFault(d) ? 'Rejected' : 'Checking…')) : 'No token'}</strong> · ${!online(d) ? 'Offline' : isAuthFault(d) ? d.fault : d.isCheckingInitial ? 'Checking…' : d.webUIControlActive ? 'Web UI in control' : 'API ready'}</span>
             </div>
+            ${activeActors.length > 0 && html`
+              <div class="row caption">
+                <span>Active MCP: <strong>${activeActors.map(a => a.agent + (a.model ? ' (' + a.model + ')' : '') + (a.action ? ' · ' + a.action : '')).join(', ')}</strong></span>
+              </div>
+            `}
+            ${!activeActors.length && (d.lastAgentName || chainBadge) && html`
+              <div class="row caption">
+                <span>${d.lastAgentName ? 'Last MCP: ' + d.lastAgentName + (d.lastModelName ? ' (' + d.lastModelName + ')' : '') : ''}${d.lastAgentName && chainBadge ? ' · ' : ''}${chainBadge}</span>
+              </div>
+            `}
             <div class="row agent-subrow">
               <span class="caption">${mcpURL}</span>
               <span class="spacer"></span>
               <button class="link" onClick=${() => go('copy', mcpURL)}>${icon('copy', 13)} MCP URL</button>
-              <button class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Web UI ↗</button>
+              ${hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Web UI ↗</button>`}
               <button class="control compact-btn" onClick=${() => go('settings', d.id)}>Token…</button>
             </div>
           </section>`
@@ -176,14 +239,22 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
 
       ${audit.length > 0 && html`<section class="audit-section">
         <div class="row audit-header">
-          <h3>Session activity log</h3>
-        </div>
-        ${audit.slice(0, 5).map(ev => html`<div class="row audit-row" key=${ev.id}>
-          <span class="audit-badge">${ev.actorKind === 'person' ? 'Op' : 'Sys'}</span>
-          <span class="audit-text"><strong>${ev.actor}</strong> · ${ev.hostName} — ${ev.detail}</span>
+          <h3>Activity log</h3>
           <span class="spacer"></span>
-          <span class="caption">${ev.when}</span>
-        </div>`)}
+          <div class="mini-filter" role="group" aria-label="Filter activity by actor">
+            ${[['all', 'All'], ['person', 'Operator'], ['agent', 'AI Agents']].map(([k, lbl]) =>
+              html`<button key=${k} aria-pressed=${actorFilter === k} onClick=${() => go('actorFilter', k)}>${lbl}</button>`
+            )}
+          </div>
+        </div>
+        ${filteredAudit.length === 0
+          ? html`<p class="quiet">No recorded events for this actor filter.</p>`
+          : filteredAudit.slice(0, 6).map(ev => html`<div class="row audit-row" key=${ev.id}>
+              <span class="audit-badge">${ev.actorKind === 'person' ? 'Op' : 'AI'}</span>
+              <span class="audit-text"><strong>${ev.actor}${ev.model ? ' (' + ev.model + ')' : ''}</strong> · ${ev.hostName} · ${ev.detail}</span>
+              <span class="spacer"></span>
+              <span class="caption">${formatAuditAge(ev)}</span>
+            </div>`)}
       </section>`}
     </section>`
   }
@@ -194,7 +265,7 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
     <div class="row agent-head">
       <h2 class="agent-count" data-point="mcp">${agents.filter(connected).length} active MCP sessions</h2>
       <span class="spacer"></span>
-      ${agents.length > 0 && html`<button class=${'control compact-btn ' + (globalPaused ? 'active-warn' : '')} title=${pauseHint} onClick=${() => go('killSwitch')}>
+      ${agents.length > 0 && html`<button class=${'control compact-btn ' + (globalPaused ? 'active-warn' : '')} title="Global MCP HID Kill-Switch (⌘⇧.)" onClick=${() => go('killSwitch')}>
         ${icon('hand', 13)} ${globalPaused ? 'Resume all' : 'Pause all'}
       </button>`}
     </div>
@@ -241,9 +312,9 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
         ? html`<p class="quiet">No recorded events for this actor filter.</p>`
         : filteredAudit.slice(0, 4).map(ev => html`<div class="row audit-row" key=${ev.id}>
             <span class="audit-badge">${ev.actorKind === 'person' ? 'Op' : 'AI'}</span>
-            <span class="audit-text"><strong>${ev.actor}</strong> · ${ev.hostName} — ${ev.detail}</span>
+            <span class="audit-text"><strong>${ev.actor}</strong> · ${ev.hostName} · ${ev.detail}</span>
             <span class="spacer"></span>
-            <span class="caption">${ev.when}</span>
+            <span class="caption">${formatAuditAge(ev)}</span>
           </div>`)}
     </section>`}
   </section>`
@@ -267,36 +338,38 @@ export function Sheet({
   notice,
   rows,
   tailnetName = 'dog-basilisk.ts.net',
-  tokenStoreName = 'Keychain',
+  tailscaleError = '',
   isLiveMode = false,
-  guestTermOutput = '',
+  guestTermState = { ran: false, ok: true, output: '' },
   regionZoomImage = '',
-  pulledClip = '',
   launchAtLogin = false,
+  demoVisible = false,
+  privacyBlur = false,
+  pendingOps = {},
+  opErrors = {},
   discovered = []
 }) {
   const dialog = useRef(null)
   const scaleFrom = useRef(null)
   const closing = useRef(false)
-  const nativeHost = hasNativeHost()
-  const preferUsbShell = Boolean(
-    d?.isLive &&
-    d?.guestTerminalReady &&
-    (!d?.ssh || (!nativeHost && typeof matchMedia === 'function' && matchMedia('(max-width: 767px)').matches))
-  )
+  const demoTypeTimers = useRef([])
+  const clickCoalTimer = useRef(null)
   const zoom = useSignal(false)
   const clickMode = useSignal(false)
   const wolMac = useSignal(d?.wolDevices?.[0]?.macAddress || '')
   const shell = useSignal(false)
-  const usbShellMode = useSignal(preferUsbShell)
+  const usbShellMode = useSignal(false)
   const usbCmd = useSignal('uptime')
   const editName = useSignal(d?.name || '')
   const editScreen = useSignal(d?.screen || 'mac')
   const host = useSignal(d?.ssh || '')
   const tokenInput = useSignal('')
-  const osCapturePick = useSignal(
-    d?.osServicesVideoEnabledSetting && d?.osServicesCaptureDisplay ? 'disp:' + d.osServicesCaptureDisplay : 'hdmi'
-  )
+  const initialOsPick = d?.osServicesVideoEnabledSetting
+    ? (d?.osServicesCaptureDisplay ? 'disp:' + d.osServicesCaptureDisplay : 'auto')
+    : 'hdmi'
+  const osCapturePick = useSignal(initialOsPick)
+  const initialForce1080 = !!d?.force1080p60Enabled
+  const force1080Draft = useSignal(initialForce1080)
   const layout = useSignal(d?.layout || 'US')
   const quality = useSignal(d?.quality || 'Auto')
   const label = useSignal(isLiveMode ? '' : 'Lab Mac')
@@ -308,9 +381,9 @@ export function Sheet({
   const maskHid = useSignal(false)
   const typingProgress = useSignal(0)
 
-  useLayoutEffect(() => {
-    if (pulledClip) hidText.value = pulledClip
-  }, [pulledClip])
+  const busyOp = prefix => !!(d && pendingOps[d.id + ':' + prefix])
+  const liveCtrl = canControlLive(d)
+  const totalLcdPages = d?.isLive && d?.model === 'JetKVM Mini' ? 4 : 3
 
   useLayoutEffect(() => {
     const el = dialog.current
@@ -318,6 +391,9 @@ export function Sheet({
     el.showModal()
     if (panel === 'preview' && d) previewMotion(el, d.id)
     return () => {
+      clearTimeout(clickCoalTimer.current)
+      for (const t of demoTypeTimers.current) clearTimeout(t)
+      demoTypeTimers.current = []
       el.close()
       if (before?.isConnected) before.focus({ preventScroll: true })
     }
@@ -327,12 +403,13 @@ export function Sheet({
   const models = [['JetKVM Mini', 'JetKVM Mini'], ['JetKVM', 'JetKVM']]
   const screens = [['mac', 'macOS'], ['unraid', 'Unraid OS'], ['linux', 'Linux'], ['server', 'Proxmox VE'], ['windows', 'Windows']]
   const sshCmd = d?.isLive ? ('ssh ' + (d?.ssh || '')) : ('ssh demo@' + d?.ssh)
+  const sshPattern = '([a-zA-Z0-9][a-zA-Z0-9._\\-]*@)?([a-zA-Z0-9][a-zA-Z0-9.\\-]*|\\[[0-9a-fA-F:]+\\])(?::[0-9]{1,5})?'
   const titles = {
     prefs: 'Command Center settings',
     network: 'Tailscale',
     settings: 'JetKVM settings',
     keys: 'Keyboard shortcuts',
-    ssh: nativeHost ? 'SSH in Terminal' : 'SSH & Remote Shell',
+    ssh: 'SSH in Terminal',
     info: 'Device details',
     lcd: 'JetKVM physical display',
     add: isLiveMode ? 'Add a Tailscale KVM' : 'Add a demo KVM',
@@ -340,6 +417,9 @@ export function Sheet({
   }
 
   const done = () => {
+    clearTimeout(clickCoalTimer.current)
+    for (const t of demoTypeTimers.current) clearTimeout(t)
+    demoTypeTimers.current = []
     if (panel !== 'preview' || !d) return go('dismiss')
     if (closing.current) return
     closing.current = true
@@ -349,40 +429,91 @@ export function Sheet({
     })
   }
 
+  const requestCropAt = (box, clientX, clientY, isFocal) => {
+    if (!d?.isLive || !d.liveImage) return
+    const img = box.querySelector('.host-frame img')
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return
+    const rendered = computeRenderedImageBox(img)
+    if (!rendered) return
+    const nx = isFocal ? Math.max(0, Math.min(1, (clientX - rendered.left) / rendered.width)) : 0.5
+    const ny = isFocal ? Math.max(0, Math.min(1, (clientY - rendered.top) / rendered.height)) : 0.5
+    const natW = img.naturalWidth
+    const natH = img.naturalHeight
+    const cropW = Math.min(natW, Math.max(32, Math.min(480, Math.round(natW * 0.45))))
+    const cropH = Math.min(natH, Math.max(32, Math.min(270, Math.round(natH * 0.45))))
+    const rx = Math.max(0, Math.min(natW - cropW, Math.round(nx * natW - cropW / 2)))
+    const ry = Math.max(0, Math.min(natH - cropH, Math.round(ny * natH - cropH / 2)))
+    requestLiveRegionZoom(d.id, rx, ry, cropW, cropH, natW, natH)
+  }
+
   const toggleZoom = e => {
     const box = dialog.current.querySelector('.zoom-box')
     const rect = box.querySelector('.screen').getBoundingClientRect()
-    const x = e.detail === 2 ? (e.clientX - rect.x) / rect.width : 0.5
-    const y = e.detail === 2 ? (e.clientY - rect.y) / rect.height : 0.5
+    const isFocal = e.detail === 2
+    const x = isFocal ? (e.clientX - rect.x) / rect.width : 0.5
+    const y = isFocal ? (e.clientY - rect.y) / rect.height : 0.5
     scaleFrom.current = { rect, x, y }
     const nextZoom = !zoom.value
     zoom.value = nextZoom
-    if (nextZoom && d?.isLive && d.liveImage) {
-      const img = box.querySelector('.host-frame img')
-      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        const imgRect = img.getBoundingClientRect()
-        const nx = e.detail === 2 ? Math.max(0, Math.min(1, (e.clientX - imgRect.x) / imgRect.width)) : 0.5
-        const ny = e.detail === 2 ? Math.max(0, Math.min(1, (e.clientY - imgRect.y) / imgRect.height)) : 0.5
-        const cropW = Math.min(img.naturalWidth, 480)
-        const cropH = Math.min(img.naturalHeight, 270)
-        const rx = Math.max(0, Math.min(img.naturalWidth - cropW, nx * img.naturalWidth - cropW / 2))
-        const ry = Math.max(0, Math.min(img.naturalHeight - cropH, ny * img.naturalHeight - cropH / 2))
-        requestLiveRegionZoom(d.id, rx, ry, cropW, cropH)
-      }
+    if (nextZoom) {
+      requestCropAt(box, e.clientX, e.clientY, isFocal)
+    } else {
+      go('clearRegionZoom')
     }
   }
 
-  const handlePreviewClick = e => {
-    if (!clickMode.value || !d?.isLive || !d.liveImage) return
+  const mapClickCoords = e => {
+    if (!clickMode.value || !d?.isLive || !d.liveImage) return null
     const img = dialog.current?.querySelector('.host-frame img')
-    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return
-    const r = img.getBoundingClientRect()
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null
+    const rendered = computeRenderedImageBox(img)
+    if (!rendered) return null
+    if (
+      e.clientX < rendered.left ||
+      e.clientX > rendered.left + rendered.width ||
+      e.clientY < rendered.top ||
+      e.clientY > rendered.top + rendered.height
+    ) {
+      return null
+    }
     e.preventDefault()
     e.stopPropagation()
-    const px = ((e.clientX - r.left) / r.width) * img.naturalWidth
-    const py = ((e.clientY - r.top) / r.height) * img.naturalHeight
-    sendLiveRemoteClick(d.id, px, py, e.button === 2, false)
+    if (busyOp('click')) return null
+    const s = ageSeconds(d)
+    if (d.fault || (s != null && s > 30)) {
+      go('notify', 'Frame is stale — click Refresh before sending remote clicks')
+      return null
+    }
+    if (d.webUIControlActive) {
+      go('notify', 'Operator active in Web UI (-32005) — wait 5s before clicking')
+      return null
+    }
+    const px = Math.max(0, Math.min(img.naturalWidth - 1, Math.round(((e.clientX - rendered.left) / rendered.width) * img.naturalWidth)))
+    const py = Math.max(0, Math.min(img.naturalHeight - 1, Math.round(((e.clientY - rendered.top) / rendered.height) * img.naturalHeight)))
+    return { px, py }
+  }
+
+  const handlePreviewSingleClick = e => {
+    if (e.detail > 1) return
+    const pt = mapClickCoords(e)
+    if (!pt) return
+    const right = e.button === 2
+    if (right) {
+      clearTimeout(clickCoalTimer.current)
+      go('remoteClick', { id: d.id, x: pt.px, y: pt.py, right: true, double: false })
+      return
+    }
+    clearTimeout(clickCoalTimer.current)
+    clickCoalTimer.current = setTimeout(() => {
+      go('remoteClick', { id: d.id, x: pt.px, y: pt.py, right: false, double: false })
+    }, 210)
+  }
+
+  const handlePreviewDoubleClick = e => {
+    clearTimeout(clickCoalTimer.current)
+    const pt = mapClickCoords(e)
+    if (!pt) return
+    go('remoteClick', { id: d.id, x: pt.px, y: pt.py, right: false, double: true })
   }
 
   useLayoutEffect(() => {
@@ -396,21 +527,29 @@ export function Sheet({
   }, [zoom.value])
 
   const typeClipboard = () => {
-    if (!hidText.value.trim() || typingProgress.value > 0) return
+    const text = hidText.value
+    if (!text.trim() || typingProgress.value > 0 || busyOp('typeHid')) return
+    if (d?.isLive) {
+      go('typeHid', text)
+      return
+    }
     typingProgress.value = 35
-    setTimeout(() => { typingProgress.value = 80 }, 180)
-    setTimeout(() => {
+    const t1 = setTimeout(() => { typingProgress.value = 80 }, 160)
+    const t2 = setTimeout(() => {
       typingProgress.value = 0
-      go('typeHid', hidText.value)
-    }, 340)
+      go('typeHid', text)
+    }, 300)
+    demoTypeTimers.current = [t1, t2]
   }
 
   const items = commands[d?.screen] || []
   const title = titles[panel]
   const maxLatency = Math.max(40, ...rows.map(r => r.latency || 0))
   const mcpEndpoint = d?.isLive ? ((d.baseURL || ('http://' + d.host)) + '/api/mcp') : ('https://' + d?.host + '/api/mcp')
+  const uptimeLabel = d?.isLive ? formatUptime(d?.uptimeSeconds) : null
+  const sheetErr = panel === 'add' ? opErrors.__manual__ : (d ? opErrors[d.id] : '')
 
-  return html`<dialog ref=${dialog} class=${'material ' + panel} aria-label=${title} onCancel=${e => { e.preventDefault(); done() }} onClick=${e => { if (e.target === dialog.current) done() }}>
+  return html`<dialog ref=${dialog} class=${'material ' + panel + (privacyBlur ? ' privacy-blur' : '')} aria-label=${title} onCancel=${e => { e.preventDefault(); done() }} onClick=${e => { if (e.target === dialog.current) done() }}>
     <div class="sheet-core">
       <div class="bar compact-bar">
         ${d && ['settings', 'preview', 'keys', 'ssh', 'lcd'].includes(panel) && html`<${Hardware} d=${d} />`}
@@ -425,16 +564,18 @@ export function Sheet({
         `}
         ${panel === 'lcd' && d && html`<button class="icon" title="Refresh display state" aria-label="Refresh display state" onClick=${() => go('refreshOne')}>${icon('refresh', 16)}</button>`}
         ${panel === 'preview' && d && html`
-          ${d.isLive && d.liveImage && d.tokenRole !== 'View' && !isUsbDetached(d) && html`
-            <button class=${'control compact-btn ' + (clickMode.value ? 'active-pill' : '')} aria-pressed=${clickMode.value}
-              title="Click directly on the host preview to send USB mouse clicks" onClick=${() => { clickMode.value = !clickMode.value }}>
-              ${clickMode.value ? 'Click On' : 'Click'}
+          ${d.isLive && d.liveImage && liveCtrl && !isUsbDetached(d) && html`
+            <button class=${'control compact-btn ' + (clickMode.value ? 'active-pill' : '')} aria-pressed=${clickMode.value} disabled=${busyOp('click')}
+              title="Click or double-click on the host preview to send USB mouse clicks" onClick=${() => { clickMode.value = !clickMode.value }}>
+              ${busyOp('click') ? 'Clicking…' : clickMode.value ? 'Click On' : 'Click'}
             </button>
           `}
           <${Playback} />
-          <button class="icon" aria-pressed=${zoom.value} aria-label="Zoom snapshot" title="Zoom snapshot" onClick=${toggleZoom}>${icon('zoom')}</button>`}
-        <button class="icon" title="Close" aria-label="Close" onClick=${done}>${icon('close')}</button>
+          <button class="icon" aria-pressed=${zoom.value} aria-label="Zoom snapshot" title="2× Zoom (fetches native HD region crop when live)" onClick=${toggleZoom}>${icon('zoom')}</button>`}
+        <button class="icon" aria-label="Close" onClick=${done}>${icon('close')}</button>
       </div>
+
+      ${sheetErr && html`<div class="row warning compact-p">${icon('warn', 14)}<span>${sheetErr}</span><span class="spacer"></span><button type="button" class="subtle compact-btn" onClick=${() => go('clearOpError', panel === 'add' ? '__manual__' : d?.id)}>Dismiss</button></div>`}
 
       ${panel === 'lcd' && d && html`
         <div class="lcd-inspector">
@@ -443,76 +584,87 @@ export function Sheet({
           </button>
           <div class="lcd-controls">
             <div class="lcd-live-meta">
-              <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? 'Live ST7789 mirror' : d.model + ' preview'}</strong>
+              <strong><span class=${'light ' + (!online(d) ? 'down' : '')}></span> ${d.isLive ? (d.model === 'JetKVM Mini' ? 'Live ST7789 mirror' : 'Live OLED mirror') : d.model + ' preview'}</strong>
               <span class="caption">${d.isLive
                 ? (d.sku === 'jetkvm-mini-wireless'
                     ? (d.lanIP || d.ip) + ' · ' + (d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') + (d.wifiRSSI != null ? ' (' + d.wifiRSSI + ' dBm)' : '') : 'Wi-Fi disconnected')
-                    : (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.rttMs ? ' · ' + d.rttMs + ' ms' : ''))
+                    : (d.lanIP || d.ip) + (d.networkInterface ? ' · ' + d.networkInterface : '') + (d.latency != null ? ' · ' + d.latency + ' ms' : ''))
                 : '240 × 240 IPS · Simulated telemetry'}</span>
             </div>
 
             <div>
-              <div class="compact-h3" style="margin-top:2px">On-device screen (SW2 / SW3)</div>
+              <div class="compact-h3" style="margin-top:2px">${d.model === 'JetKVM Mini' ? 'On-device screen (SW2 / SW3)' : 'On-device OLED page'}</div>
               <div class="mini-filter lcd-filter" role="group" aria-label="On-device screen page">
-                ${(d.isLive
+                ${(d.isLive && d.model === 'JetKVM Mini'
                   ? [[0, 'Home'], [1, 'Status'], [2, 'About'], [3, 'Menu']]
                   : [[0, 'Network'], [1, 'Video'], [2, 'System']]
                 ).map(([idx, lbl]) => html`
-                  <button type="button" key=${idx} aria-pressed=${((d.lcdPage || 0) % (d.isLive ? 4 : 3)) === idx} onClick=${() => go('setLcdPage', { id: d.id, page: idx })}>${lbl}</button>
+                  <button type="button" key=${idx} aria-pressed=${((d.lcdPage || 0) % totalLcdPages) === idx} onClick=${() => go('setLcdPage', { id: d.id, page: idx })}>${lbl}</button>
                 `)}
               </div>
             </div>
 
-            ${d.isLive && d.tokenRole === 'Admin' && html`
+            ${d.isLive && d.model === 'JetKVM Mini' && d.tokenRole === 'Admin' && html`
               <div>
-                <div class="compact-h3">Physical backlight (${d.backlightBrightness ?? 35}/255)</div>
+                <div class="compact-h3">Physical backlight (${d.backlightBrightness != null ? d.backlightBrightness + '/255' : '—'})</div>
                 <div class="mini-filter lcd-filter" role="group" aria-label="Physical display backlight">
                   ${[[0, 'Off'], [15, 'Low'], [35, 'Default'], [160, 'Bright']].map(([val, lbl]) => html`
-                    <button type="button" key=${val} aria-pressed=${(d.backlightBrightness ?? 35) === val} onClick=${() => { setLiveBacklight(d.id, val) }}>${lbl}</button>
+                    <button type="button" key=${val} disabled=${busyOp('backlight')} aria-pressed=${d.backlightBrightness === val}
+                      onClick=${() => go('setBacklight', { id: d.id, brightness: val })}>${lbl}</button>
                   `)}
                 </div>
               </div>
 
               <div>
-                <div class="compact-h3">Mounting orientation (${d.displayRotation || '270'}°)</div>
+                <div class="compact-h3">Mounting orientation (${d.displayRotation ? d.displayRotation + '°' : '—'})</div>
                 <div class="mini-filter lcd-filter" role="group" aria-label="Physical display rotation">
                   ${[['0', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']].map(([deg, lbl]) => html`
-                    <button type="button" key=${deg} aria-pressed=${String(d.displayRotation || '270') === deg} onClick=${() => { setLiveDisplayRotation(d.id, deg) }}>${lbl}</button>
+                    <button type="button" key=${deg} disabled=${busyOp('rotation')} aria-pressed=${d.displayRotation != null && String(d.displayRotation) === deg}
+                      onClick=${() => go('setRotation', { id: d.id, rotation: deg })}>${lbl}</button>
                   `)}
                 </div>
               </div>
             `}
 
-            ${d.isLive && d.tokenRole !== 'Admin' && html`
+            ${d.isLive && d.model === 'JetKVM Mini' && d.tokenRole !== 'Admin' && html`
               <p class="quiet compact-p">Connect an Admin API token in Settings to adjust physical backlight brightness and rotation remotely.</p>
             `}
           </div>
         </div>`}
 
       ${panel === 'preview' && d && html`
-        <div class=${'zoom-box combined' + (clickMode.value ? ' remote-clickable' : '')} onClick=${handlePreviewClick} onContextMenu=${clickMode.value ? handlePreviewClick : null} onDblClick=${clickMode.value ? null : toggleZoom}>
-          <div class=${zoom.value ? 'zoomed' : ''}>
-            <${Snapshot} d=${d} tag=${false} showAgentRing=${true} onCycleLcd=${id => go('cycleLcd', id)} />
+        <div class="zoom-stage">
+          <div class=${'zoom-box combined' + (clickMode.value ? ' remote-clickable' : '')}
+            onClick=${handlePreviewSingleClick}
+            onContextMenu=${clickMode.value ? handlePreviewSingleClick : null}
+            onDblClick=${clickMode.value ? handlePreviewDoubleClick : toggleZoom}>
+            <div class=${zoom.value ? 'zoomed' : ''}>
+              <${Snapshot} d=${d} tag=${false} showAgentRing=${true} onCycleLcd=${id => go('cycleLcd', id)} />
+            </div>
           </div>
           ${zoom.value && d.isLive && regionZoomImage && html`
-            <img class="region-crop-overlay" width="480" height="270" src=${regionZoomImage} alt="Native high-detail region crop" />
+            <img class="region-crop-overlay" src=${regionZoomImage} alt="Native high-detail region crop" />
           `}
         </div>
         <div class="row">
-          <span class="caption">${zoom.value ? '2× · Scroll to pan' : d.model + ' · ' + (d.fault || (d.isLive ? (d.resolutionLabel || 'Connected') : d.qualityLabel)) + ' · LCD p' + (((d.lcdPage || 0) % (d.isLive ? 4 : 3)) + 1) + '/' + (d.isLive ? 4 : 3)}</span>
+          <span class="caption">${zoom.value
+            ? '2× · Scroll to pan' + (d.isLive && d.liveImage ? ' · ' + (isStaleLiveFrame(d) ? 'Last frame ' : '') + age(d) : '')
+            : d.model + ' · ' + (d.fault || (d.isLive ? (d.resolutionLabel || 'Connected') : d.qualityLabel)) +
+              (d.isLive && d.liveImage ? ' · ' + (isStaleLiveFrame(d) ? 'Last frame ' : '') + age(d) : '') +
+              ' · LCD p' + (((d.lcdPage || 0) % totalLcdPages) + 1) + '/' + totalLcdPages}</span>
           <span class="spacer"></span>
-          ${d.isLive && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Live WebRTC</button>`}
-          ${!route.value.detached && html`<button class="control compact-btn" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
+          ${d.isLive && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Live WebRTC</button>`}
+          ${hasLiveTransport() && !route.value.detached && html`<button class="control compact-btn" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
           <button class="control compact-btn" onClick=${() => go('refreshOne')}>${icon('refresh', 14)} Refresh</button>
         </div>
-        <${Actions} d=${d} go=${go} />`}
+        <${Actions} d=${d} go=${go} pendingOps=${pendingOps} />`}
 
       ${panel === 'info' && d && html`
         <div class="row compact-portrait-row">
           <${Portrait} d=${d} />
           <div class="portrait-meta">
             <strong>${status(d)}</strong>
-            <span class="caption">${d.model}${d.firmware ? ' · fw ' + d.firmware : ''}</span>
+            <span class="caption">${d.model}${d.firmware ? ' · fw ' + d.firmware : ''}${uptimeLabel ? ' · up ' + uptimeLabel : ''}</span>
           </div>
         </div>
         <div class="detail-grid">
@@ -531,17 +683,19 @@ export function Sheet({
         </div>
         <div class="row sheet-footer">
           <button class="control compact-btn" onClick=${() => go('settings')}>JetKVM settings…</button>
-          ${d.isLive && html`<button class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Open Web UI ↗</button>`}
-          ${d.isLive && d.tokenRole !== 'View' && (d.wolDevices || []).length > 0 && html`
-            <button class="control compact-btn" title=${'Send Layer-2 Wake-on-LAN packet to ' + d.wolDevices[0].name}
-              onClick=${() => sendLiveWOL(d.id, d.wolDevices[0].macAddress, d.wolDevices[0].broadcastIP || '')}>
+          ${d.isLive && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>Open Web UI ↗</button>`}
+          ${d.isLive && liveCtrl && (d.wolDevices || []).length > 0 && html`
+            <button class="control compact-btn" disabled=${busyOp('wol')} title=${'Send Layer-2 Wake-on-LAN packet to ' + d.wolDevices[0].name}
+              onClick=${() => go('sendWol', { id: d.id, mac: d.wolDevices[0].macAddress, broadcast: d.wolDevices[0].broadcastIP || '' })}>
               ${icon('bolt', 13)} WOL ${d.wolDevices[0].name}
             </button>
           `}
           <span class="spacer"></span>
-          ${suggestedOsDisplay(d)
-            ? html`<button class="primary compact-btn" onClick=${() => go('setOsDisplay', { id: d.id, displayId: suggestedOsDisplay(d), enabled: true })}>Use Display ${suggestedOsDisplay(d)}</button>`
-            : d.fault === 'No HDMI' && !isUsbDetached(d) && html`<button class="primary compact-btn" onClick=${() => go('wakeHost', d.id)}>${icon('bolt', 14)} Wake USB</button>`}
+          ${d.fault === '1080p60 refused' && d.tokenRole === 'Admin'
+            ? html`<button class="primary compact-btn" disabled=${busyOp('force1080p60')} onClick=${() => go('enable1080p60', d.id)}>Allow 1080p60</button>`
+            : suggestedOsDisplay(d)
+            ? html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: suggestedOsDisplay(d), enabled: true })}>Use Display ${suggestedOsDisplay(d)}</button>`
+            : d.fault === 'No HDMI' && !isUsbDetached(d) && liveCtrl && html`<button class="primary compact-btn" disabled=${d.waking || busyOp('wake') || d.webUIControlActive} onClick=${() => go('wakeHost', d.id)}>${icon('bolt', 14)} ${d.waking || busyOp('wake') ? 'Waking…' : 'Wake USB'}</button>`}
         </div>`}
 
       ${panel === 'ssh' && d && (d.isLive ? html`
@@ -556,22 +710,28 @@ export function Sheet({
         ${usbShellMode.value && d.guestTerminalReady ? html`
           <div class="terminal">
             <div>${icon('terminal', 15)} JetKVM OS Services · USB Shell</div>
-            <pre>${guestTermOutput || '% Ready — run a shell command over USB OS Services.'}</pre>
+            <pre class=${guestTermState.ran && !guestTermState.ok ? 'term-err' : ''}>${!guestTermState.ran
+              ? '% Ready — run a shell command over USB OS Services.'
+              : !guestTermState.ok
+              ? 'Error: ' + (guestTermState.output || 'USB shell request failed')
+              : guestTermState.output.trim()
+              ? guestTermState.output
+              : '(Command exited 0 with empty stdout)'}</pre>
           </div>
-          <form class="row" style="margin-top:8px" onSubmit=${e => { e.preventDefault(); runLiveGuestTerminal(d.id, usbCmd.value) }}>
+          <form class="row" style="margin-top:8px" onSubmit=${e => { e.preventDefault(); go('runUsbShell', { id: d.id, cmd: usbCmd.value }) }}>
             <input type="text" aria-label="USB shell command" style="flex:1;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:var(--plain)"
               value=${usbCmd.value} placeholder="uptime" onInput=${e => { usbCmd.value = e.currentTarget.value }} />
-            <button type="submit" class="primary compact-btn">Run over USB</button>
+            <button type="submit" class="primary compact-btn" disabled=${d.webUIControlActive || busyOp('guestTerminal')}>${busyOp('guestTerminal') ? 'Running…' : 'Run over USB'}</button>
           </form>` : html`
           <div class="terminal">
-            <div>${icon('terminal', 15)} ${nativeHost ? 'macOS Terminal · Live Tailscale SSH' : 'SSH Client · Live Tailscale SSH'}</div>
+            <div>${icon('terminal', 15)} macOS Terminal · Live Tailscale SSH</div>
             <pre>${'% ' + sshCmd}</pre>
           </div>
-          <p class="quiet compact-p">${nativeHost ? 'Opens your default macOS SSH terminal application directly over Tailscale.' : 'Launches your system ssh:// handler over Tailscale, or copy the command below.'}</p>
+          <p class="quiet compact-p">Opens your default macOS SSH terminal application directly over Tailscale.</p>
           <div class="row">
             <button class="control" onClick=${() => go('copy', sshCmd)}>${icon('copy', 15)} Copy command</button>
             <span class="spacer"></span>
-            <button class="primary" disabled=${!d.ssh} onClick=${() => { launchLiveSSH(d.ssh); done() }}>${icon('terminal', 15)} ${nativeHost ? 'Open in Terminal' : 'Open ssh://'}</button>
+            <button class="primary" disabled=${!d.ssh} onClick=${() => { launchLiveSSH(d.ssh); done() }}>${icon('terminal', 15)} Open in Terminal</button>
           </div>`}` : html`
         <p class="compact-p">Attached computer · ${d.ssh}</p>
         <div class="terminal">
@@ -587,7 +747,7 @@ export function Sheet({
 
       ${panel === 'keys' && d && html`
         <div class="keys-grid">
-          ${items.map(([action, keys, wire]) => html`<button class="row key-chip" key=${keys} disabled=${isUsbDetached(d)} onClick=${() => go('send', d.isLive ? { label: action, keys: wire } : action)}>
+          ${items.map(([action, keys, wire]) => html`<button class="row key-chip" key=${keys} disabled=${isUsbDetached(d) || d.webUIControlActive || busyOp('shortcut') || (d.isLive && !liveCtrl)} onClick=${() => go('send', d.isLive ? { label: action, keys: wire } : action)}>
             <span>${action}</span>
             <span class="spacer"></span>
             <span class="kbd-group">${keys.split(' ').map(k => html`<kbd key=${k}>${k}</kbd>`)}</span>
@@ -595,65 +755,88 @@ export function Sheet({
         </div>
         ${!d.isLive && d.locked && html`<button class="control compact-btn" style="margin-top:6px" onClick=${() => go('unlock')}>Restore demo desktop</button>`}
 
-        <h3 class="compact-h3">${d.isLive && d.guestClipboardReady ? 'USB HID & OS Services clipboard' : 'Type clipboard via USB HID'}</h3>
+        <div class="row" style="margin-top:8px;margin-bottom:3px">
+          <h3 class="compact-h3" style="margin:0">${d.isLive && d.guestClipboardReady ? 'USB HID & OS Services clipboard' : 'Type clipboard via USB HID'}</h3>
+          <span class="spacer"></span>
+          ${d.isLive && d.capsLockOn && html`<span class="caps-warn">${icon('warn', 12)} Host Caps Lock ON</span>`}
+        </div>
         <div class="hid-box">
           <div class="row">
-            <input type=${maskHid.value ? 'password' : 'text'} aria-label="Text to type via USB HID" value=${hidText.value}
+            <input type=${maskHid.value ? 'password' : 'text'} aria-label="Text to type via USB HID" maxlength="2000" value=${hidText.value}
               placeholder="FileVault, BIOS, or shell command…" onInput=${e => { hidText.value = e.currentTarget.value }} />
             <label class="mask-toggle"><input type="checkbox" checked=${maskHid.value} onChange=${e => { maskHid.value = e.currentTarget.checked }} /> Mask</label>
           </div>
-          ${typingProgress.value > 0 && html`<div class="hid-bar"><span style=${'width:' + typingProgress.value + '%'}></span></div>`}
+          ${(typingProgress.value > 0 || busyOp('typeHid')) && html`<div class="hid-bar"><span style=${'transform:scaleX(' + ((busyOp('typeHid') ? 100 : typingProgress.value) / 100) + ')'}></span></div>`}
           <div class="row">
-            <button class="control compact-btn" type="button" onClick=${async () => { hidText.value = await readClipboard() }}>Read clipboard</button>
-            ${d.isLive && d.guestClipboardReady && html`
-              <button class="control compact-btn" type="button" onClick=${() => pullLiveGuestClipboard(d.id)}>Pull host clip</button>
-              <button class="control compact-btn" type="button" disabled=${!hidText.value} onClick=${() => pushLiveGuestClipboard(d.id, hidText.value)}>Set host clip</button>
+            <button class="control compact-btn" type="button" onClick=${async () => {
+              const clip = await readClipboard()
+              if (clip) hidText.value = clip
+              else go('notify', 'macOS clipboard is empty')
+            }}>Read clipboard</button>
+            ${d.isLive && d.guestClipboardReady && liveCtrl && html`
+              <button class="control compact-btn" type="button" disabled=${busyOp('pullClip')} onClick=${() => go('pullHostClip', d.id)}>${busyOp('pullClip') ? 'Pulling…' : 'Pull host clip'}</button>
+              <button class="control compact-btn" type="button" disabled=${!hidText.value || busyOp('pushClip')} onClick=${() => go('pushHostClip', { id: d.id, text: hidText.value })}>${busyOp('pushClip') ? 'Setting…' : 'Set host clip'}</button>
             `}
             <span class="spacer"></span>
-            ${d.isLive && !isUsbDetached(d) && d.tokenRole !== 'View' && html`
-              <button class=${'control compact-btn ' + (d.jigglerEnabled ? 'active-pill' : '')} type="button" onClick=${() => setLiveJiggler(d.id, !d.jigglerEnabled)}>
+            ${d.isLive && !isUsbDetached(d) && liveCtrl && html`
+              <button class=${'control compact-btn ' + (hasHeldHidKeys(d) ? 'warn-pill' : '')} type="button" disabled=${busyOp('releaseKeys') || d.webUIControlActive}
+                title="Zero all USB HID modifiers and keycodes" onClick=${() => go('releaseKeys', d.id)}>
+                ${busyOp('releaseKeys') ? 'Releasing…' : 'Release keys'}
+              </button>
+              <button class=${'control compact-btn ' + (d.jigglerEnabled ? 'active-pill' : '')} type="button" disabled=${busyOp('jiggler')}
+                onClick=${() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled })}>
                 ${d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}
               </button>
             `}
-            <button class="primary compact-btn" type="button" disabled=${isUsbDetached(d)} onClick=${typeClipboard}>Type keystrokes</button>
+            <button class="primary compact-btn" type="button" disabled=${isUsbDetached(d) || d.webUIControlActive || busyOp('typeHid') || !hidText.value.trim() || (d.isLive && !liveCtrl)} onClick=${typeClipboard}>
+              ${busyOp('typeHid') ? 'Typing…' : 'Type keystrokes'}
+            </button>
           </div>
-          ${d.isLive && isUsbDetached(d) && d.tokenRole !== 'View' && html`
+          ${d.isLive && isUsbDetached(d) && liveCtrl && html`
             <div class="row" style="border-top:1px solid var(--border);padding-top:6px">
               <input type="text" aria-label="Wake-on-LAN target MAC" placeholder="Target MAC (AA:BB:CC:DD:EE:FF) for LAN WOL"
                 value=${wolMac.value} onInput=${e => { wolMac.value = e.currentTarget.value }} />
-              <button class="primary compact-btn" type="button" disabled=${!wolMac.value.trim()}
-                onClick=${() => sendLiveWOL(d.id, wolMac.value.trim(), '')}>${icon('bolt', 13)} Send LAN WOL</button>
+              <button class="primary compact-btn" type="button" disabled=${!wolMac.value.trim() || busyOp('wol')}
+                onClick=${() => go('sendWol', { id: d.id, mac: wolMac.value.trim(), broadcast: '' })}>${icon('bolt', 13)} ${busyOp('wol') ? 'Sending…' : 'Send LAN WOL'}</button>
             </div>
           `}
         </div>
-        <div class="caption help compact-help">Arrows select · Space preview · Return open · S SSH · K keys · D settings · L play/pause · M MCP</div>`}
+        <div class="caption help compact-help">Arrows select · Space preview · Return open · S SSH · K keys · D settings · B blur · L play/pause · M MCP</div>`}
 
       ${panel === 'prefs' && html`
         <${Picker} label="Appearance" value=${route.value.theme} items=${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onPick=${v => nav({ theme: v })} />
         <${Picker} label="Device view" value=${route.value.v} items=${[['a', 'Snapshot Grid'], ['b', 'Quick Switch']]} onPick=${v => nav({ v })} />
-        ${!nativeHost && html`
-          <${Picker} label="Desktop shell" value=${route.value.layout || 'wide'} items=${[['wide', 'Expanded Multiviewer'], ['compact', 'Compact (620 px Menubar Twin)']]} onPick=${v => nav({ layout: v })} />
-        `}
-        <${Picker} label="Fleet source" value=${route.value.data} items=${[
-          ...(hasLiveTransport() ? [['live', 'Live Tailscale Network']] : []),
-          ['ideal', 'Demo · Online (4 devices)'],
-          ['edge', 'Demo · Issues & Scale (8 devices)'],
-          ['empty', 'Demo · First-run Empty']
-        ]} onPick=${data => go('scenario', data)} />
-        ${nativeHost && html`
+        <label class="row form-row compact-form-row">Privacy blur host screens (B)
+          <span class="spacer"></span>
+          <input type="checkbox" style="width:auto;margin:0" checked=${privacyBlur} onChange=${() => go('toggleBlur')} />
+        </label>
+        ${hasNativeHost() && html`
           <label class="row form-row compact-form-row">Launch at login
             <span class="spacer"></span>
             <input type="checkbox" style="width:auto;margin:0" checked=${launchAtLogin} onChange=${e => setNativeLaunchAtLogin(e.currentTarget.checked)} />
           </label>
+          <label class="row form-row compact-form-row">Offline demo scenarios
+            <span class="spacer"></span>
+            <input type="checkbox" style="width:auto;margin:0" checked=${demoVisible || !isLiveMode} onChange=${e => setNativeDemoScenariosVisible(e.currentTarget.checked)} />
+          </label>
+        `}
+        ${(!hasNativeHost() || demoVisible || !isLiveMode) && html`
+          <${Picker} label="Active source" value=${route.value.data} items=${[
+            ...(hasLiveTransport() ? [['live', 'Live Tailscale Network']] : []),
+            ['ideal', 'Demo · Online'],
+            ['edge', 'Demo · Degraded'],
+            ['empty', 'Demo · Empty']
+          ]} onPick=${data => go('scenario', data)} />
         `}
         <button class="row key-row compact-key-row" onClick=${() => go('network')}>${icon('tails')} Tailscale devices <span class="spacer"></span>${icon('right', 14)}</button>
         <button class="row key-row compact-key-row" onClick=${() => go('add')}>${icon('plus')} ${isLiveMode ? 'Add a Tailscale KVM…' : 'Add a demo KVM…'}</button>
-        <p class="quiet compact-p">${isLiveMode ? 'Live mode active. API tokens are stored in ' + tokenStoreName + '; screenshot polling pauses when closed.' : 'Demo mode active (simulated fleet). Switch Fleet source to Live Tailscale to monitor real KVMs.'}</p>
+        <p class="quiet compact-p">${isLiveMode ? 'Live mode active. API tokens stay in macOS Keychain; screenshot polling pauses when closed or covered.' : 'Demo mode active (simulated fleet).'}</p>
         ${!isLiveMode && html`<div class="row"><button class="control compact-btn" onClick=${() => go('reset')}>Reset demo</button></div>`}`}
 
       ${panel === 'network' && html`
+        ${isLiveMode && tailscaleError && html`<p class="warning compact-p">${icon('warn', 14)} ${tailscaleError}</p>`}
         <p class="compact-p">${isLiveMode
-          ? (rows.length ? 'Live tailnet (' + tailnetName + ') · Select a KVM for its transport ladder.' : 'Scanning Tailscale daemon for JetKVM devices…')
+          ? (rows.length ? 'Live tailnet (' + tailnetName + ') · Select a KVM for its transport ladder.' : (tailscaleError ? 'Start Tailscale.app and click Rescan, or add an endpoint manually.' : 'No JetKVM peers found on your Tailscale network yet.'))
           : (rows.length ? 'Simulated tailnet (dog-basilisk.ts.net) · Select a KVM for its failover ladder.' : 'Add a demo KVM to see its Tailscale route.')}</p>
         ${rows.map(x => {
           const warn = x.relay || (x.latency && x.latency >= 80)
@@ -681,59 +864,76 @@ export function Sheet({
       ${panel === 'settings' && d && (d.isLive ? html`
         <form onSubmit=${e => {
           e.preventDefault()
+          const osChanged = d.osServicesConnected && d.tokenRole === 'Admin' && osCapturePick.value !== initialOsPick
+          const f1080Changed = d.tokenRole === 'Admin' && d.force1080p60Enabled != null && force1080Draft.value !== initialForce1080
           go('saveLive', {
             id: d.id,
             name: editName.value.trim(),
             screen: editScreen.value,
             ssh: host.value.trim(),
             model: model.value,
-            token: tokenInput.value.trim()
+            token: tokenInput.value.trim(),
+            osDisplayChanged: osChanged,
+            osDisplayId: osCapturePick.value.startsWith('disp:') ? osCapturePick.value.slice(5) : '',
+            osDisplayEnabled: osCapturePick.value !== 'hdmi',
+            force1080Changed: f1080Changed,
+            force1080Enabled: force1080Draft.value
           })
         }}>
           <label class="row form-row compact-form-row">API token
             <input type="password" aria-label="API token" autocomplete="off" spellcheck="false"
-              placeholder=${d.tokenConfigured ? 'Saved in ' + (d.tokenSource || tokenStoreName) + (d.tokenRole ? ' (' + d.tokenRole + ')' : '') + ' · paste to replace' : 'Paste jk_… token or op://vault/item/token'}
+              placeholder=${d.tokenConfigured ? 'Saved in ' + (d.tokenSource || 'Keychain') + (d.tokenRole ? ' (' + d.tokenRole + ')' : '') + ' · paste to replace' : 'Paste jk_… token or op://vault/item/token'}
               value=${tokenInput.value} onInput=${e => { tokenInput.value = e.currentTarget.value }} />
           </label>
           <div class="row token-actions">
             <span class="caption">Web UI → Settings → Agents and API</span>
             <span class="spacer"></span>
-            ${d.tokenConfigured && html`<button type="button" class="subtle compact-btn" onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>`}
-            <button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>${icon('launch', 12)} Open Web UI ↗</button>
+            ${d.tokenConfigured && html`<button type="button" class="subtle compact-btn" disabled=${busyOp('clearToken')} onClick=${() => go('clearLiveToken', d.id)}>Remove token</button>`}
+            ${hasLiveTransport() && html`<button type="button" class="control compact-btn" onClick=${() => openLiveWebUI(d, '')}>${icon('launch', 12)} Open Web UI ↗</button>`}
           </div>
           <label class="row form-row compact-form-row">Display name
-            <input type="text" aria-label="Display name" maxlength="40" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
+            <input type="text" aria-label="Display name" maxlength="40" placeholder="Blank restores default" value=${editName.value} onInput=${e => { editName.value = e.currentTarget.value }} />
           </label>
           <${Picker} label="Host OS" value=${editScreen.value} items=${screens} onPick=${v => { editScreen.value = v }} />
-          ${d.osServicesConnected && d.tokenRole === 'Admin' && (d.osServicesAvailableDisplays || []).length > 0 && html`
+          ${d.osServicesConnected && d.tokenRole === 'Admin' && ((d.osServicesAvailableDisplays || []).length > 0 || d.osServicesVideoEnabledSetting || d.osServicesCaptureDisplay) && html`
             <${Picker} label="Video source" value=${osCapturePick.value}
-              items=${[['hdmi', 'Physical HDMI'], ...d.osServicesAvailableDisplays.map(id => ['disp:' + id, 'OS Services · Display ' + id])]}
-              onPick=${v => {
-                osCapturePick.value = v
-                if (v === 'hdmi') setLiveOsDisplay(d.id, '', false)
-                else setLiveOsDisplay(d.id, v.slice(5), true)
-              }} />
+              items=${[
+                ['hdmi', 'Physical HDMI'],
+                ['auto', 'OS Services · Auto'],
+                ...(d.osServicesAvailableDisplays || []).map(id => ['disp:' + id, 'OS Services · Display ' + id]),
+                ...(d.osServicesCaptureDisplay && !(d.osServicesAvailableDisplays || []).includes(d.osServicesCaptureDisplay)
+                  ? [['disp:' + d.osServicesCaptureDisplay, 'OS Services · Display ' + d.osServicesCaptureDisplay + ' (unavailable)']]
+                  : [])
+              ]}
+              onPick=${v => { osCapturePick.value = v }} />
+          `}
+          ${d.tokenRole === 'Admin' && d.force1080p60Enabled != null && html`
+            <label class="row form-row compact-form-row">Allow 1080p60 HDMI (30 fps encode)
+              <span class="spacer"></span>
+              <input type="checkbox" style="width:auto;margin:0" checked=${force1080Draft.value} onChange=${e => { force1080Draft.value = e.currentTarget.checked }} />
+            </label>
           `}
           <label class="row form-row compact-form-row">SSH target
-            <input type="text" aria-label="SSH target" maxlength="80" placeholder="user@host.ts.net" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
+            <input type="text" aria-label="SSH target" pattern=${sshPattern} title="Use hostname or user@hostname (letters, numbers, dots, hyphens)" maxlength="80" placeholder="user@host.ts.net (blank restores default)" value=${host.value} onInput=${e => { host.value = e.currentTarget.value }} />
           </label>
 
           ${(d.media || []).length > 0 && html`<div class="media-shelf">
-            <h3 class="compact-h3">TF card images (${d.tokenRole || 'View'})</h3>
+            <h3 class="compact-h3">Virtual media (${d.tokenRole || 'View'})</h3>
             <div class="media-scroll">
               ${d.media.map(m => html`<div class="row media-row" key=${m.id}>
                 ${icon('disc', 14)}
                 <span>${m.filename} <span class="caption">(${m.size})</span></span>
                 <span class="spacer"></span>
-                <button type="button" class="control compact-btn" disabled=${d.tokenRole === 'View'} onClick=${() => go('toggleMedia', { id: d.id, mediaId: m.id, filename: m.filename, mounted: m.mounted })}>${m.mounted ? 'Eject' : 'Mount'}</button>
+                <button type="button" class="control compact-btn" disabled=${!liveCtrl || busyOp('media')} onClick=${() => go('toggleMedia', { id: d.id, mediaId: m.id, filename: m.filename, mounted: m.mounted })}>${busyOp('media') ? 'Working…' : m.mounted ? 'Eject' : 'Mount'}</button>
               </div>`)}
             </div>
           </div>`}
 
           <div class="row sheet-footer">
             <button class="control compact-btn" type="button" onClick=${done}>Cancel</button>
+            ${d.isManual && html`<button class="subtle compact-btn" type="button" disabled=${busyOp('removeManual')} onClick=${() => go('removeLiveManual', d.id)}>${busyOp('removeManual') ? 'Removing…' : 'Remove manual KVM'}</button>`}
             <span class="spacer"></span>
-            <button class="primary compact-btn" type="submit">${tokenInput.value.trim() ? 'Save to ' + tokenStoreName + ' & Connect' : 'Save changes'}</button>
+            <button class="primary compact-btn" type="submit" disabled=${busyOp('saveSettings')}>${busyOp('saveSettings') ? 'Saving…' : tokenInput.value.trim() ? 'Save to Keychain & Connect' : 'Save changes'}</button>
           </div>
         </form>` : html`
         <form onSubmit=${e => { e.preventDefault(); go('save', { ssh: host.value.trim(), quality: quality.value, layout: layout.value, model: model.value }) }}>
@@ -772,17 +972,17 @@ export function Sheet({
             token: manualToken.value.trim()
           })
         }}>
-          <p class="compact-p">JetKVM Minis on your tailnet are discovered automatically. Add another endpoint manually if needed.</p>
-          <label class="row form-row compact-form-row">KVM host / IP<input aria-label="KVM host / IP" placeholder="my-kvm.dog-basilisk.ts.net" value=${manualHost.value} required maxlength="90" onInput=${e => { manualHost.value = e.currentTarget.value }} /></label>
-          <label class="row form-row compact-form-row">Display name<input aria-label="Display name" placeholder="Studio Mac" value=${label.value} required maxlength="48" onInput=${e => { label.value = e.currentTarget.value }} /></label>
+          <p class="compact-p">JetKVM Minis on your tailnet are discovered automatically. Add a Tailscale or HTTPS endpoint manually if needed.</p>
+          <label class="row form-row compact-form-row">KVM host / IP<input placeholder="my-kvm.dog-basilisk.ts.net" value=${manualHost.value} required maxlength="90" onInput=${e => { manualHost.value = e.currentTarget.value }} /></label>
+          <label class="row form-row compact-form-row">Display name<input placeholder="Studio Mac" value=${label.value} required maxlength="48" onInput=${e => { label.value = e.currentTarget.value }} /></label>
           <${Picker} label="KVM model" value=${model.value} items=${models} onPick=${v => { model.value = v }} />
           <${Picker} label="Host OS" value=${os.value} items=${screens} onPick=${v => { os.value = v }} />
-          <label class="row form-row compact-form-row">SSH target<input aria-label="SSH target" placeholder="user@host.ts.net" value=${manualSsh.value} maxlength="80" onInput=${e => { manualSsh.value = e.currentTarget.value }} /></label>
-          <label class="row form-row compact-form-row">API token<input aria-label="API token" type="password" placeholder="Optional jk_… or op://ref" value=${manualToken.value} onInput=${e => { manualToken.value = e.currentTarget.value }} /></label>
+          <label class="row form-row compact-form-row">SSH target<input pattern=${sshPattern} title="Use hostname or user@hostname" placeholder="user@host.ts.net" value=${manualSsh.value} maxlength="80" onInput=${e => { manualSsh.value = e.currentTarget.value }} /></label>
+          <label class="row form-row compact-form-row">API token<input type="password" placeholder="Optional jk_… or op://vault/item/field" value=${manualToken.value} onInput=${e => { manualToken.value = e.currentTarget.value }} /></label>
           <div class="row sheet-footer">
             <button type="button" class="control compact-btn" onClick=${() => { requestLiveRefresh(''); done() }}>Rescan Tailscale</button>
             <span class="spacer"></span>
-            <button class="primary compact-btn" type="submit" disabled=${!manualHost.value.trim() || !label.value.trim()}>Add KVM</button>
+            <button class="primary compact-btn" type="submit" disabled=${!manualHost.value.trim() || !label.value.trim() || !!pendingOps['__manual__:addManual']}>${pendingOps['__manual__:addManual'] ? 'Adding…' : 'Add KVM'}</button>
           </div>
         </form>` : html`
         ${discovered.length > 0 && html`<div class="discovered-box">
@@ -795,7 +995,7 @@ export function Sheet({
         </div>`}
         <form onSubmit=${e => { e.preventDefault(); go('create', { name: label.value.trim(), screen: os.value, model: model.value }) }}>
           <h3 class="compact-h3">Manual / Tailnet entry</h3>
-          <label class="row form-row compact-form-row">Device name<input aria-label="Device name" value=${label.value} required maxlength="48" onInput=${e => { label.value = e.currentTarget.value }} /></label>
+          <label class="row form-row compact-form-row">Device name<input value=${label.value} required maxlength="48" onInput=${e => { label.value = e.currentTarget.value }} /></label>
           <${Picker} label="KVM model" value=${model.value} items=${models} onPick=${v => { model.value = v }} />
           <${Picker} label="Screen" value=${os.value} items=${[['mac', 'Mac mini · macOS'], ['unraid', 'NAS · Unraid OS'], ['linux', 'Ubuntu'], ['server', 'Proxmox'], ['windows', 'Windows']]} onPick=${v => { os.value = v }} />
           <div class="row sheet-footer"><span class="spacer"></span><button class="primary compact-btn" type="submit" disabled=${!label.value.trim()}>Add KVM</button></div>

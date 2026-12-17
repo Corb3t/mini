@@ -13,7 +13,7 @@ export const lcdReady = d => online(d) && d.fault !== 'Busy'
 
 // Matches jetkvm_screen.c lines 768-772 RSSI thresholds on the Wi-Fi board.
 function wifiSignalColor(rssi, valid = true) {
-  if (!valid || rssi == null) return '#9ca3af'
+  if (!valid || rssi == null) return '#808080'
   if (rssi >= -55) return '#22c55e'
   if (rssi >= -67) return '#84cc16'
   if (rssi >= -75) return '#eab308'
@@ -22,7 +22,7 @@ function wifiSignalColor(rssi, valid = true) {
 
 // Matches jetkvm_screen_orientation.c jetkvm_screen_pillar_edge(degrees).
 function pillarEdge(rotation) {
-  const deg = Number(rotation)
+  const deg = Number(rotation ?? 270)
   if (deg === 90) return 'top'
   if (deg === 180) return 'left'
   if (deg === 270) return 'bottom'
@@ -115,27 +115,35 @@ function PhysicalButtons({ edge }) {
 }
 
 function LiveMiniDisplay({ d, prefix }) {
-  const edge = pillarEdge(d.displayRotation || '270')
+  const rotLabel = d.displayRotation || '270'
+  const edge = pillarEdge(rotLabel)
   const page = (d.lcdPage || 0) % 4
   const authPending = !d.tokenConfigured || isAuthFault(d)
   const isWifiBoard = d.sku === 'jetkvm-mini-wireless' || !!d.wifiConnected || !!d.wifiHotspotActive
-  const viewers = d.streamingViewers != null ? d.streamingViewers : 0
+  const isEthernetBoard = d.sku === 'jetkvm-mini-ethernet'
+  const telemetryPending = !authPending && online(d) && d.streamingViewers == null && d.usbState == null
+
   const headerRight = !online(d)
     ? 'Offline'
     : authPending
     ? 'Tailnet'
     : d.wifiHotspotActive
     ? 'Hotspot'
-    : viewers + ' active'
+    : d.streamingViewers == null
+    ? 'Checking…'
+    : d.streamingViewers + ' active'
 
-  const address = d.lanIP || d.ip || '0.0.0.0'
+  const address = d.lanIP || d.ip || '—'
   const macLower = (d.macAddress || '—').toLowerCase()
-  const usbConnected = !authPending && (d.usbState || '').toLowerCase() === 'configured'
-  const hdmiConnected = !authPending && online(d) && d.fault !== 'No HDMI' && !d.osServicesVideoActive
-  const usbText = authPending ? 'Auth req.' : usbConnected ? 'Connected' : 'Disconnected'
-  const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : hdmiConnected ? 'Connected' : 'Disconnected'
-  const green = '#4ade80'
-  const gray = '#a3aab5'
+  const usbKnown = !authPending && d.usbState != null
+  const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'
+  const hdmiKnown = !authPending && online(d) && (d.streamingViewers != null || d.fault != null)
+  const hdmiConnected = hdmiKnown && !d.osServicesVideoActive && !d.fault && (d.resolutionLabel != null || d.liveImage != null)
+
+  const usbText = authPending ? 'Auth req.' : !usbKnown ? '—' : usbConnected ? 'Connected' : 'Disconnected'
+  const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : !hdmiKnown ? '—' : hdmiConnected ? 'Connected' : 'Disconnected'
+  const green = '#22c55e'
+  const gray = '#808080'
   const blOff = !authPending && d.backlightBrightness === 0
 
   // Shift content away from the active 26px button pillar edge (matches STRIP_CLEAR in jetkvm_screen_buttons.c).
@@ -144,7 +152,19 @@ function LiveMiniDisplay({ d, prefix }) {
   const contentW = edge === 'left' || edge === 'right' ? 242 : 272
   const rowGap = edge === 'bottom' || edge === 'top' ? 0 : 6
 
-  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${viewers} data-page=${page} data-rotation=${d.displayRotation || '270'}
+  const boardLabel = isWifiBoard
+    ? 'Mini Wi-Fi (ESP32-P4)'
+    : isEthernetBoard
+    ? 'Mini Ethernet (ESP32-P4)'
+    : 'JetKVM Mini (ESP32-P4)'
+
+  const cloudText = d.cloudConnected
+    ? (d.cloudDomain ? d.cloudDomain.replace(/^https?:\/\//, '') : 'Connected')
+    : d.tokenRole === 'Admin'
+    ? 'Not connected'
+    : 'Admin token req.'
+
+  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM Mini" data-connections=${d.streamingViewers ?? 0} data-page=${page} data-rotation=${rotLabel}
     role="img" aria-label=${'JetKVM Mini physical display, ' + address + ', ' + headerRight + ', USB ' + usbText + ', HDMI ' + hdmiText}>
     <defs>
       <linearGradient id=${prefix + 'rim'} x1="0" y1="0" x2=".15" y2="1">
@@ -175,7 +195,7 @@ function LiveMiniDisplay({ d, prefix }) {
         ${!authPending && d.cloudConnected && !d.wifiHotspotActive && html`
           <path transform=${'translate(' + (contentW - 96) + ' 5)'} d="M4 17h13a4.5 4.5 0 0 0 0-9 7.5 7.5 0 0 0-14 0A4.5 4.5 0 0 0 4 17Z" fill="#ffffff" />
         `}
-        <text class="viewer-total" x=${contentW} y="22" font-size="19" font-weight="460" fill="#e5e7eb" text-anchor="end">${headerRight}</text>
+        <text class="viewer-total" x=${contentW} y="22" font-size="19" font-weight="460" fill=${telemetryPending ? gray : '#e5e7eb'} text-anchor="end">${headerRight}</text>
 
         <text y=${77 + rowGap} font-size=${address.length > 13 ? (contentW < 250 ? '27' : '30') : '34'} font-weight="700" letter-spacing="-.7">${address}</text>
 
@@ -187,7 +207,7 @@ function LiveMiniDisplay({ d, prefix }) {
           : !authPending && isWifiBoard
           ? html`<g transform=${'translate(0 ' + (94 + rowGap) + ')'}>
               <${WifiGlyph} x="0" y="0" color=${wifiSignalColor(d.wifiRSSI, d.wifiConnected)} />
-              <text x="27" y="17" font-size="19.5" font-weight="480">${d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') : 'Disconnected'}</text>
+              <text x="27" y="17" font-size="19.5" font-weight="480">${d.wifiConnected ? (d.wifiSSID || 'Wi-Fi') : (d.tokenRole === 'Admin' ? 'Disconnected' : 'Wi-Fi (Admin req.)')}</text>
             </g>`
           : html`<text y=${110 + rowGap} font-size="19.5" font-weight="460" fill="#ffffff">${d.ipv6Address || (authPending ? (d.macAddress || '—') : macLower)}</text>`}
 
@@ -215,7 +235,7 @@ function LiveMiniDisplay({ d, prefix }) {
         <text y="116" font-size="15.5" fill="#94a3b8">Tailscale IP</text>
         <text y="138" font-size="18.5" font-weight="540">${d.ip}</text>
         <text y="174" font-size="15.5" fill="#94a3b8">Cloud Endpoint</text>
-        <text y="196" font-size="17.5" font-weight="480">${(d.cloudDomain || 'api.jetkvm.com').replace(/^https?:\/\//, '')}</text>
+        <text y="196" font-size="17.5" font-weight="480">${cloudText}</text>
       </g>`}
 
       ${page === 2 && html`<g transform=${'translate(' + padX + ' ' + padY + ')'} fill="#ffffff">
@@ -224,7 +244,7 @@ function LiveMiniDisplay({ d, prefix }) {
         <text y="58" font-size="15.5" fill="#94a3b8">System Version</text>
         <text y="80" font-size="19" font-weight="560">${d.firmware || '—'}</text>
         <text y="116" font-size="15.5" fill="#94a3b8">Board Variant</text>
-        <text y="138" font-size="18" font-weight="520">${isWifiBoard ? 'Mini Wi-Fi (ESP32-P4)' : 'Mini Ethernet (ESP32-P4)'}</text>
+        <text y="138" font-size="18" font-weight="520">${boardLabel}</text>
         <text y="174" font-size="15.5" fill="#94a3b8">MAC · USB Debug</text>
         <text y="196" font-size="16.5" font-weight="480">${macLower + (d.usbDebuggingActive ? ' · JTAG' : '')}</text>
       </g>`}
@@ -251,10 +271,96 @@ function LiveMiniDisplay({ d, prefix }) {
   </svg>`
 }
 
+function LiveStandardDisplay({ d, prefix }) {
+  const page = (d.lcdPage || 0) % 3
+  const authPending = !d.tokenConfigured || isAuthFault(d)
+  const address = d.lanIP || d.ip || '—'
+  const mac = d.macAddress || '—'
+  const headerRight = !online(d)
+    ? 'Offline'
+    : authPending
+    ? 'Tailnet'
+    : d.streamingViewers == null
+    ? 'Checking…'
+    : d.streamingViewers + ' active'
+
+  const usbKnown = !authPending && d.usbState != null
+  const usbConnected = usbKnown && d.usbState.toLowerCase() === 'configured'
+  const hdmiKnown = !authPending && online(d) && (d.streamingViewers != null || d.fault != null)
+  const hdmiConnected = hdmiKnown && !d.osServicesVideoActive && !d.fault && (d.resolutionLabel != null || d.liveImage != null)
+
+  const usbText = authPending ? 'Auth req.' : !usbKnown ? '—' : usbConnected ? 'Connected' : 'Disconnected'
+  const hdmiText = !online(d) ? 'Offline' : authPending ? 'Auth req.' : !hdmiKnown ? '—' : d.waking ? 'EDID sync…' : hdmiConnected ? 'Connected' : 'No signal'
+  const green = '#7ee5b0'
+  const gray = '#808080'
+  const cyan = '#7ec8ff'
+
+  return html`<svg class="lcd" viewBox="0 0 380 380" data-model="JetKVM" data-connections=${d.streamingViewers ?? 0} data-page=${page}
+    role="img" aria-label=${'JetKVM physical display, ' + address + ', ' + headerRight + ', USB ' + usbText + ', HDMI ' + hdmiText}>
+    <defs>
+      <linearGradient id=${prefix + 'rim'} x1="0" y1="0" x2=".15" y2="1">
+        <stop stop-color="#97999c" /><stop offset=".12" stop-color="#373940" /><stop offset=".42" stop-color="#17191c" />
+        <stop offset=".82" stop-color="#55575b" /><stop offset="1" stop-color="#18191c" />
+      </linearGradient>
+      <linearGradient id=${prefix + 'metal'}>
+        <stop stop-color="#121214" /><stop offset=".07" stop-color="#48484c" /><stop offset=".23" stop-color="#2c2d30" />
+        <stop offset=".66" stop-color="#68696c" /><stop offset=".84" stop-color="#8c8e90" /><stop offset=".98" stop-color="#1a1b1c" />
+      </linearGradient>
+      <linearGradient id=${prefix + 'shine'} x1=".1" y1=".85" x2="1" y2=".4">
+        <stop stop-color="#0a0a0b" /><stop offset=".5" stop-color="#101114" /><stop offset=".88" stop-color="#232426" />
+        <stop offset="1" stop-color="#38383b" />
+      </linearGradient>
+    </defs>
+    <g>
+      <path d="M46 93 62 16h256l19 77Z" fill="#44464a" />
+      <path d="M9 137 38 54Q46 33 76 33H300Q330 33 342 59L372 148Z" fill=${'url(#' + prefix + 'metal)'} />
+      <text x="190" y="60" text-anchor="middle" font-size="19" transform="translate(0 13) scale(1 .72)" font-weight="700" fill="#ceced0">JetKVM</text>
+    </g>
+    <rect x="11" y="70" width="354" height="294" rx="64" fill=${'url(#' + prefix + 'rim)'} stroke="#111114" stroke-width="3" />
+    <rect x="17" y="78" width="342" height="280" rx="58" fill="#040405" stroke="#080809" stroke-width="3" />
+    <rect x="33" y="94" width="310" height="249" rx="45" fill=${'url(#' + prefix + 'shine)'} stroke="#424347" />
+    <g transform="translate(59 115)" fill="#f6f6f7" font-family="system-ui,sans-serif">
+      <rect width="32" height="32" rx="9" fill="#2c78ec" />
+      <path d="M9 12a9 9 0 1 0 14 0M13 8h6" fill="none" stroke="white" stroke-linecap="round" stroke-width="3" />
+      <circle cx="16" cy="16" r="3.2" />
+      <text x="41" y="25" font-size="25" font-weight="700">JetKVM</text>
+      ${!authPending && d.cloudConnected && html`<path d="M158 23h14a5 5 0 0 0 0-10 8 8 0 0 0-15 0 5 5 0 0 0 1 10" />`}
+      <text class="viewer-total" x="263" y="24" font-size="20.5" text-anchor="end">${headerRight}</text>
+      ${page === 0 && html`<g>
+        <text y="78" font-size=${address.length > 13 ? '29' : '35'} font-weight="610" letter-spacing="-.8">${address}</text>
+        <text y="102" font-size="20">${mac}</text>
+      </g>`}
+      ${page === 1 && html`<g>
+        <text y="78" font-size="31" font-weight="610" letter-spacing="-.6">${d.resolutionLabel || (hdmiKnown ? 'No HDMI' : '—')}</text>
+        <text y="102" font-size="20" fill=${cyan}>${d.fps != null ? d.fps + ' fps' : (d.osServicesVideoActive ? 'OS Services video' : '—')}</text>
+      </g>`}
+      ${page === 2 && html`<g>
+        <text y="78" font-size=${(d.ip || '').length > 13 ? '28' : '32'} font-weight="610" letter-spacing="-.6">${d.ip || '—'}</text>
+        <text y="102" font-size="20" fill="#c7cad1">${d.firmware ? 'fw ' + d.firmware : 'Firmware unknown'}</text>
+      </g>`}
+      <path d="M0 122h258" stroke="#888a8e" stroke-width="1.4" />
+      <g font-size="20.5" font-weight="500">
+        <g transform="translate(0 156)">
+          <path d="M3-2l14-14m-5 0h5v5M8-7V-16M10-9h8" stroke="white" stroke-width="2.5" fill="none" />
+          <text x="27">USB</text>
+          <text x="0" y="26" fill=${usbConnected ? green : gray}>${usbText}</text>
+        </g>
+        <g transform="translate(144 156)">
+          <path d="M0-13h19v6l-4 4H4L0-7ZM4-9h11" stroke="white" stroke-width="2.3" fill="none" />
+          <text x="27">HDMI</text>
+          <text x="0" y="26" fill=${hdmiConnected ? green : gray}>${hdmiText}</text>
+        </g>
+      </g>
+    </g>
+  </svg>`
+}
+
 export function Display({ d, t }) {
   const prefix = 'glass' + useId().replace(/[^A-Za-z0-9]/g, '')
-  if (d.isLive && d.model === 'JetKVM Mini') {
-    return html`<${LiveMiniDisplay} d=${d} prefix=${prefix} />`
+  if (d.isLive) {
+    return d.model === 'JetKVM Mini'
+      ? html`<${LiveMiniDisplay} d=${d} prefix=${prefix} />`
+      : html`<${LiveStandardDisplay} d=${d} prefix=${prefix} />`
   }
 
   const mini = d.model === 'JetKVM Mini'

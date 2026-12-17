@@ -1,5 +1,3 @@
-// One transition coordinator for the local page and the SwiftUI web view.
-// Keep state and input synchronous. Only the projected selection or image moves.
 const time = { short: 160, select: 246, navigate: 310, expand: 342, return: 225, capture: 660 }
 const settle = 'cubic-bezier(.2,.82,.18,1)'
 const spring = 'cubic-bezier(.23,.91,.25,1.048)'
@@ -96,7 +94,6 @@ export function beforeRoute(prev, next) {
     id,
     previous: prev.node,
     ring: frame(ring()),
-    height: frame($('.popover')).height,
     oldImage,
     clone: image?.cloneNode(true)
   }
@@ -105,7 +102,6 @@ export function beforeRoute(prev, next) {
 }
 
 function transfer(from, clip, image) {
-  // The temporary inert copy can cross scroll containers without clipping.
   if (!from || !shown(image) || !clip) return
   const r = frame(image)
   moving = clip
@@ -138,11 +134,6 @@ export function afterRoute(id, node) {
   if (!p || reduced.matches || !$('.popover') || $('dialog')) return
   const image = shot(id)
   if (p.layout) {
-    const box = $('.popover')
-    const height = frame(box).height
-    if (Math.abs(p.height - height) > 1) {
-      play(box, [{ height: p.height + 'px' }, { height: height + 'px' }], time.navigate)
-    }
     if (p.id === id && node !== 'agents' && p.previous !== 'agents') transfer(p.oldImage, p.clone, image)
     reveal($('.body'), node === 'devices' ? -10 : 14, 0, time.select)
     reveal($('.title h1'), 0, 3)
@@ -152,7 +143,6 @@ export function afterRoute(id, node) {
   match(ring(), p.ring, time.select, spring)
   reveal($('.target') || $('.console .device-info'), 0, 4)
   if (!image || !image.closest('.large-pick') || !p.clone) return
-  // Hold the previous frame as the next host's screen resolves.
   const old = p.clone
   old.inert = true
   old.setAttribute('aria-hidden', 'true')

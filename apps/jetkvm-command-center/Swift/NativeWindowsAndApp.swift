@@ -2,13 +2,13 @@ import SwiftUI
 import WebKit
 import AppKit
 
-// MARK: - Launch Arguments
-
 struct AppOptions {
     var windowMode: Bool = false
     var selfTest: Bool = false
     var liveProbe: Bool = false
+    var demoUnlocked: Bool = false
     var initialMode: FleetSourceMode = .live
+    var probeOutPath: String = ".build/live-probe"
 
     static let current: AppOptions = {
         var o = AppOptions()
@@ -17,32 +17,86 @@ struct AppOptions {
         o.selfTest = args.contains("--self-test")
         o.liveProbe = args.contains("--live-probe")
         if args.contains("--demo") {
+            o.demoUnlocked = true
             o.initialMode = .ideal
         }
         if let idx = args.firstIndex(of: "--scenario"), idx + 1 < args.count,
            let mode = FleetSourceMode(rawValue: args[idx + 1]) {
+            o.demoUnlocked = !mode.isLive
             o.initialMode = mode
+        }
+        if let outIdx = args.firstIndex(of: "--probe-out"), outIdx + 1 < args.count {
+            o.probeOutPath = args[outIdx + 1]
         }
         return o
     }()
 }
 
-// MARK: - Detached KVM Session Window Coordinator
+struct WindowRegistrationProbe: NSViewRepresentable {
+    final class ProbeView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let win = window {
+                Task { @MainActor in
+                    LiveFleetCoordinator.shared.registerCommandCenterWindow(win)
+                }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { ProbeView(frame: .zero) }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
 
 @MainActor
 final class DetachedWindowManager {
     static let shared = DetachedWindowManager()
-    private var controllers: [String: (NSWindow, CommandCenterWebController)] = [:]
+
+    @MainActor
+    private final class DetachedEntry: NSObject, NSWindowDelegate {
+        let id: String
+        let window: NSWindow
+        let controller: CommandCenterWebController
+        var onClose: ((String) -> Void)?
+
+        init(id: String, window: NSWindow, controller: CommandCenterWebController) {
+            self.id = id
+            self.window = window
+            self.controller = controller
+            super.init()
+            self.window.delegate = self
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            LiveFleetCoordinator.shared.unregisterCommandCenterWindow(window)
+            controller.teardown()
+            window.contentViewController = nil
+            window.delegate = nil
+            onClose?(id)
+        }
+    }
+
+    private var entries: [String: DetachedEntry] = [:]
 
     func openConsole(deviceId: String, name: String, host: String, model: String, fleetMode: FleetSourceMode, appearance: AppearanceMode) {
-        if let (win, existing) = controllers[deviceId], win.isVisible {
-            existing.setAppearance(appearance)
-            existing.selectFleetMode(fleetMode)
-            win.makeKeyAndOrderFront(nil)
+        if let existing = entries[deviceId] {
+            existing.controller.setAppearance(appearance)
+            existing.controller.selectFleetMode(fleetMode)
+            existing.window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
             return
         }
-        let hash = "detached=1&node=console&data=\(fleetMode.rawValue)&id=\(deviceId)&theme=\(appearance.rawValue)"
+
+        var queryComps = URLComponents()
+        queryComps.queryItems = [
+            URLQueryItem(name: "detached", value: "1"),
+            URLQueryItem(name: "node", value: "console"),
+            URLQueryItem(name: "data", value: fleetMode.rawValue),
+            URLQueryItem(name: "id", value: deviceId),
+            URLQueryItem(name: "theme", value: appearance.rawValue)
+        ]
+        let hash = queryComps.percentEncodedQuery ?? "detached=1&node=console"
+
         let subController = CommandCenterWebController(
             initialHash: hash,
             frameSize: CGSize(width: 720, height: 500),
@@ -62,13 +116,18 @@ final class DetachedWindowManager {
         win.styleMask = [.titled, .closable, .miniaturizable]
         win.center()
         win.isReleasedWhenClosed = false
+
+        let entry = DetachedEntry(id: deviceId, window: win, controller: subController)
+        entry.onClose = { [weak self] closedId in
+            self?.entries.removeValue(forKey: closedId)
+        }
+        entries[deviceId] = entry
+        LiveFleetCoordinator.shared.registerCommandCenterWindow(win)
+
         win.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        controllers[deviceId] = (win, subController)
     }
 }
-
-// MARK: - Shipped MenuBarExtra Popover (Zero Debug Chrome — Exact 620×478 Surface)
 
 struct MenuBarPopoverSurface: View {
     @ObservedObject var controller: CommandCenterWebController
@@ -78,89 +137,65 @@ struct MenuBarPopoverSurface: View {
             .frame(width: 620, height: 478)
             .background(.regularMaterial)
             .preferredColorScheme(controller.appearance.colorScheme)
+            .onAppear {
+                LiveFleetCoordinator.shared.setPopoverVisible(true)
+            }
+            .onDisappear {
+                LiveFleetCoordinator.shared.setPopoverVisible(false)
+            }
     }
 }
-
-// MARK: - Desktop Window (--window mode: adds fleet source & appearance bar below the popover surface)
 
 struct ReviewWindowPanel: View {
     @ObservedObject var controller: CommandCenterWebController
 
     var body: some View {
         VStack(spacing: 0) {
-            MenuBarPopoverSurface(controller: controller)
-            Divider()
-            HStack(spacing: 10) {
-                Label(controller.fleetMode.isLive ? "Tailscale" : "Demo", systemImage: controller.fleetMode.isLive ? "network" : "play.rectangle")
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize()
-
-                Picker("Source", selection: Binding(
-                    get: { controller.fleetMode },
-                    set: { controller.selectFleetMode($0) }
-                )) {
-                    ForEach(FleetSourceMode.allCases) { item in
-                        Text(item.label).tag(item)
+            CommandCenterWebSurface(controller: controller)
+                .frame(width: 620, height: 478)
+                .background(.regularMaterial)
+                .background(WindowRegistrationProbe().frame(width: 0, height: 0))
+            if controller.demoScenariosVisible {
+                Divider()
+                HStack(spacing: 10) {
+                    Picker("Source", selection: Binding(
+                        get: { controller.fleetMode },
+                        set: { controller.selectFleetMode($0) }
+                    )) {
+                        ForEach(FleetSourceMode.allCases) { item in
+                            Text(item.label).tag(item)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 224)
-
-                Picker("Appearance", selection: Binding(
-                    get: { controller.appearance },
-                    set: { controller.setAppearance($0) }
-                )) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 162)
-
-                Spacer()
-
-                Menu {
-                    Button("Devices", systemImage: "display.2") { controller.jumpTo("devices") }
-                    Button("Console", systemImage: "display") { controller.jumpTo("console") }
-                    Button("MCP activity", systemImage: "clock.arrow.circlepath") { controller.jumpTo("agents") }
-                    Divider()
-                    Button("Refresh Tailscale & Snapshots", systemImage: "arrow.clockwise") {
-                        Task { await LiveFleetCoordinator.shared.refreshNow(includeScreenshots: true, forceMetadata: true) }
-                    }
-                    Divider()
-                    Button("Command Center Settings…", systemImage: "gearshape") { controller.openPreferences() }
-                        .keyboardShortcut(",")
-                } label: {
-                    Label("Actions", systemImage: "ellipsis.circle")
-                        .font(.caption)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                Button("Quit") { NSApplication.shared.terminate(nil) }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                     .controlSize(.small)
-                    .keyboardShortcut("q")
+                    .frame(width: 240)
+
+                    Spacer()
+
+                    Button("Settings…") { controller.openPreferences() }
+                        .controlSize(.small)
+                        .keyboardShortcut(",")
+
+                    Button("Quit") { NSApplication.shared.terminate(nil) }
+                        .controlSize(.small)
+                        .keyboardShortcut("q")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(.regularMaterial)
         }
         .preferredColorScheme(controller.appearance.colorScheme)
     }
 }
-
-// MARK: - Native macOS Settings Scene (⌘,)
 
 struct NativePreferencesView: View {
     @ObservedObject var controller: CommandCenterWebController
 
     var body: some View {
         Form {
-            Section("Appearance & Layout") {
+            Section("Appearance & Startup") {
                 Picker("Appearance", selection: Binding(
                     get: { controller.appearance },
                     set: { controller.setAppearance($0) }
@@ -177,28 +212,32 @@ struct NativePreferencesView: View {
                 ))
             }
 
-            Section("Fleet Source") {
-                Picker("Source", selection: Binding(
-                    get: { controller.fleetMode },
-                    set: { controller.selectFleetMode($0) }
-                )) {
-                    Text("Live Tailscale Network").tag(FleetSourceMode.live)
-                    Text("Demo · Online (4 devices)").tag(FleetSourceMode.ideal)
-                    Text("Demo · Issues & Scale (8 devices)").tag(FleetSourceMode.edge)
-                    Text("Demo · First-run Empty").tag(FleetSourceMode.empty)
+            Section("Tailscale & Demo Mode") {
+                Toggle("Enable offline demo scenarios", isOn: Binding(
+                    get: { controller.demoScenariosVisible },
+                    set: { controller.setDemoScenariosVisible($0) }
+                ))
+                if controller.demoScenariosVisible {
+                    Picker("Active source", selection: Binding(
+                        get: { controller.fleetMode },
+                        set: { controller.selectFleetMode($0) }
+                    )) {
+                        Text("Live Tailscale Network").tag(FleetSourceMode.live)
+                        Text("Demo · Online").tag(FleetSourceMode.ideal)
+                        Text("Demo · Degraded").tag(FleetSourceMode.edge)
+                        Text("Demo · Empty").tag(FleetSourceMode.empty)
+                    }
                 }
-                Text("Live mode auto-discovers JetKVM Minis from your local Tailscale daemon and stores Bearer API tokens (jk_...) exclusively in the macOS Keychain.")
+                Text("Live mode discovers JetKVM Minis from your local Tailscale daemon and stores Bearer API tokens (jk_...) exclusively in the macOS Keychain.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 450, height: 260)
+        .frame(width: 450, height: 270)
         .preferredColorScheme(controller.appearance.colorScheme)
     }
 }
-
-// MARK: - Automated Native + WebKit Gate (--self-test)
 
 @MainActor
 enum VerificationGate {
@@ -247,7 +286,6 @@ enum VerificationGate {
             print("Snapshot OK · \(key)")
         }
 
-        // 1. Verify 2×2 paired grid layout, dimensions, zero overflow, and Light/Dark appearances across all 3 demo scenarios
         for scenario in DemoScenario.allCases {
             let count = scenario.expectedTileCount
             for (nsScheme, themeName) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
@@ -285,7 +323,6 @@ enum VerificationGate {
             }
         }
 
-        // 2. Verify live WAAPI FLIP motion
         window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
         window.orderBack(nil)
         window.appearance = NSAppearance(named: .darkAqua)
@@ -310,7 +347,6 @@ enum VerificationGate {
         }
         try await Task.sleep(for: .milliseconds(320))
 
-        // 3. Exercise reference + integrated workflows & assert ZERO vertical scroll clipping in compact sheets
         let steps: [(js: String, expectedText: String, selector: String, mustFitDialogWithoutScroll: Bool, key: String)] = [
             ("window.setScenario('ideal'); true", "Mac mini", ".identity", false, "detail-mini"),
             ("document.querySelector('[data-unit=alex]').click(); true", "Alexandria", ".device-info", false, "detail-nas"),
@@ -369,7 +405,6 @@ enum VerificationGate {
             try await captureWebView(controller.webView, step.key)
         }
 
-        // 4. Verify Live Tailscale UI projection (honest unauthenticated + token setup sheet, zero fake overlays)
         let mockLivePayload = """
         window.__receiveLiveFleet({
           tailnet: 'dog-basilisk.ts.net',
@@ -388,10 +423,11 @@ enum VerificationGate {
               host: 'mac-mini-kvm.dog-basilisk.ts.net',
               baseURL: 'http://mac-mini-kvm.dog-basilisk.ts.net',
               ssh: 'mac-mini.dog-basilisk.ts.net',
+              tailscaleOnline: true,
               latency: null,
               relay: false,
               relayCode: 'tor',
-              layout: 'en-US',
+              layout: null,
               quality: 'Auto',
               resolutionLabel: null,
               fps: null,
@@ -422,10 +458,11 @@ enum VerificationGate {
               host: 'alexandria-kvm.dog-basilisk.ts.net',
               baseURL: 'http://alexandria-kvm.dog-basilisk.ts.net',
               ssh: 'root@alexandria.dog-basilisk.ts.net',
+              tailscaleOnline: true,
               latency: null,
               relay: false,
               relayCode: 'tor',
-              layout: 'en-US',
+              layout: null,
               quality: 'Auto',
               resolutionLabel: null,
               fps: null,
@@ -468,7 +505,6 @@ enum VerificationGate {
         }
         try await captureWebView(controller.webView, "live-token-sheet")
 
-        // 5. Verify Dedicated Detached KVM Console Window (720×500)
         let detachedController = CommandCenterWebController(
             initialHash: "detached=1&node=console&data=ideal&id=mini&theme=dark",
             frameSize: CGSize(width: 720, height: 500),
@@ -506,7 +542,7 @@ enum VerificationGate {
     }
 
     static func runLiveProbe() async throws {
-        let outDir = URL(fileURLWithPath: ".build/live-probe")
+        let outDir = URL(fileURLWithPath: AppOptions.current.probeOutPath)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
         let controller = CommandCenterWebController(initialHash: "data=live", enableLiveBinding: true)
@@ -530,15 +566,17 @@ enum VerificationGate {
         }
 
         LiveFleetCoordinator.shared.isLiveModeActive = true
-        await LiveFleetCoordinator.shared.refreshNow(includeScreenshots: true, forceMetadata: true)
+        _ = await LiveFleetCoordinator.shared.refreshNow(includeScreenshots: true, forceMetadata: true)
         controller.pushLiveFleet(
             devices: LiveFleetCoordinator.shared.devices,
-            suffix: LiveFleetCoordinator.shared.tailnetSuffix
+            suffix: LiveFleetCoordinator.shared.tailnetSuffix,
+            tailscaleError: LiveFleetCoordinator.shared.tailscaleError,
+            auditEvents: LiveFleetCoordinator.shared.liveAuditEvents
         )
 
         for d in LiveFleetCoordinator.shared.devices {
             let shotLen = d.liveImage?.count ?? 0
-            print("LIVE_DEVICE id=\(d.id) name=\"\(d.name)\" sku=\(d.sku ?? "nil") devID=\(d.deviceID ?? "nil") lanIP=\(d.lanIP ?? "nil") wifi=\"\(d.wifiSSID ?? "")\"(\(d.wifiRSSI.map(String.init) ?? "nil")) rot=\(d.displayRotation) bl=\(d.backlightBrightness) mac=\(d.macAddress ?? "nil") usb=\(d.usbState ?? "nil") fw=\(d.firmware ?? "nil") rttMs=\(d.latency.map(String.init) ?? "nil") shotLen=\(shotLen)")
+            print("LIVE_DEVICE id=\(d.id) name=\"\(d.name)\" sku=\(d.sku ?? "nil") devID=\(d.deviceID ?? "nil") lanIP=\(d.lanIP ?? "nil") wifi=\"\(d.wifiSSID ?? "")\"(\(d.wifiRSSI.map(String.init) ?? "nil")) rot=\(d.displayRotation ?? "nil") bl=\(d.backlightBrightness.map(String.init) ?? "nil") mac=\(d.macAddress ?? "nil") usb=\(d.usbState ?? "nil") fw=\(d.firmware ?? "nil") rttMs=\(d.latency.map(String.init) ?? "nil") shot=\(d.screenshotWidth.map(String.init) ?? "?")x\(d.screenshotHeight.map(String.init) ?? "?")(\(shotLen))")
         }
 
         func snap(_ key: String) async throws {
@@ -565,7 +603,9 @@ enum VerificationGate {
 
         let ids = LiveFleetCoordinator.shared.devices.map(\.id)
         for (idx, devId) in ids.enumerated() {
-            _ = try await controller.webView.evaluateJavaScript("window.jumpTo('devices'); window.selectDevice('\(devId)'); true")
+            guard let encodedData = try? JSONEncoder().encode(devId),
+                  let jsDevId = String(data: encodedData, encoding: .utf8) else { continue }
+            _ = try await controller.webView.evaluateJavaScript("window.jumpTo('devices'); window.selectDevice(\(jsDevId)); true")
             try await Task.sleep(for: .milliseconds(220))
             _ = try await controller.webView.evaluateJavaScript("document.querySelector('.target .lcd-pill')?.click(); true")
             try await snap("02b-lcd-home-\(idx)-\(devId)")
@@ -596,8 +636,6 @@ enum VerificationGate {
         withExtendedLifetime(window) {}
     }
 }
-
-// MARK: - App Scenes (Clean MenuBarExtra + Optional Desktop Window + Settings Scene)
 
 struct JetKVMMenuOnlyApp: App {
     @StateObject private var controller: CommandCenterWebController
@@ -643,31 +681,36 @@ struct JetKVMMenuOnlyApp: App {
 }
 
 struct JetKVMReviewWindowApp: App {
-    @StateObject private var controller: CommandCenterWebController
+    @StateObject private var menuController: CommandCenterWebController
+    @StateObject private var windowController: CommandCenterWebController
 
     init() {
         let mode = AppOptions.current.initialMode
-        let c = CommandCenterWebController(initialHash: "data=\(mode.rawValue)")
-        c.fleetMode = mode
-        c.onOpenDetachedConsole = { id, name, host, model in
-            DetachedWindowManager.shared.openConsole(
-                deviceId: id,
-                name: name,
-                host: host,
-                model: model,
-                fleetMode: c.fleetMode,
-                appearance: c.appearance
-            )
+        func makeController() -> CommandCenterWebController {
+            let c = CommandCenterWebController(initialHash: "data=\(mode.rawValue)")
+            c.fleetMode = mode
+            c.onOpenDetachedConsole = { id, name, host, model in
+                DetachedWindowManager.shared.openConsole(
+                    deviceId: id,
+                    name: name,
+                    host: host,
+                    model: model,
+                    fleetMode: c.fleetMode,
+                    appearance: c.appearance
+                )
+            }
+            return c
         }
-        _controller = StateObject(wrappedValue: c)
+        _menuController = StateObject(wrappedValue: makeController())
+        _windowController = StateObject(wrappedValue: makeController())
         NSApplication.shared.setActivationPolicy(.regular)
     }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarPopoverSurface(controller: controller)
+            MenuBarPopoverSurface(controller: menuController)
         } label: {
-            let badge = PureMenuBarRules.deriveBadge(from: controller.statusState)
+            let badge = PureMenuBarRules.deriveBadge(from: menuController.statusState)
             HStack(spacing: 4) {
                 Image(systemName: badge.symbolName)
                 if let text = badge.titleText {
@@ -679,8 +722,8 @@ struct JetKVMReviewWindowApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        WindowGroup("JetKVM Command Center") {
-            ReviewWindowPanel(controller: controller)
+        Window("JetKVM Command Center", id: "review") {
+            ReviewWindowPanel(controller: windowController)
                 .frame(width: 620)
                 .fixedSize()
                 .onAppear {
@@ -691,7 +734,7 @@ struct JetKVMReviewWindowApp: App {
         .windowResizability(.contentSize)
 
         Settings {
-            NativePreferencesView(controller: controller)
+            NativePreferencesView(controller: windowController)
         }
     }
 }

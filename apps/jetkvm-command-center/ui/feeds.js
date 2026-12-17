@@ -1,6 +1,6 @@
 import { html } from 'htm/preact'
 import { signal } from '@preact/signals'
-import { available, age, isAuthFault } from './data/model.js'
+import { available, age, isAuthFault, isStaleLiveFrame, hostSurfaceVisible } from './data/model.js'
 import { Display, lcdReady } from './displays.js'
 import { Metrics } from './metrics.js'
 import { icon } from './icons.js'
@@ -28,9 +28,11 @@ let timer
 
 function watch() {
   clearInterval(timer)
-  if (visible && !document.hidden && live.peek()) {
+  if (visible && !document.hidden && hostSurfaceVisible.peek() && live.peek()) {
     timer = setInterval(() => {
-      tick.value = tick.peek() + 1
+      if (!document.hidden && hostSurfaceVisible.peek()) {
+        tick.value = tick.peek() + 1
+      }
     }, 1000)
   }
 }
@@ -41,6 +43,7 @@ export function wake(value) {
 }
 
 document.addEventListener('visibilitychange', watch)
+window.addEventListener('hostSurfaceVisibilityChanged', watch)
 motion.addEventListener('change', e => {
   if (e.matches && route.peek().data !== 'live') pause()
 })
@@ -72,7 +75,11 @@ export function caption(d) {
   if (d.waking) return 'Waking via USB…'
   if (d.isLive) {
     if (isAuthFault(d)) return d.fault
-    if (d.liveImage) return (live.value ? 'Live · ' : '') + age(d)
+    if (d.webUIControlActive && !d.fault) return 'Web UI in control'
+    if (d.liveImage) {
+      if (isStaleLiveFrame(d)) return 'Last frame · ' + age(d)
+      return (live.value ? 'Live · ' : 'Paused · ') + age(d)
+    }
     if (d.fault) return d.fault
     return 'Awaiting capture…'
   }
@@ -85,7 +92,7 @@ export function Playback() {
   const isLiveMode = route.value.data === 'live'
   const activeText = isLiveMode ? 'Live poll' : 'Live demo'
   const pausedText = isLiveMode ? 'Poll paused' : 'Play demo'
-  return html`<button class="playback" data-playing=${playing ? 'true' : 'false'} title=${playing ? 'Pause updates (L)' : 'Resume updates (L)'} onClick=${toggle}>
+  return html`<button class="playback" data-playing=${playing ? 'true' : 'false'} aria-label=${playing ? 'Pause feeds' : 'Resume feeds'} title=${playing ? 'Pause updates (L)' : 'Resume updates (L)'} onClick=${toggle}>
     ${playing && html`<span class="light"></span>`}${playing ? activeText : pausedText}${icon(playing ? 'pause' : 'play', 13)}
   </button>`
 }

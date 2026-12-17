@@ -3,8 +3,6 @@ import WebKit
 import AppKit
 import ServiceManagement
 
-// MARK: - Locked-Down Local WebKit Controller & Native Bridge
-
 @MainActor
 final class CommandCenterWebController: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
     let webView: WKWebView
@@ -14,8 +12,11 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     @Published var statusState = MenuBarStatusState()
     @Published var fleetMode: FleetSourceMode = .live
     @Published var appearance: AppearanceMode = .system
+    @Published var demoScenariosVisible: Bool = AppOptions.current.demoUnlocked
     var onOpenDetachedConsole: ((String, String, String, String) -> Void)?
     private var liveListenerId: UUID?
+    private var visListenerId: UUID?
+    private var lastSentImageStampByDevice: [String: Double] = [:]
     private var didLoad = false
 
     init(initialHash: String? = nil, frameSize: CGSize = CGSize(width: 620, height: 478), enableLiveBinding: Bool = true) {
@@ -41,8 +42,15 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         webView.setValue(false, forKey: "drawsBackground")
 
         if enableLiveBinding {
-            liveListenerId = LiveFleetCoordinator.shared.addListener { [weak self] devices, suffix in
-                self?.pushLiveFleet(devices: devices, suffix: suffix)
+            liveListenerId = LiveFleetCoordinator.shared.addListener { [weak self] devices, suffix, tsError, auditEvents in
+                guard let self else { return }
+                if self.fleetMode == .live {
+                    self.statusState = PureMenuBarRules.deriveLiveStatusState(devices: devices, tailscaleError: tsError)
+                }
+                self.pushLiveFleet(devices: devices, suffix: suffix, tailscaleError: tsError, auditEvents: auditEvents)
+            }
+            visListenerId = LiveFleetCoordinator.shared.addVisibilityListener { [weak self] visible in
+                self?.pushHostSurfaceVisible(visible)
             }
         }
 
@@ -53,6 +61,27 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         } else {
             webView.loadFileURL(pageURL, allowingReadAccessTo: pageURL)
         }
+    }
+
+    func teardown() {
+        if let id = liveListenerId {
+            LiveFleetCoordinator.shared.removeListener(id)
+            liveListenerId = nil
+        }
+        if let vid = visListenerId {
+            LiveFleetCoordinator.shared.removeListener(vid)
+            visListenerId = nil
+        }
+        lastSentImageStampByDevice.removeAll()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "jetkvmHost")
+        webView.navigationDelegate = nil
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+    }
+
+    private func jsJSON<T: Encodable>(_ value: T) -> String? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     func webView(
@@ -67,18 +96,30 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         didLoad = true
-        pushClipboardCache()
+        lastSentImageStampByDevice.removeAll()
+        pushHostCapabilities()
         pushLaunchAtLoginState()
+        if enableLiveBinding {
+            pushHostSurfaceVisible(LiveFleetCoordinator.shared.hasActivelyVisibleSurface())
+        }
         setAppearance(appearance)
         if initialHash == nil {
             selectFleetMode(fleetMode)
         } else if fleetMode == .live && enableLiveBinding {
             LiveFleetCoordinator.shared.activateLiveMode()
-            pushLiveFleet(devices: LiveFleetCoordinator.shared.devices, suffix: LiveFleetCoordinator.shared.tailnetSuffix)
+            let coord = LiveFleetCoordinator.shared
+            statusState = PureMenuBarRules.deriveLiveStatusState(devices: coord.devices, tailscaleError: coord.tailscaleError)
+            pushLiveFleet(
+                devices: coord.devices,
+                suffix: coord.tailnetSuffix,
+                tailscaleError: coord.tailscaleError,
+                auditEvents: coord.liveAuditEvents
+            )
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        lastSentImageStampByDevice.removeAll()
         webView.reload()
     }
 
@@ -92,13 +133,20 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
 
         switch type {
         case "copy":
-            if let value = body["value"] as? String, value.count <= 1024 {
+            if let value = body["value"] as? String, value.count <= 2048 {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(value, forType: .string)
-                pushClipboardCache()
             }
         case "requestClipboard":
-            pushClipboardCache()
+            let reqId = body["reqId"] as? String ?? ""
+            let clip = String((NSPasteboard.general.string(forType: .string) ?? "").prefix(2000))
+            struct ClipReply: Encodable {
+                var reqId: String
+                var text: String
+            }
+            if let json = jsJSON(ClipReply(reqId: reqId, text: clip)) {
+                webView.evaluateJavaScript("window.__receiveClipboardRead?.(\(json));", completionHandler: nil)
+            }
         case "syncState":
             let total = body["total"] as? Int ?? statusState.totalDevices
             let online = body["online"] as? Int ?? statusState.onlineDevices
@@ -108,6 +156,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let nextMode = FleetSourceMode(rawValue: scRaw) ?? .live
             if fleetMode != nextMode {
                 fleetMode = nextMode
+                if !nextMode.isLive { demoScenariosVisible = true }
                 if enableLiveBinding {
                     if nextMode == .live {
                         LiveFleetCoordinator.shared.activateLiveMode()
@@ -116,19 +165,18 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     }
                 }
             }
-            let dsMode: DataSourceMode
-            if let demoSc = DemoScenario(rawValue: nextMode.rawValue) {
-                dsMode = .demo(demoSc)
-            } else {
-                dsMode = .liveConfigured(endpointCount: total)
+            if nextMode.isLive && enableLiveBinding {
+                let coord = LiveFleetCoordinator.shared
+                statusState = PureMenuBarRules.deriveLiveStatusState(devices: coord.devices, tailscaleError: coord.tailscaleError)
+            } else if let demoSc = DemoScenario(rawValue: nextMode.rawValue) {
+                statusState = MenuBarStatusState(
+                    totalDevices: total,
+                    onlineDevices: online,
+                    faultCount: faults,
+                    activeMCPSessions: activeMCP,
+                    mode: .demo(demoSc)
+                )
             }
-            statusState = MenuBarStatusState(
-                totalDevices: total,
-                onlineDevices: online,
-                faultCount: faults,
-                activeMCPSessions: activeMCP,
-                mode: dsMode
-            )
         case "openDetachedConsole":
             let id = body["id"] as? String ?? "mini"
             let name = body["name"] as? String ?? "JetKVM Console"
@@ -140,13 +188,12 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             guard enableLiveBinding else { return }
             let onlyId = body["id"] as? String
             Task {
-                await LiveFleetCoordinator.shared.refreshNow(
+                let summary = await LiveFleetCoordinator.shared.refreshNow(
                     onlyDeviceId: (onlyId?.isEmpty ?? true) ? nil : onlyId,
                     includeScreenshots: true,
                     forceMetadata: false
                 )
-                let count = LiveFleetCoordinator.shared.devices.filter { $0.liveImage != nil }.count
-                sendLiveNotice(count > 0 ? "Refreshed live Tailscale snapshots" : "Tailscale refreshed — add API token to capture screenshots")
+                sendLiveNotice(summary.userNotice)
             }
 
         case "liveSetPollPaused":
@@ -158,6 +205,12 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             LiveFleetCoordinator.shared.cycleLCDPage(deviceId: id)
 
+        case "liveSetLcdPage":
+            guard enableLiveBinding,
+                  let id = body["id"] as? String,
+                  let page = (body["page"] as? NSNumber)?.intValue else { return }
+            LiveFleetCoordinator.shared.setLCDPage(deviceId: id, page: page)
+
         case "liveSaveSettings":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             let name = body["name"] as? String
@@ -165,8 +218,13 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let screen = body["screen"] as? String
             let model = body["model"] as? String
             let token = body["token"] as? String
+            let osDisplayChanged = body["osDisplayChanged"] as? Bool ?? false
+            let osDisplayId = body["osDisplayId"] as? String
+            let osDisplayEnabled = body["osDisplayEnabled"] as? Bool ?? false
+            let force1080Changed = body["force1080Changed"] as? Bool ?? false
+            let force1080Enabled = body["force1080Enabled"] as? Bool ?? false
             Task {
-                let note = await LiveFleetCoordinator.shared.saveDeviceSettings(
+                let saveRes = await LiveFleetCoordinator.shared.saveDeviceSettings(
                     deviceId: id,
                     name: name,
                     ssh: ssh,
@@ -174,14 +232,33 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     model: model,
                     rawTokenOrOpRef: token
                 )
-                sendLiveNotice(note)
+                var allOk = saveRes.ok
+                var messages = [saveRes.message]
+                if allOk && osDisplayChanged {
+                    let osRes = await LiveFleetCoordinator.shared.performSetOsServicesDisplay(
+                        deviceId: id,
+                        displayId: osDisplayId,
+                        enabled: osDisplayEnabled
+                    )
+                    allOk = allOk && osRes.ok
+                    messages.append(osRes.message)
+                }
+                if allOk && force1080Changed {
+                    let fRes = await LiveFleetCoordinator.shared.performSetForce1080p60(
+                        deviceId: id,
+                        enabled: force1080Enabled
+                    )
+                    allOk = allOk && fRes.ok
+                    messages.append(fRes.message)
+                }
+                sendOpDone(id: id, op: "saveSettings", ok: allOk, message: messages.joined(separator: " · "))
             }
 
         case "liveClearToken":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             Task {
                 let note = await LiveFleetCoordinator.shared.clearDeviceToken(deviceId: id)
-                sendLiveNotice(note)
+                sendOpDone(id: id, op: "clearToken", ok: true, message: note)
             }
 
         case "liveAddManual":
@@ -193,7 +270,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let ssh = body["ssh"] as? String ?? ""
             let token = body["token"] as? String
             Task {
-                let note = await LiveFleetCoordinator.shared.addManualDevice(
+                let res = await LiveFleetCoordinator.shared.addManualDevice(
                     name: name,
                     hostOrURL: host,
                     screen: screen,
@@ -201,7 +278,14 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     ssh: ssh,
                     token: token
                 )
-                sendLiveNotice(note)
+                sendOpDone(id: "__manual__", op: "addManual", ok: res.ok, message: res.message)
+            }
+
+        case "liveRemoveManual":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            Task {
+                let res = await LiveFleetCoordinator.shared.removeManualDevice(deviceId: id)
+                sendOpDone(id: id, op: "removeManual", ok: res.ok, message: res.message)
             }
 
         case "liveShortcut":
@@ -210,8 +294,15 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                   let label = body["label"] as? String,
                   let keys = body["keys"] as? String else { return }
             Task {
-                let note = await LiveFleetCoordinator.shared.performShortcut(deviceId: id, label: label, keys: keys)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performShortcut(deviceId: id, label: label, keys: keys)
+                sendOpDone(id: id, op: "shortcut", ok: res.ok, message: res.message)
+            }
+
+        case "liveReleaseKeys":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            Task {
+                let res = await LiveFleetCoordinator.shared.performReleaseKeys(deviceId: id)
+                sendOpDone(id: id, op: "releaseKeys", ok: res.ok, message: res.message)
             }
 
         case "liveTypeHid":
@@ -219,15 +310,15 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                   let id = body["id"] as? String,
                   let text = body["text"] as? String else { return }
             Task {
-                let note = await LiveFleetCoordinator.shared.performTypeText(deviceId: id, text: text)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performTypeText(deviceId: id, text: text)
+                sendOpDone(id: id, op: "typeHid", ok: res.ok, message: res.message)
             }
 
         case "liveWake":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             Task {
-                let note = await LiveFleetCoordinator.shared.performWake(deviceId: id)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performWake(deviceId: id)
+                sendOpDone(id: id, op: "wake", ok: res.ok, message: res.message)
             }
 
         case "liveToggleMedia":
@@ -236,8 +327,8 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                   let filename = body["filename"] as? String else { return }
             let mount = body["mount"] as? Bool ?? true
             Task {
-                let note = await LiveFleetCoordinator.shared.performToggleMedia(deviceId: id, filename: filename, mount: mount)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performToggleMedia(deviceId: id, filename: filename, mount: mount)
+                sendOpDone(id: id, op: "media", ok: res.ok, message: res.message)
             }
 
         case "liveOpenWebUI":
@@ -252,46 +343,54 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         case "liveOpenSSH":
             guard enableLiveBinding, let ssh = body["ssh"] as? String else { return }
             let ok = LiveFleetCoordinator.shared.launchSSHInTerminal(sshTarget: ssh)
-            sendLiveNotice(ok ? "Opened SSH session to \(ssh) in Terminal" : "Could not launch SSH URL for \(ssh)")
+            sendLiveNotice(ok ? "Opened SSH session to \(ssh) in Terminal" : "Rejected invalid SSH target (\(ssh))")
 
         case "liveSetOsDisplay":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             let displayId = body["displayId"] as? String
             let enabled = body["enabled"] as? Bool ?? true
             Task {
-                let note = await LiveFleetCoordinator.shared.performSetOsServicesDisplay(deviceId: id, displayId: displayId, enabled: enabled)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performSetOsServicesDisplay(deviceId: id, displayId: displayId, enabled: enabled)
+                sendOpDone(id: id, op: "osDisplay", ok: res.ok, message: res.message)
             }
 
         case "liveSetDisplayRotation":
             guard enableLiveBinding, let id = body["id"] as? String, let rotation = body["rotation"] as? String else { return }
             Task {
-                let note = await LiveFleetCoordinator.shared.performSetPhysicalRotation(deviceId: id, rotation: rotation)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performSetPhysicalRotation(deviceId: id, rotation: rotation)
+                sendOpDone(id: id, op: "rotation", ok: res.ok, message: res.message)
             }
 
         case "liveSetBacklight":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             let brightness = (body["brightness"] as? NSNumber)?.intValue ?? 35
             Task {
-                let note = await LiveFleetCoordinator.shared.performSetPhysicalBacklight(deviceId: id, brightness: brightness)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performSetPhysicalBacklight(deviceId: id, brightness: brightness)
+                sendOpDone(id: id, op: "backlight", ok: res.ok, message: res.message)
             }
 
         case "liveSetJiggler":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             let enabled = body["enabled"] as? Bool ?? false
             Task {
-                let note = await LiveFleetCoordinator.shared.performSetJiggler(deviceId: id, enabled: enabled)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performSetJiggler(deviceId: id, enabled: enabled)
+                sendOpDone(id: id, op: "jiggler", ok: res.ok, message: res.message)
+            }
+
+        case "liveSetForce1080p60":
+            guard enableLiveBinding, let id = body["id"] as? String else { return }
+            let enabled = body["enabled"] as? Bool ?? true
+            Task {
+                let res = await LiveFleetCoordinator.shared.performSetForce1080p60(deviceId: id, enabled: enabled)
+                sendOpDone(id: id, op: "force1080p60", ok: res.ok, message: res.message)
             }
 
         case "liveSendWOL":
             guard enableLiveBinding, let id = body["id"] as? String, let mac = body["macAddress"] as? String else { return }
             let broadcast = body["broadcastIP"] as? String
             Task {
-                let note = await LiveFleetCoordinator.shared.performSendWOL(deviceId: id, macAddress: mac, broadcastIP: broadcast)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performSendWOL(deviceId: id, macAddress: mac, broadcastIP: broadcast)
+                sendOpDone(id: id, op: "wol", ok: res.ok, message: res.message)
             }
 
         case "liveRegionZoom":
@@ -300,8 +399,18 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let y = (body["y"] as? NSNumber)?.intValue ?? 0
             let w = (body["width"] as? NSNumber)?.intValue ?? 360
             let h = (body["height"] as? NSNumber)?.intValue ?? 202
+            let maxW = (body["maxWidth"] as? NSNumber)?.intValue
+            let maxH = (body["maxHeight"] as? NSNumber)?.intValue
             Task {
-                let res = await LiveFleetCoordinator.shared.performRegionZoom(deviceId: id, x: x, y: y, width: w, height: h)
+                let res = await LiveFleetCoordinator.shared.performRegionZoom(
+                    deviceId: id,
+                    x: x,
+                    y: y,
+                    width: w,
+                    height: h,
+                    maxWidth: maxW,
+                    maxHeight: maxH
+                )
                 struct RegionReply: Encodable {
                     var id: String
                     var ok: Bool
@@ -309,8 +418,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     var error: String?
                 }
                 let payload = RegionReply(id: id, ok: res.ok, dataURL: res.ok ? res.dataURLOrError : nil, error: res.ok ? nil : res.dataURLOrError)
-                if let data = try? JSONEncoder().encode(payload),
-                   let json = String(data: data, encoding: .utf8) {
+                if let json = jsJSON(payload) {
                     _ = try? await webView.evaluateJavaScript("window.__receiveRegionZoom?.(\(json));")
                 }
             }
@@ -322,13 +430,17 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let right = body["right"] as? Bool ?? false
             let doubleClick = body["double"] as? Bool ?? false
             Task {
-                let note = await LiveFleetCoordinator.shared.performRemoteClick(deviceId: id, x: x, y: y, rightClick: right, doubleClick: doubleClick)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performRemoteClick(deviceId: id, x: x, y: y, rightClick: right, doubleClick: doubleClick)
+                sendOpDone(id: id, op: "click", ok: res.ok, message: res.message)
             }
 
         case "setLaunchAtLogin":
             let enabled = body["enabled"] as? Bool ?? false
             setLaunchAtLogin(enabled)
+
+        case "setDemoScenariosVisible":
+            let enabled = body["enabled"] as? Bool ?? false
+            setDemoScenariosVisible(enabled)
 
         case "liveGuestTerminal":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
@@ -340,29 +452,25 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     var ok: Bool
                     var output: String
                 }
-                if let data = try? JSONEncoder().encode(TermReply(id: id, ok: res.ok, output: res.output)),
-                   let json = String(data: data, encoding: .utf8) {
+                if let json = jsJSON(TermReply(id: id, ok: res.ok, output: res.output)) {
                     _ = try? await webView.evaluateJavaScript("window.__receiveGuestTerminal?.(\(json));")
                 }
+                sendOpDone(id: id, op: "guestTerminal", ok: res.ok, message: res.ok ? "" : res.output)
             }
 
         case "livePushGuestClipboard":
             guard enableLiveBinding, let id = body["id"] as? String, let text = body["text"] as? String else { return }
             Task {
-                let note = await LiveFleetCoordinator.shared.performPushGuestClipboard(deviceId: id, text: text)
-                sendLiveNotice(note)
+                let res = await LiveFleetCoordinator.shared.performPushGuestClipboard(deviceId: id, text: text)
+                sendOpDone(id: id, op: "pushClip", ok: res.ok, message: res.message)
             }
 
         case "livePullGuestClipboard":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             Task {
                 let res = await LiveFleetCoordinator.shared.performPullGuestClipboard(deviceId: id)
-                if res.ok {
-                    pushClipboardCache()
-                    sendLiveNotice("Pulled \(res.textOrError.count) chars from host clipboard to Mac")
-                } else {
-                    sendLiveNotice(res.textOrError)
-                }
+                let msg = res.ok ? "Pulled \(res.textOrError.count) chars from host clipboard to Mac" : res.textOrError
+                sendOpDone(id: id, op: "pullClip", ok: res.ok, message: msg)
             }
 
         default:
@@ -370,22 +478,65 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         }
     }
 
-    func pushLiveFleet(devices: [LiveDeviceUIModel], suffix: String) {
+    func pushLiveFleet(
+        devices: [LiveDeviceUIModel],
+        suffix: String,
+        tailscaleError: String? = nil,
+        auditEvents: [LiveAuditEvent] = []
+    ) {
         guard didLoad else { return }
+        var slimmed: [LiveDeviceUIModel] = []
+        slimmed.reserveCapacity(devices.count)
+        var currentIds = Set<String>()
+        for var d in devices {
+            currentIds.insert(d.id)
+            if d.liveImage != nil, let stamp = d.capturedAtMs {
+                if lastSentImageStampByDevice[d.id] == stamp {
+                    d.liveImage = nil
+                    d.keepCachedImage = true
+                } else {
+                    lastSentImageStampByDevice[d.id] = stamp
+                }
+            } else {
+                lastSentImageStampByDevice.removeValue(forKey: d.id)
+            }
+            slimmed.append(d)
+        }
+        lastSentImageStampByDevice = lastSentImageStampByDevice.filter { currentIds.contains($0.key) }
+
         struct Envelope: Encodable {
             var tailnet: String
+            var tailscaleError: String?
             var devices: [LiveDeviceUIModel]
+            var audit: [LiveAuditEvent]
         }
-        guard let data = try? JSONEncoder().encode(Envelope(tailnet: suffix, devices: devices)),
-              let json = String(data: data, encoding: .utf8) else { return }
+        guard let json = jsJSON(Envelope(tailnet: suffix, tailscaleError: tailscaleError, devices: slimmed, audit: auditEvents)) else {
+            return
+        }
         webView.evaluateJavaScript("window.__receiveLiveFleet?.(\(json));", completionHandler: nil)
     }
 
+    func pushHostSurfaceVisible(_ visible: Bool) {
+        guard didLoad else { return }
+        let flag = visible ? "true" : "false"
+        webView.evaluateJavaScript("window.__setHostSurfaceVisible?.(\(flag));", completionHandler: nil)
+    }
+
     func sendLiveNotice(_ message: String) {
-        guard didLoad,
-              let data = try? JSONEncoder().encode(message),
-              let json = String(data: data, encoding: .utf8) else { return }
+        guard didLoad, let json = jsJSON(message) else { return }
         webView.evaluateJavaScript("window.__receiveLiveNotice?.(\(json));", completionHandler: nil)
+    }
+
+    func sendOpDone(id: String, op: String, ok: Bool, message: String) {
+        guard didLoad else { return }
+        struct OpReply: Encodable {
+            var id: String
+            var op: String
+            var ok: Bool
+            var message: String
+        }
+        guard let json = jsJSON(OpReply(id: id, op: op, ok: ok, message: message)) else { return }
+        webView.evaluateJavaScript("window.__receiveLiveOpDone?.(\(json));", completionHandler: nil)
     }
 
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
@@ -407,42 +558,60 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
         }
     }
 
+    func setDemoScenariosVisible(_ visible: Bool) {
+        demoScenariosVisible = visible
+        if !visible && !fleetMode.isLive {
+            selectFleetMode(.live)
+        }
+        pushHostCapabilities()
+    }
+
+    private func pushHostCapabilities() {
+        guard didLoad else { return }
+        struct HostCaps: Encodable {
+            var demoVisible: Bool
+        }
+        if let json = jsJSON(HostCaps(demoVisible: demoScenariosVisible)) {
+            webView.evaluateJavaScript("window.__receiveHostCapabilities?.(\(json));", completionHandler: nil)
+        }
+    }
+
     private func pushLaunchAtLoginState() {
         guard didLoad else { return }
         let flag = launchAtLogin ? "true" : "false"
         webView.evaluateJavaScript("window.__receiveLaunchAtLogin?.(\(flag));", completionHandler: nil)
     }
 
-    private func pushClipboardCache() {
-        let clip = NSPasteboard.general.string(forType: .string) ?? "sudo zpool status -v"
-        let trimmed = String(clip.prefix(512))
-        if let encoded = try? JSONEncoder().encode(trimmed),
-           let jsonString = String(data: encoded, encoding: .utf8) {
-            webView.evaluateJavaScript("window.__jetkvmClipboardText = \(jsonString);", completionHandler: nil)
-        }
-    }
-
     func selectFleetMode(_ mode: FleetSourceMode) {
         fleetMode = mode
+        if !mode.isLive && !demoScenariosVisible {
+            demoScenariosVisible = true
+            pushHostCapabilities()
+        }
         if enableLiveBinding {
             if mode == .live {
                 LiveFleetCoordinator.shared.activateLiveMode()
-                pushLiveFleet(devices: LiveFleetCoordinator.shared.devices, suffix: LiveFleetCoordinator.shared.tailnetSuffix)
+                let coord = LiveFleetCoordinator.shared
+                statusState = PureMenuBarRules.deriveLiveStatusState(devices: coord.devices, tailscaleError: coord.tailscaleError)
+                pushLiveFleet(
+                    devices: coord.devices,
+                    suffix: coord.tailnetSuffix,
+                    tailscaleError: coord.tailscaleError,
+                    auditEvents: coord.liveAuditEvents
+                )
             } else {
                 LiveFleetCoordinator.shared.deactivateLiveMode()
             }
         }
-        webView.evaluateJavaScript("window.setScenario?.('\(mode.rawValue)')", completionHandler: nil)
-    }
-
-    func selectScenario(_ scenario: DemoScenario) {
-        if let mapped = FleetSourceMode(rawValue: scenario.rawValue) {
-            selectFleetMode(mapped)
+        if let json = jsJSON(mode.rawValue) {
+            webView.evaluateJavaScript("window.setScenario?.(\(json));", completionHandler: nil)
         }
     }
 
     func jumpTo(_ node: String) {
-        webView.evaluateJavaScript("window.jumpTo?.('\(node)')", completionHandler: nil)
+        if let json = jsJSON(node) {
+            webView.evaluateJavaScript("window.jumpTo?.(\(json));", completionHandler: nil)
+        }
     }
 
     func openPreferences() {
@@ -451,11 +620,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
 
     func setAppearance(_ mode: AppearanceMode) {
         appearance = mode
-        webView.evaluateJavaScript("window.setAppearance?.('\(mode.rawValue)')", completionHandler: nil)
-    }
-
-    func triggerGlobalMCPPause() {
-        webView.evaluateJavaScript("window.triggerGlobalPause?.()", completionHandler: nil)
+        if let json = jsJSON(mode.rawValue) {
+            webView.evaluateJavaScript("window.setAppearance?.(\(json));", completionHandler: nil)
+        }
     }
 }
 
