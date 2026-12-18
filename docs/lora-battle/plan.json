@@ -1,0 +1,105 @@
+{
+  "project": "jetkvm-themes",
+  "personal_site": null,
+  "made": "2026-12-18",
+  "subjects": {
+    "lever": {
+      "title": "Lever",
+      "subtitle": "",
+      "kind": "craft",
+      "seed": 1001,
+      "text": "Sweeping black parallel contour lines bending into a sculptural wave, vivid vermilion and seafoam mint, bold modernist optical screen print, black shadows, full bleed square abstract artwork without type or lettering"
+    },
+    "bloom": {
+      "title": "Bloom",
+      "subtitle": "",
+      "kind": "craft",
+      "seed": 1002,
+      "text": "Giant golden sun rising behind undulating indigo ridgelines, coral sky, seafoam mist, precise parallel contour lines, bold modernist optical screen print, full bleed square abstract artwork without lettering"
+    },
+    "crema": {
+      "title": "Crema",
+      "subtitle": "",
+      "kind": "craft",
+      "seed": 1003,
+      "text": "Top down swirling espresso crema, amber gold and vermilion ribbons winding through black coffee, flowing parallel contour lines, bold modernist optical screen print, full bleed square abstract artwork without lettering"
+    }
+  },
+  "contenders": [
+    {
+      "id": "lever-spot",
+      "subject": "lever",
+      "preset": "spot",
+      "loras": [],
+      "variant": "text",
+      "label": "FLUX.2 [klein] 4B",
+      "use_case": "Klein 4B default baseline"
+    },
+    {
+      "id": "bloom-spot",
+      "subject": "bloom",
+      "preset": "spot",
+      "loras": [],
+      "variant": "text",
+      "label": "FLUX.2 [klein] 4B",
+      "use_case": "Klein 4B default baseline"
+    },
+    {
+      "id": "crema-spot",
+      "subject": "crema",
+      "preset": "spot",
+      "loras": [],
+      "variant": "text",
+      "label": "FLUX.2 [klein] 4B",
+      "use_case": "Klein 4B default baseline"
+    },
+    {
+      "id": "lever-flat",
+      "subject": "lever",
+      "preset": "mascot-qwen",
+      "loras": [],
+      "variant": "text",
+      "label": "Qwen + Flat Editorial",
+      "use_case": "Compare bolder print forms on a small dial"
+    },
+    {
+      "id": "bloom-flat",
+      "subject": "bloom",
+      "preset": "mascot-qwen",
+      "loras": [],
+      "variant": "text",
+      "label": "Qwen + Flat Editorial",
+      "use_case": "Compare bolder print forms on a small dial"
+    },
+    {
+      "id": "crema-flat",
+      "subject": "crema",
+      "preset": "mascot-qwen",
+      "loras": [],
+      "variant": "text",
+      "label": "Qwen + Flat Editorial",
+      "use_case": "Compare bolder print forms on a small dial"
+    }
+  ],
+  "winners": {
+    "lever": {
+      "id": "lever-spot",
+      "preset": "spot",
+      "by": "agent:gpt-6",
+      "reason": "Bold red with a distinct mint wave echoes the dial art and holds at 80 px."
+    },
+    "bloom": {
+      "id": "bloom-spot",
+      "preset": "spot",
+      "by": "agent:gpt-6",
+      "reason": "The large yellow sun reads clearly at 80 px. The other render loses fine contours."
+    },
+    "crema": {
+      "id": "crema-spot",
+      "preset": "spot",
+      "by": "agent:gpt-6",
+      "reason": "Dark golden vortex retains contrast at a small size without implying a milk drink."
+    }
+  },
+  "notes": "Edit the prompts, subtitles and contenders before `run`. Fill winners after grading."
+}
