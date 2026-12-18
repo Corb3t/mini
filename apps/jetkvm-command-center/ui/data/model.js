@@ -313,6 +313,77 @@ export function isStaleLiveFrame(d) {
   return !!d.fault || (s != null && s > 15)
 }
 
+export function isStaleFrame(d) {
+  if (!d) return false
+  if (d.isLive) return isStaleLiveFrame(d)
+  if (d.age == null) return false
+  return !!d.fault || d.age > 15
+}
+
+export function directInputBlockReason(d, { livePlaying = true, privacyBlur = false } = {}) {
+  if (!d) {
+    return { code: 'missing-device', message: 'Host disconnected from fleet', actionLabel: 'Back to devices', action: 'devices' }
+  }
+  if (!online(d)) {
+    return { code: 'offline', message: 'KVM is offline', actionLabel: 'Refresh', action: 'refreshOne' }
+  }
+  if (d.isLive && (!d.tokenConfigured || isAuthFault(d))) {
+    return { code: 'auth', message: 'Connect a Control or Admin API token', actionLabel: 'Connect token', action: 'settings' }
+  }
+  if (d.isLive && !canControlLive(d)) {
+    return { code: 'auth', message: 'View-only token cannot send input', actionLabel: 'Update token', action: 'settings' }
+  }
+  if (isUsbDetached(d)) {
+    return { code: 'usb-detached', message: 'USB HID is detached from host', actionLabel: 'Shortcuts / WOL', action: 'keys' }
+  }
+  if (d.webUIControlActive) {
+    return { code: 'webui-lock', message: 'Web UI session has control (-32005)', actionLabel: 'Refresh', action: 'refreshOne' }
+  }
+  if (controlled(d)) {
+    return { code: 'agent-lock', message: 'Active agent currently holds input', actionLabel: 'Take control', action: 'take' }
+  }
+  if (d.locked) {
+    return { code: 'locked', message: 'Remote desktop is locked', actionLabel: 'Unlock demo', action: 'unlock' }
+  }
+  if (privacyBlur) {
+    return { code: 'privacy-blur', message: 'Direct input paused while privacy blur is on', actionLabel: 'Turn off blur', action: 'toggleBlur' }
+  }
+  if (!livePlaying) {
+    return { code: 'paused', message: 'Snapshot polling is paused', actionLabel: 'Resume polling', action: 'resumePoll' }
+  }
+  if (d.waking) {
+    return { code: 'waking', message: 'Waking host over USB…', actionLabel: '', action: '' }
+  }
+  if (d.fault === '1080p60 refused') {
+    return {
+      code: 'no-signal',
+      message: '1080p60 HDMI capture disabled',
+      actionLabel: d.tokenRole === 'Admin' ? 'Allow 1080p60' : 'Refresh',
+      action: d.tokenRole === 'Admin' ? 'enable1080p60' : 'refreshOne'
+    }
+  }
+  const osDisp = suggestedOsDisplay(d)
+  if (osDisp) {
+    return { code: 'no-signal', message: 'OS Services Display ' + osDisp + ' ready', actionLabel: 'Use Display ' + osDisp, action: 'useOsDisplay', displayId: osDisp }
+  }
+  if (shouldDisableLegacyOsVideo(d) && d.tokenRole === 'Admin') {
+    return { code: 'no-signal', message: 'Legacy OS Services video blocks capture', actionLabel: 'Use HDMI', action: 'useHdmi' }
+  }
+  const hasFrame = d.isLive ? !!d.liveImage : d.age != null
+  if (!hasFrame || (d.fault && d.fault !== 'Busy')) {
+    return {
+      code: 'no-signal',
+      message: d.fault === 'No HDMI' ? 'No HDMI video signal' : (d.fault || 'Awaiting fresh frame'),
+      actionLabel: d.fault === 'No HDMI' ? 'Wake USB' : 'Refresh',
+      action: d.fault === 'No HDMI' ? 'wakeHost' : 'refreshOne'
+    }
+  }
+  if (isStaleFrame(d)) {
+    return { code: 'stale', message: 'Frame is stale (' + age(d) + ')', actionLabel: 'Refresh frame', action: 'refreshOne' }
+  }
+  return null
+}
+
 export function formatRelativeSeconds(s) {
   if (s == null) return 'No capture'
   return s < 2 ? 'Just now' : s < 60 ? s + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : Math.floor(s / 3600) + 'h ago'

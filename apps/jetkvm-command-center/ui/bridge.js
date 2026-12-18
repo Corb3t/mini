@@ -1,5 +1,8 @@
 const pendingClipReads = new Map()
 let clipSeq = 0
+const pendingInputAcks = new Map()
+let inputReqSeq = 0
+let simulatedInputTransport = null
 
 if (typeof window !== 'undefined') {
   window.__receiveClipboardRead = payload => {
@@ -10,6 +13,25 @@ if (typeof window !== 'undefined') {
       resolve(String(payload.text || ''))
     }
   }
+  window.__receiveInputAck = payload => {
+    if (!payload || !payload.reqId) return
+    const entry = pendingInputAcks.get(payload.reqId)
+    if (entry) {
+      clearTimeout(entry.timer)
+      pendingInputAcks.delete(payload.reqId)
+      entry.resolve({
+        ok: payload.ok !== false,
+        message: String(payload.message || '')
+      })
+    }
+  }
+  window.__setSimulatedTransport = fn => {
+    simulatedInputTransport = typeof fn === 'function' ? fn : null
+  }
+}
+
+export function hasSimulatedTransport() {
+  return typeof simulatedInputTransport === 'function'
 }
 
 export function hasNativeHost() {
@@ -238,7 +260,7 @@ export function openDetachedKVMWindow(device, currentRoute = {}) {
     if (currentRoute.theme) params.set('theme', currentRoute.theme)
     if (url.protocol === 'file:') url.hash = params.toString()
     else url.search = params.toString()
-    const win = window.open(url.toString(), 'jetkvm-console-' + device.id, 'popup,width=720,height=520')
+    const win = window.open(url.toString(), 'jetkvm-console-' + device.id, 'popup,resizable=yes,width=960,height=640')
     if (win) win.focus?.()
     return !!win
   }
@@ -329,8 +351,14 @@ export function openLiveWebRTCWindow(device) {
   if (postNative('liveOpenWebRTCWindow', { id })) return true
   const base = typeof device === 'object' ? (device?.baseURL || ('http://' + device?.host)) : ''
   if (base && typeof window !== 'undefined') {
-    const win = window.open(base, 'jetkvm-webrtc-' + id, 'popup,width=1180,height=740')
-    if (!win) window.open(base, '_blank', 'noopener,noreferrer')
+    let target = base
+    try {
+      const parsed = new URL(base)
+      if (!parsed.searchParams.has('embed')) parsed.searchParams.set('embed', '1')
+      target = parsed.toString()
+    } catch {}
+    const win = window.open(target, 'jetkvm-webrtc-' + id, 'popup,resizable=yes,width=1180,height=740')
+    if (!win) window.open(target, '_blank', 'noopener,noreferrer')
     else win.focus?.()
     return true
   }
@@ -422,15 +450,93 @@ export function sendLiveRemoteClick(deviceId, x, y, right = false, doubleClick =
 }
 
 export function sendLiveRemoteDrag(deviceId, x1, y1, x2, y2) {
-  const payload = { id: deviceId, x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) }
+  const payload = {
+    id: deviceId,
+    from_x: Math.round(x1),
+    from_y: Math.round(y1),
+    to_x: Math.round(x2),
+    to_y: Math.round(y2),
+    x1: Math.round(x1),
+    y1: Math.round(y1),
+    x2: Math.round(x2),
+    y2: Math.round(y2),
+    quiet: true
+  }
   if (postNative('liveRemoteDrag', payload)) return true
   return !!postWebAction('liveRemoteDrag', payload)
 }
 
-export function sendLiveRemoteScroll(deviceId, x, y, dx, dy) {
-  const payload = { id: deviceId, x: Math.round(x), y: Math.round(y), dx: Math.round(dx), dy: Math.round(dy) }
+export function sendLiveRemoteScroll(deviceId, x, y, directionOrDx, amountOrDy) {
+  const isDir = typeof directionOrDx === 'string'
+  const payload = isDir
+    ? {
+        id: deviceId,
+        x: Math.round(x),
+        y: Math.round(y),
+        direction: directionOrDx,
+        amount: Math.max(1, Math.min(30, Math.round(Number(amountOrDy) || 3))),
+        quiet: true
+      }
+    : {
+        id: deviceId,
+        x: Math.round(x),
+        y: Math.round(y),
+        dx: Math.round(Number(directionOrDx) || 0),
+        dy: Math.round(Number(amountOrDy) || 0),
+        quiet: true
+      }
   if (postNative('liveRemoteScroll', payload)) return true
   return !!postWebAction('liveRemoteScroll', payload)
+}
+
+export async function dispatchDeviceInput(deviceId, op, payload = {}, { isLive = false, timeoutMs = 15000 } = {}) {
+  const wireMap = {
+    typeHid: 'liveTypeHid',
+    shortcut: 'liveShortcut',
+    click: 'liveRemoteClick',
+    drag: 'liveRemoteDrag',
+    scroll: 'liveRemoteScroll',
+    releaseKeys: 'liveReleaseKeys'
+  }
+  const msgType = wireMap[op]
+  if (!msgType) return { ok: false, message: 'Unsupported input operation' }
+  const wirePayload = { id: deviceId, quiet: true, ...payload }
+
+  if (typeof simulatedInputTransport === 'function') {
+    try {
+      const res = await simulatedInputTransport({ type: msgType, op, ...wirePayload })
+      if (res && typeof res === 'object') {
+        return { ok: res.ok !== false, message: String(res.message || '') }
+      }
+      return { ok: res !== false, message: '' }
+    } catch (err) {
+      return { ok: false, message: String(err?.message || err || 'Simulated input failed') }
+    }
+  }
+
+  if (!isLive) {
+    return { ok: true, message: '' }
+  }
+
+  if (hasNativeHost()) {
+    const reqId = 'in-' + (++inputReqSeq)
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingInputAcks.delete(reqId)
+        resolve({ ok: false, message: 'Input timed out waiting for JetKVM' })
+      }, timeoutMs)
+      pendingInputAcks.set(reqId, { resolve, timer })
+      postNative(msgType, { ...wirePayload, reqId })
+    })
+  }
+
+  if (hasWebBackend()) {
+    const resp = await postWebAction(msgType, wirePayload)
+    if (!resp) return { ok: false, message: 'Command Center WebUI server unreachable' }
+    return { ok: resp.ok !== false, message: String(resp.notice || '') }
+  }
+
+  return { ok: true, message: '' }
 }
 
 export function loadLiveDeviceCategory(deviceId, category) {

@@ -1717,24 +1717,63 @@ class JetKVMDeviceSession:
 
     def remote_drag(self, x1: int, y1: int, x2: int, y2: int, token: str) -> dict:
         with self._lock:
+            cx1 = max(0, int(x1))
+            cy1 = max(0, int(y1))
+            cx2 = max(0, int(x2))
+            cy2 = max(0, int(y2))
+            bw = getattr(self, "_last_shot_width", None)
+            bh = getattr(self, "_last_shot_height", None)
+            if bw and bw > 0:
+                cx1 = min(cx1, bw - 1)
+                cx2 = min(cx2, bw - 1)
+            if bh and bh > 0:
+                cy1 = min(cy1, bh - 1)
+                cy2 = min(cy2, bh - 1)
             args: dict[str, object] = {
-                "x1": max(0, int(x1)),
-                "y1": max(0, int(y1)),
-                "x2": max(0, int(x2)),
-                "y2": max(0, int(y2)),
+                "from_x": cx1,
+                "from_y": cy1,
+                "to_x": cx2,
+                "to_y": cy2,
             }
             return self._call_mcp_tool_unlocked("drag", args, token)
 
-    def remote_scroll(self, x: int, y: int, dx: int, dy: int, token: str) -> dict:
+    def remote_scroll(
+        self,
+        x: int,
+        y: int,
+        dx: int = 0,
+        dy: int = 0,
+        token: str = "",
+        direction: str | None = None,
+        amount: int | None = None,
+    ) -> dict:
         with self._lock:
+            cx = max(0, int(x))
+            cy = max(0, int(y))
+            bw = getattr(self, "_last_shot_width", None)
+            bh = getattr(self, "_last_shot_height", None)
+            if bw and bw > 0:
+                cx = min(cx, bw - 1)
+            if bh and bh > 0:
+                cy = min(cy, bh - 1)
+            norm_dir = str(direction or "").strip().lower()
+            if norm_dir in ("up", "down", "left", "right"):
+                resolved_dir = norm_dir
+                resolved_amount = max(1, min(30, int(amount if amount is not None else 3)))
+            elif abs(int(dy)) >= abs(int(dx)) and int(dy) != 0:
+                resolved_dir = "up" if int(dy) > 0 else "down"
+                resolved_amount = max(1, min(30, abs(int(dy))))
+            elif int(dx) != 0:
+                resolved_dir = "right" if int(dx) > 0 else "left"
+                resolved_amount = max(1, min(30, abs(int(dx))))
+            else:
+                return {"ok": False, "message": "Invalid scroll direction", "shot": None}
             args: dict[str, object] = {
-                "x": max(0, int(x)),
-                "y": max(0, int(y)),
+                "x": cx,
+                "y": cy,
+                "direction": resolved_dir,
+                "amount": resolved_amount,
             }
-            if dx:
-                args["dx"] = int(dx)
-            if dy:
-                args["dy"] = int(dy)
             return self._call_mcp_tool_unlocked("scroll", args, token)
 
     def _local_http_unlocked(
@@ -3592,14 +3631,15 @@ class LiveFleetHub:
                 self._last_interactive_action_at[dev_id] = time.monotonic()
 
         if action_type == "liveRemoteDrag":
-            x1 = int(body.get("x1", 0))
-            y1 = int(body.get("y1", 0))
-            x2 = int(body.get("x2", 0))
-            y2 = int(body.get("y2", 0))
+            x1 = int(body.get("from_x", body.get("x1", 0)))
+            y1 = int(body.get("from_y", body.get("y1", 0)))
+            x2 = int(body.get("to_x", body.get("x2", 0)))
+            y2 = int(body.get("to_y", body.get("y2", 0)))
+            quiet = bool(body.get("quiet", True))
             out = sess.remote_drag(x1, y1, x2, y2, token)
             if out.get("shot"):
                 self._apply_shot_outcome(dev_id, out["shot"])
-            note = f"Dragged ({x1}, {y1}) -> ({x2}, {y2}) on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            note = "" if (out["ok"] and quiet) else (f"Dragged on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}")
             return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveRemoteScroll":
@@ -3607,7 +3647,9 @@ class LiveFleetHub:
             y = int(body.get("y", 0))
             dx = int(body.get("dx", 0))
             dy = int(body.get("dy", 0))
-            out = sess.remote_scroll(x, y, dx, dy, token)
+            direction = body.get("direction")
+            amount = body.get("amount")
+            out = sess.remote_scroll(x, y, dx, dy, token, direction=direction, amount=amount)
             if out.get("shot"):
                 self._apply_shot_outcome(dev_id, out["shot"])
             note = "" if out["ok"] else f"{dev['name']}: {out['message']}"
@@ -3616,20 +3658,22 @@ class LiveFleetHub:
         if action_type == "liveShortcut":
             label = str(body.get("label") or "Shortcut")
             keys = str(body.get("keys") or "")
+            quiet = bool(body.get("quiet", False))
             out = sess.press_shortcut(keys, token)
             if out.get("shot"):
                 self._apply_shot_outcome(dev_id, out["shot"])
             elif out["ok"]:
                 self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=False)
-            note = f"Sent {label} to {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            note = "" if (out["ok"] and quiet) else (f"Sent {label} to {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}")
             return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveTypeHid":
             text = str(body.get("text") or "")
+            quiet = bool(body.get("quiet", False))
             out = sess.type_text(text, token)
             if out.get("shot"):
                 self._apply_shot_outcome(dev_id, out["shot"])
-            note = f"Typed {len(text)} characters on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            note = "" if (out["ok"] and quiet) else (f"Typed {len(text)} characters on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}")
             return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveWake":
@@ -3862,6 +3906,8 @@ class LiveFleetHub:
             y = int(body.get("y", 0))
             w = int(body.get("width", 360))
             h = int(body.get("height", 202))
+            max_w = body.get("maxWidth")
+            max_h = body.get("maxHeight")
             ok_z, val = sess.fetch_region_zoom(x, y, w, h, token)
             return {
                 "ok": ok_z,
@@ -3870,6 +3916,12 @@ class LiveFleetHub:
                     "ok": ok_z,
                     "dataURL": val if ok_z else None,
                     "error": None if ok_z else val,
+                    "x": x,
+                    "y": y,
+                    "width": w,
+                    "height": h,
+                    "sourceWidth": int(max_w) if max_w else None,
+                    "sourceHeight": int(max_h) if max_h else None,
                 },
             }
 
@@ -3878,10 +3930,11 @@ class LiveFleetHub:
             y = int(body.get("y", 0))
             right = bool(body.get("right", False))
             double = bool(body.get("double", False))
+            quiet = bool(body.get("quiet", True))
             out = sess.remote_click(x, y, right, double, token)
             if out.get("shot"):
                 self._apply_shot_outcome(dev_id, out["shot"])
-            note = f"Clicked ({x}, {y}) on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}"
+            note = "" if (out["ok"] and quiet) else (f"Clicked ({x}, {y}) on {dev['name']}" if out["ok"] else f"{dev['name']}: {out['message']}")
             return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveSetOsDisplay":
@@ -4458,6 +4511,14 @@ def run_self_test() -> None:
                     res = {"result": {"tools": [{"name": "screenshot"}, {"name": "press_key"}, {"name": "call_method"}]}}
                 else:
                     tool_name = (req.get("params") or {}).get("name")
+                    tool_args = (req.get("params") or {}).get("arguments") or {}
+                    if tool_name == "drag":
+                        assert set(("from_x", "from_y", "to_x", "to_y")).issubset(tool_args.keys()), f"invalid drag args: {tool_args}"
+                        assert "x1" not in tool_args, f"legacy drag key leaked: {tool_args}"
+                    elif tool_name == "scroll":
+                        assert tool_args.get("direction") in ("up", "down", "left", "right"), f"invalid scroll direction: {tool_args}"
+                        assert 1 <= int(tool_args.get("amount", 0)) <= 30, f"invalid scroll amount: {tool_args}"
+                        assert "dx" not in tool_args and "dy" not in tool_args, f"legacy scroll key leaked: {tool_args}"
                     res = {"result": {"isError": False, "content": [{"type": "text", "text": f"ran {tool_name}"}]}}
             else:
                 rpc_table = {

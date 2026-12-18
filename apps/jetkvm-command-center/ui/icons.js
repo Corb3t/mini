@@ -17,6 +17,7 @@ const symbols = {
   right: 'M9 5l7 7-7 7',
   left: 'M15 5l-7 7 7 7',
   up: 'M6 15l6-6 6 6',
+  down: 'M6 9l6 6 6-6',
   plus: 'M4 12h16M12 4v16',
   close: 'M6 6l12 12M6 18 18 6',
   expand: 'M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5',

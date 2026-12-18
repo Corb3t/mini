@@ -7,8 +7,8 @@ import { icon } from './icons.js'
 import ideal from './data/ideal.js'
 import empty from './data/empty.js'
 import edge from './data/edge.js'
-import { device, online, available, connected, controlled, personViewers, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec } from './data/model.js'
-import { Playback, flash, sample, wake, toggle } from './feeds.js'
+import { device, online, available, connected, controlled, personViewers, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec, hostSurfaceVisible } from './data/model.js'
+import { Playback, flash, sample, wake, toggle, live } from './feeds.js'
 import { lcdReady } from './displays.js'
 import { endAll, afterRoute, refreshMotion, stampMotion, numberMotion, lcdPageMotion } from './motion.js'
 import { hardware } from './hardware.js'
@@ -16,11 +16,22 @@ import { Console, Agents, Sheet } from './panels.js'
 import { DeviceSettings } from './device_settings.js'
 import { getSimulatedCategory, applySimulatedRpc, applySimulatedLocalAuth } from './data/settings_sim.js'
 import {
+  configureInputController,
+  capturedDeviceId,
+  isActivelyCapturing,
+  isLocalReleaseChord,
+  releaseCapture,
+  cancelDeviceQueue,
+  enqueueInput,
+  clearInputError
+} from './input_controller.js'
+import {
   writeClipboard,
   syncMenuBarState,
   syncPopoverHeight,
   hasNativeHost,
   hasWebBackend,
+  hasSimulatedTransport,
   modKeyLabel,
   setWebLiveActive,
   requestLiveRefresh,
@@ -66,7 +77,9 @@ const liveFirmwareAudit = signal([])
 const liveDeskHubCards = signal({})
 const liveDeskHubConnected = signal(false)
 const guestTermState = signal({ ran: false, ok: true, output: '' })
-const regionZoomImage = signal('')
+const regionZoomState = signal(null)
+const regionZoomImage = computed(() => regionZoomState.value?.dataURL || '')
+const lastKnownHostMeta = signal(null)
 const launchAtLoginState = signal(false)
 const demoVisibleState = signal(!hasNativeHost() || route.value.data !== 'live')
 const privacyBlur = signal(false)
@@ -102,6 +115,11 @@ const rows = computed(() => activeSource.value.map(d => ({
   qualityLabel: d.resolutionLabel || (d.quality === '720p' ? '1280 × 720' : '1920 × 1080')
 })))
 const selected = computed(() => rows.value.find(x => x.id === route.value.id) || rows.value[0])
+const operatingTarget = computed(() => {
+  const id = route.value.id
+  if (id) return rows.value.find(x => x.id === id) || null
+  return route.value.detached === '1' ? null : (rows.value[0] || null)
+})
 const panel = signal('')
 const notice = signal('')
 const open = signal(true)
@@ -147,6 +165,19 @@ function clearOpPending(id, op) {
   pendingOps.value = copy
 }
 
+configureInputController({
+  getDevice: id => rows.peek().find(x => x.id === id) || null,
+  getGuardOpts: () => ({ livePlaying: live.peek(), privacyBlur: privacyBlur.peek() })
+})
+
+window.addEventListener('blur', () => releaseCapture('blur'))
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) releaseCapture('hidden')
+})
+window.addEventListener('hostSurfaceVisibilityChanged', () => {
+  if (!hostSurfaceVisible.peek()) releaseCapture('hidden')
+})
+
 window.__receiveLiveFleet = payload => {
   if (!payload || !Array.isArray(payload.devices)) return
   clearTimeout(liveRefreshSafetyTimer)
@@ -176,7 +207,11 @@ window.__receiveLiveFleet = payload => {
     })
     const nextSelStamp = liveSource.peek().find(x => x.id === currentSelId)?.capturedAtMs
     if (prevSelStamp !== nextSelStamp) {
-      regionZoomImage.value = ''
+      regionZoomState.value = null
+    }
+    const capId = capturedDeviceId.peek()
+    if (capId && !liveSource.peek().some(x => x.id === capId)) {
+      releaseCapture('device-disappeared')
     }
     if (manualIds.length) {
       flashedIds = liveSource.peek().filter(d => manualIds.includes(d.id) && d.liveImage).map(d => d.id)
@@ -231,9 +266,18 @@ window.__receiveGuestTerminal = payload => {
 window.__receiveRegionZoom = payload => {
   if (!payload) return
   if (payload.ok && payload.dataURL) {
-    regionZoomImage.value = payload.dataURL
+    regionZoomState.value = {
+      id: payload.id || operatingTarget.peek()?.id || selected.peek()?.id || '',
+      dataURL: payload.dataURL,
+      x: Number(payload.x || 0),
+      y: Number(payload.y || 0),
+      width: Number(payload.width || 0),
+      height: Number(payload.height || 0),
+      sourceWidth: Number(payload.sourceWidth || 0),
+      sourceHeight: Number(payload.sourceHeight || 0)
+    }
   } else {
-    regionZoomImage.value = ''
+    regionZoomState.value = null
     if (payload.error) notify('Region zoom unavailable: ' + String(payload.error))
   }
 }
@@ -320,6 +364,7 @@ function patch(id, fields) {
 }
 
 function change(parts) {
+  releaseCapture('route-change')
   batch(() => {
     if (parts.data && parts.data !== route.value.data) {
       clearTimeout(refreshTimer)
@@ -334,7 +379,7 @@ function change(parts) {
     }
     query.value = ''
     panel.value = ''
-    regionZoomImage.value = ''
+    regionZoomState.value = null
     notify('')
     open.value = true
     nav(parts)
@@ -344,8 +389,8 @@ function change(parts) {
 function refresh(one) {
   if (loading.value) return
   if (!isLiveRoute.value && !rows.value.length) return
-  const target = one ? selected.value?.id : null
-  regionZoomImage.value = ''
+  const target = one ? (operatingTarget.value?.id || selected.value?.id) : null
+  regionZoomState.value = null
   if (isLiveRoute.value) {
     const ids = rows.value.filter(d => (!target || d.id === target) && online(d)).map(d => d.id)
     pendingManualRefreshIds = ids
@@ -392,11 +437,13 @@ function matches(q) {
 }
 
 function step(offset, focus = false) {
+  if (route.value.detached === '1') return
   const list = route.value.node === 'devices' ? matches(query.value) : rows.value
   if (!list.length) return
   const pos = list.findIndex(x => x.id === selected.value?.id)
   const d = list[(pos + offset + list.length) % list.length]
-  regionZoomImage.value = ''
+  releaseCapture('target-changed')
+  regionZoomState.value = null
   guestTermState.value = { ran: false, ok: true, output: '' }
   nav({ id: d.id })
   const el = document.querySelector('[data-unit="' + d.id + '"]')
@@ -405,12 +452,14 @@ function step(offset, focus = false) {
 }
 
 function go(action, value) {
-  const d = selected.value
+  const inConsole = route.value.node === 'console' || route.value.detached === '1'
+  const d = inConsole ? operatingTarget.value : selected.value
   const id = typeof value === 'string' && rows.value.some(x => x.id === value) ? value : d?.id
   switch (action) {
     case 'menu':
       if (hasNativeHost()) return
       if (open.value) {
+        releaseCapture('menu-closed')
         endAll()
         panel.value = ''
         open.value = false
@@ -422,22 +471,31 @@ function go(action, value) {
       break
     case 'dismiss':
       panel.value = ''
-      regionZoomImage.value = ''
+      regionZoomState.value = null
       clearOpErrorFor('__manual__')
       notify('')
       break
     case 'clearRegionZoom':
-      regionZoomImage.value = ''
+      regionZoomState.value = null
       break
     case 'clearOpError':
       clearOpErrorFor(value)
+      clearInputError(value)
       break
     case 'notify':
       if (value) notify(String(value))
       break
+    case 'resumePoll':
+      if (!live.peek()) toggle()
+      break
+    case 'togglePoll':
+      toggle()
+      if (!live.peek()) releaseCapture('poll-paused')
+      break
     case 'toggleBlur':
       privacyBlur.value = !privacyBlur.value
-      notify(privacyBlur.value ? 'Privacy blur on — hover a screen to inspect' : 'Privacy blur off')
+      if (privacyBlur.value) releaseCapture('privacy-blur')
+      notify(privacyBlur.value ? 'Privacy blur on' : 'Privacy blur off')
       break
     case 'toggleLayout': {
       const nextLayout = route.value.layout === 'compact' ? 'wide' : 'compact'
@@ -476,6 +534,7 @@ function go(action, value) {
       change({ node: 'settings', id: value?.id || d?.id || '', tab: value?.tab || 'general' })
       break
     case 'settings':
+      releaseCapture('dialog')
       if (!hasNativeHost()) {
         if (route.value.node === 'console' || route.value.node === 'devices') {
           settingsReturnNode.value = route.value.node
@@ -487,14 +546,9 @@ function go(action, value) {
       notify('')
       panel.value = 'settings'
       break
-    case 'simInput':
-      if (d) {
-        addAudit('person', 'Operator', d.name, 'Interactive KVM: ' + value)
-        notify(d.name + ' · ' + value)
-      }
-      break
     case 'select':
-      regionZoomImage.value = ''
+      releaseCapture('target-changed')
+      regionZoomState.value = null
       guestTermState.value = { ran: false, ok: true, output: '' }
       nav({ id })
       break
@@ -650,7 +704,20 @@ function go(action, value) {
     }
     case 'releaseKeys': {
       const x = rows.value.find(item => item.id === id)
-      if (!x || pendingOps.peek()[id + ':releaseKeys']) return
+      if (!x) return
+      cancelDeviceQueue(x.id)
+      if (hasSimulatedTransport()) {
+        enqueueInput(x.id, { kind: 'releaseKeys' }, { allowUncaptured: true })
+        addAudit('person', 'Operator', x.name, 'Released held USB HID keys')
+        notify('Released held keys on ' + x.name)
+        break
+      }
+      if (!x.isLive) {
+        addAudit('person', 'Operator', x.name, 'Released held USB HID keys')
+        notify('Released held keys on ' + x.name)
+        break
+      }
+      if (pendingOps.peek()[id + ':releaseKeys']) return
       markOpPending(id, 'releaseKeys')
       notify('Releasing held USB HID keys on ' + x.name + '…')
       addAudit('person', 'Operator', x.name, 'Released held USB HID keys')
@@ -719,6 +786,11 @@ function go(action, value) {
     }
     case 'typeHid': {
       if (!d) return
+      if (hasSimulatedTransport()) {
+        enqueueInput(d.id, { kind: 'text', text: value }, { allowUncaptured: true })
+        addAudit('person', 'Operator', d.name, 'Typed ' + value.length + ' chars via USB HID')
+        break
+      }
       if (d.isLive) {
         if (pendingOps.peek()[d.id + ':typeHid']) return
         const estTimeout = Math.max(22000, Math.min(118000, value.length * 65 + 8000))
@@ -844,17 +916,22 @@ function go(action, value) {
       change({ node: 'devices', id: '' })
       break
     case 'send': {
-      if (d?.isLive) {
+      if (!d) return
+      const label = typeof value === 'object' ? value.label : String(value)
+      const wire = typeof value === 'object' ? value.keys : String(value)
+      if (hasSimulatedTransport()) {
+        enqueueInput(d.id, { kind: 'key', label, keys: wire }, { allowUncaptured: true })
+        addAudit('person', 'Operator', d.name, 'Sent USB HID shortcut: ' + label)
+        break
+      }
+      if (d.isLive) {
         if (pendingOps.peek()[d.id + ':shortcut']) return
-        const label = typeof value === 'object' ? value.label : String(value)
-        const wire = typeof value === 'object' ? value.keys : String(value)
         markOpPending(d.id, 'shortcut')
         addAudit('person', 'Operator', d.name, 'Sent live USB HID shortcut: ' + label + ' (' + wire + ')')
         notify('Sending ' + label + ' to ' + d.name + '…')
         sendLiveShortcut(d.id, label, wire)
         break
       }
-      const label = typeof value === 'object' ? value.label : value
       if (label === 'Lock screen') patch(d.id, { locked: true, age: 0 })
       addAudit('person', 'Operator', d.name, 'Sent shortcut: ' + label)
       notify('Simulated ' + label + ' on ' + d.name)
@@ -875,11 +952,12 @@ function go(action, value) {
         ? online(d) && d.tokenConfigured && !isAuthFault(d) && (canControlLive(d) || d.guestClipboardReady)
         : (available(d) || d?.fault === 'No HDMI') && !controlled(d)
       if ((action === 'keys' && !canKeys) || (action === 'ssh' && !d?.ssh && !d?.guestTerminalReady)) return
+      releaseCapture('dialog')
       if (id && id !== d?.id) {
         guestTermState.value = { ran: false, ok: true, output: '' }
         nav({ id })
       }
-      regionZoomImage.value = ''
+      regionZoomState.value = null
       notify('')
       panel.value = action
     }
@@ -900,15 +978,25 @@ window.setAppearance = theme => nav({ theme })
 window.triggerGlobalPause = () => go('killSwitch')
 
 document.addEventListener('keydown', e => {
+  if (isLocalReleaseChord(e)) {
+    if (capturedDeviceId.peek()) {
+      e.preventDefault()
+      e.stopPropagation()
+      releaseCapture('chord')
+      document.querySelector('.op-control-btn')?.focus({ preventScroll: true })
+    }
+    return
+  }
   if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '.') {
     e.preventDefault()
     go('killSwitch')
     return
   }
   if (panel.value || e.defaultPrevented || e.isComposing) return
+  if (isActivelyCapturing(operatingTarget.peek()?.id)) return
   if (e.target.closest?.('[role="application"]')) return
   const { node } = route.value
-  const d = selected.value
+  const d = (node === 'console' || route.value.detached === '1') ? operatingTarget.value : selected.value
   const typing = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'
   if (e.key === 'Escape' && (open.value || hasNativeHost() || hasWebBackend())) {
     if (query.value) {
@@ -938,7 +1026,7 @@ document.addEventListener('keydown', e => {
       e.preventDefault()
       go('prefs')
     }
-    if (e.key === 'f' && d) {
+    if (e.key === 'f' && d && !route.value.detached) {
       e.preventDefault()
       change({ node: 'devices', v: 'b' })
       requestAnimationFrame(() => document.querySelector('#search')?.focus())
@@ -946,23 +1034,31 @@ document.addEventListener('keydown', e => {
     return
   }
   if (e.altKey) return
-  if (e.key.startsWith('Arrow') && !['agents', 'settings'].includes(node) && (!typing || ['ArrowUp', 'ArrowDown'].includes(e.key))) {
+  if (e.key.startsWith('Arrow') && !route.value.detached && !['agents', 'settings', 'console'].includes(node) && (!typing || ['ArrowUp', 'ArrowDown'].includes(e.key))) {
     e.preventDefault()
     const grid = document.querySelector('.grid.pairs')
     const stride = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 1
     step({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -stride, ArrowDown: stride }[e.key], !typing)
     return
   }
-  if (node === 'devices' && d && matches(query.value).length && (typing || e.target.matches('[data-unit],body,#root')) && e.key === 'Enter') {
+  if (node === 'devices' && matches(query.value).length && (typing || e.target.matches('[data-unit],body,#root')) && e.key === 'Enter') {
+    const focusedId = e.target?.getAttribute?.('data-unit')
+    const targetDev = (focusedId && rows.value.find(x => x.id === focusedId)) || d
+    if (!targetDev) return
     e.preventDefault()
-    if (d.isLive && (!d.tokenConfigured || isAuthFault(d))) go('settings')
-    else go(online(d) && (d.isLive ? !d.isCheckingInitial : available(d)) ? 'console' : 'info')
+    if (focusedId && focusedId !== d?.id) nav({ id: focusedId })
+    if (targetDev.isLive && (!targetDev.tokenConfigured || isAuthFault(targetDev))) go('settings', targetDev.id)
+    else go(online(targetDev) && (targetDev.isLive ? !targetDev.isCheckingInitial : available(targetDev)) ? 'console' : 'info', targetDev.id)
     return
   }
   if (typing || e.target.tagName === 'SELECT') return
-  if (e.key === ' ' && d && e.target.matches('[data-unit],body,#root')) {
+  if (e.key === ' ' && node === 'devices' && e.target.matches('[data-unit],body,#root')) {
+    const focusedId = e.target?.getAttribute?.('data-unit')
+    const targetDev = (focusedId && rows.value.find(x => x.id === focusedId)) || d
+    if (!targetDev) return
     e.preventDefault()
-    go('preview')
+    if (focusedId && focusedId !== d?.id) nav({ id: focusedId })
+    go('console', targetDev.id)
     return
   }
   if (e.key === 'b') {
@@ -970,10 +1066,10 @@ document.addEventListener('keydown', e => {
     return
   }
   if (d && node !== 'agents' && e.key === 'l') {
-    toggle()
+    go('togglePoll')
     return
   }
-  if (e.key === 'm') {
+  if (e.key === 'm' && !route.value.detached) {
     go(node === 'agents' ? 'devices' : 'agents')
     return
   }
@@ -1104,8 +1200,18 @@ function App() {
   const nativeHost = hasNativeHost()
   const webHost = hasWebBackend()
   const liveMode = data === 'live'
-  const d = selected.value
+  const isOperating = (node === 'console' || isDetached) && (rows.value.length > 0 || isDetached || !!route.value.id)
+  const opDev = operatingTarget.value
+  const d = isOperating ? opDev : selected.value
   const list = rows.value
+
+  useLayoutEffect(() => {
+    if (opDev) {
+      lastKnownHostMeta.value = { id: opDev.id, name: opDev.name, host: opDev.host, model: opDev.model }
+    } else if (isOperating && capturedDeviceId.peek()) {
+      releaseCapture('device-disappeared')
+    }
+  }, [opDev?.id, opDev?.name, isOperating])
   const active = liveMode
     ? list.reduce((n, x) => n + (x.liveAgents?.length || 0), 0)
     : list.filter(connected).length
@@ -1230,8 +1336,8 @@ function App() {
 
   return html`<div class=${'desktop' + (isDetached ? ' detached-root' : '') + (webHost ? ' web-root' : '')} onPointerDown=${e => { if (isOpen && e.target === e.currentTarget && !nativeHost && !webHost) go('menu') }}>
     ${!isDetached && !webHost && html`<${MenuBar} alert=${badgeAlert} />`}
-    ${isOpen && html`<main aria-label="JetKVM Command Center" class=${'popover material ' + (v === 'b' && home ? 'compact ' : '') + (isDetached ? 'detached-popover ' : '') + (webHost && !isDetached && !isCompactLayout ? 'wide-popover ' : '') + (blurOn ? 'privacy-blur' : '')}>
-      <div class="titlebar">
+    ${isOpen && html`<main aria-label="JetKVM Command Center" class=${'popover material ' + (v === 'b' && home ? 'compact ' : '') + (isDetached ? 'detached-popover ' : '') + (isOperating ? 'operating-popover ' : '') + (webHost && !isDetached && !isCompactLayout ? 'wide-popover ' : '') + (blurOn ? 'privacy-blur' : '')}>
+      ${!isOperating && html`<div class="titlebar">
         ${!home && !isDetached && html`<button class="icon back"
           title=${node === 'settings' && settingsReturnNode.value === 'console' ? 'Back to KVM console' : 'Back to devices'}
           aria-label=${node === 'settings' && settingsReturnNode.value === 'console' ? 'Back to KVM console' : 'Back to devices'}
@@ -1274,14 +1380,25 @@ function App() {
           if (d.isLive) { deviceSettingsBusy.value = true; loadLiveDeviceCategory(d.id, activeTab) }
           else { deviceSettingsState.value = { ...getSimulatedCategory(d, activeTab), stamp: Date.now() }; notify('Reloaded settings') }
         }}>${icon('refresh', 17)}</button>`}
-      </div>
-      <div class="body" data-count=${list.length}>
-        ${!list.length
+      </div>`}
+      <div class=${'body' + (isOperating ? ' operating-body' : '')} data-count=${list.length}>
+        ${!list.length && !isOperating
           ? html`<${Empty} isLiveMode=${liveMode} tailscaleError=${tsErr} />`
           : home
           ? (v === 'a' ? a : b).render(node, { d, rows: list, query: query.value, pendingOps: ops, opErrors: errs }, go)
-          : node === 'console' || isDetached
-          ? html`<${Console} d=${d} detached=${isDetached} pendingOps=${ops} opErrors=${errs} go=${go} />`
+          : isOperating
+          ? html`<${Console}
+              d=${opDev}
+              missingHost=${lastKnownHostMeta.value}
+              detached=${isDetached}
+              privacyBlur=${blurOn}
+              loading=${loading.value}
+              notice=${notice.value}
+              regionZoom=${regionZoomState.value}
+              pendingOps=${ops}
+              opErrors=${errs}
+              go=${go}
+            />`
           : node === 'settings' && d
           ? html`<${DeviceSettings}
               d=${d}
@@ -1300,7 +1417,7 @@ function App() {
             />`
           : html`<${Agents} rows=${list} audit=${activeAudit.value} actorFilter=${actorFilter.value} globalPaused=${globalPaused.value} isLiveMode=${liveMode} go=${go} />`}
       </div>
-      ${!isDetached && html`<footer>
+      ${!isDetached && !isOperating && html`<footer>
         ${node === 'agents'
           ? html`<button class="foot-link" data-point=${list.length ? null : 'mcp'} onClick=${() => go('devices')}>${icon('grid', 16)} Devices</button>`
           : html`<button class="foot-link" data-point="mcp" onClick=${() => go('agents')} title="MCP & API access (M)">
@@ -1320,7 +1437,7 @@ function App() {
         <button class="icon" aria-label="Add a KVM" title="Add a KVM" onClick=${() => go('add')}>${icon('plus', 17)}</button>
         <button class="icon" aria-label="Command Center settings" title=${'Command Center settings (' + modKeyLabel() + ',)'} onClick=${() => go('prefs')}>${icon('settings', 17)}</button>
       </footer>`}
-      <div role="status" class="notice">${panel.value ? '' : notice.value}</div>
+      ${!isOperating && html`<div role="status" class="notice">${panel.value ? '' : notice.value}</div>`}
     </main>`}
     ${!isOpen && !nativeHost && !webHost && html`<button class="reopen material" onClick=${() => go('menu')}>${icon('kvm')} Open JetKVM ${icon('up', 14)}</button>`}
     ${panel.value && html`<${Sheet}

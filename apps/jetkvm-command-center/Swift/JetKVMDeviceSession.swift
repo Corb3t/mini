@@ -1022,30 +1022,92 @@ actor JetKVMDeviceSession {
         return value
     }
 
+    static func buildDragArguments(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        boundWidth: Int?,
+        boundHeight: Int?
+    ) -> [String: Any] {
+        var cx1 = max(0, x1), cy1 = max(0, y1), cx2 = max(0, x2), cy2 = max(0, y2)
+        if let bw = boundWidth, bw > 0 {
+            cx1 = min(cx1, bw - 1)
+            cx2 = min(cx2, bw - 1)
+        }
+        if let bh = boundHeight, bh > 0 {
+            cy1 = min(cy1, bh - 1)
+            cy2 = min(cy2, bh - 1)
+        }
+        return ["from_x": cx1, "from_y": cy1, "to_x": cx2, "to_y": cy2]
+    }
+
+    static func buildScrollArguments(
+        x: Int,
+        y: Int,
+        direction: String?,
+        amount: Int?,
+        dx: Int,
+        dy: Int,
+        boundWidth: Int?,
+        boundHeight: Int?
+    ) -> [String: Any]? {
+        var cx = max(0, x), cy = max(0, y)
+        if let bw = boundWidth, bw > 0 { cx = min(cx, bw - 1) }
+        if let bh = boundHeight, bh > 0 { cy = min(cy, bh - 1) }
+        let resolvedDir: String
+        let resolvedAmount: Int
+        if let d = direction?.lowercased(), ["up", "down", "left", "right"].contains(d) {
+            resolvedDir = d
+            resolvedAmount = max(1, min(30, amount ?? 3))
+        } else if abs(dy) >= abs(dx), dy != 0 {
+            resolvedDir = dy > 0 ? "up" : "down"
+            resolvedAmount = max(1, min(30, abs(dy)))
+        } else if dx != 0 {
+            resolvedDir = dx > 0 ? "right" : "left"
+            resolvedAmount = max(1, min(30, abs(dx)))
+        } else {
+            return nil
+        }
+        return ["x": cx, "y": cy, "direction": resolvedDir, "amount": resolvedAmount]
+    }
+
     func dragRemoteScreen(x1: Int, y1: Int, x2: Int, y2: Int, token: String) async -> LiveActionOutcome {
         await withExclusiveTurn {
-            var cx1 = max(0, x1), cy1 = max(0, y1), cx2 = max(0, x2), cy2 = max(0, y2)
-            if let bw = cachedLastShotWidth, bw > 0 {
-                cx1 = min(cx1, bw - 1)
-                cx2 = min(cx2, bw - 1)
-            }
-            if let bh = cachedLastShotHeight, bh > 0 {
-                cy1 = min(cy1, bh - 1)
-                cy2 = min(cy2, bh - 1)
-            }
-            let args: [String: Any] = ["x1": cx1, "y1": cy1, "x2": cx2, "y2": cy2]
+            let args = Self.buildDragArguments(
+                x1: x1,
+                y1: y1,
+                x2: x2,
+                y2: y2,
+                boundWidth: cachedLastShotWidth,
+                boundHeight: cachedLastShotHeight
+            )
             return await callMCPInputTool(name: "drag", arguments: args, token: token)
         }
     }
 
-    func scrollRemoteScreen(x: Int, y: Int, dx: Int, dy: Int, token: String) async -> LiveActionOutcome {
+    func scrollRemoteScreen(
+        x: Int,
+        y: Int,
+        direction: String? = nil,
+        amount: Int? = nil,
+        dx: Int = 0,
+        dy: Int = 0,
+        token: String
+    ) async -> LiveActionOutcome {
         await withExclusiveTurn {
-            var cx = max(0, x), cy = max(0, y)
-            if let bw = cachedLastShotWidth, bw > 0 { cx = min(cx, bw - 1) }
-            if let bh = cachedLastShotHeight, bh > 0 { cy = min(cy, bh - 1) }
-            var args: [String: Any] = ["x": cx, "y": cy]
-            if dx != 0 { args["dx"] = dx }
-            if dy != 0 { args["dy"] = dy }
+            guard let args = Self.buildScrollArguments(
+                x: x,
+                y: y,
+                direction: direction,
+                amount: amount,
+                dx: dx,
+                dy: dy,
+                boundWidth: cachedLastShotWidth,
+                boundHeight: cachedLastShotHeight
+            ) else {
+                return LiveActionOutcome(ok: false, message: "Invalid scroll direction")
+            }
             return await callMCPInputTool(name: "scroll", arguments: args, token: token)
         }
     }
