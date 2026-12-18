@@ -201,6 +201,7 @@ final class LiveFleetCoordinator: ObservableObject {
     private var lastInteractiveActionAt: [String: Date] = [:]
     private var lastBackgroundWidgetPushAt: [String: Date] = [:]
     private var pendingDisplayActivation: Set<String> = []
+    private var autoHealedStaleDisplays: [String: String] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
@@ -1761,7 +1762,7 @@ final class LiveFleetCoordinator: ObservableObject {
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         var outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
         if outcome.ok {
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(1500))
             _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
             if enabled,
                (displayId ?? "").isEmpty,
@@ -1773,7 +1774,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 if fallbackOut.ok {
                     outcome = fallbackOut
                     _ = bumpEpoch(for: deviceId)
-                    try? await Task.sleep(for: .milliseconds(700))
+                    try? await Task.sleep(for: .milliseconds(1500))
                     _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
                 }
             }
@@ -2022,10 +2023,35 @@ final class LiveFleetCoordinator: ObservableObject {
                     continue
                 case .success(let token):
                     let devName = dev.name
+                    let devId = dev.id
+                    let prevHealed = autoHealedStaleDisplays[devId]
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     group.addTask {
-                        let snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
-                        return PollOutcome(id: dev.id, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, snapshot: snap)
+                        var snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
+                        // CGVirtualDisplay IDs increment across macOS sleep/wake or Mini reboot; clear stale pinned IDs to Automatic ("").
+                        if snap.fault == "No HDMI",
+                           snap.osServicesConnected,
+                           snap.tokenRole == "Admin",
+                           snap.osServicesVideoEnabledSetting,
+                           let staleDisp = snap.osServicesCaptureDisplay,
+                           !staleDisp.isEmpty,
+                           !snap.osServicesAvailableDisplays.isEmpty,
+                           !snap.osServicesAvailableDisplays.contains(staleDisp),
+                           prevHealed != staleDisp {
+                            let healOut = await session.updateOsServicesVideo(displayId: "", enabled: true, token: token)
+                            if healOut.ok {
+                                try? await Task.sleep(for: .milliseconds(1500))
+                                snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: true)
+                                if snap.fault == "No HDMI", let explicitDisp = snap.osServicesAvailableDisplays.first, !explicitDisp.isEmpty {
+                                    let fbOut = await session.updateOsServicesVideo(displayId: explicitDisp, enabled: true, token: token)
+                                    if fbOut.ok {
+                                        try? await Task.sleep(for: .milliseconds(1500))
+                                        snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: true)
+                                    }
+                                }
+                            }
+                        }
+                        return PollOutcome(id: devId, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, snapshot: snap)
                     }
                 }
             }
@@ -2051,6 +2077,11 @@ final class LiveFleetCoordinator: ObservableObject {
                 }
 
                 var merged = snap
+                if merged.videoReady || merged.osServicesVideoActive || (merged.osServicesCaptureDisplay ?? "").isEmpty {
+                    autoHealedStaleDisplays.removeValue(forKey: out.id)
+                } else if let staleDisp = merged.osServicesCaptureDisplay, !staleDisp.isEmpty, !merged.osServicesAvailableDisplays.contains(staleDisp) {
+                    autoHealedStaleDisplays[out.id] = staleDisp
+                }
                 if merged.screenshotDataURL == nil, let prev = pollSnapshots[out.id] {
                     merged.screenshotDataURL = prev.screenshotDataURL
                     merged.screenshotWidth = prev.screenshotWidth

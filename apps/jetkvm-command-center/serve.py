@@ -1956,6 +1956,7 @@ class LiveFleetHub:
         self._last_interactive_action_at: dict[str, float] = {}
         self._last_bg_widget_push_at: dict[str, float] = {}
         self._pending_display_activation: set[str] = set()
+        self._auto_healed_stale_displays: dict[str, str] = {}
         self.devices: list[dict] = []
         self.polling_paused = False
 
@@ -2710,20 +2711,51 @@ class LiveFleetHub:
                 tasks.append((dev["id"], sess, token))
 
             if tasks:
+                def _poll_with_heal(dev_id: str, sess: JetKVMDeviceSession, token: str, prev_healed: str | None) -> dict:
+                    snap = sess.poll(token, include_screenshots, force_metadata)
+                    stale = str(snap.get("osServicesCaptureDisplay") or "")
+                    avail = snap.get("osServicesAvailableDisplays") or []
+                    if (
+                        snap.get("fault") == "No HDMI"
+                        and snap.get("osServicesConnected")
+                        and snap.get("tokenRole") == "Admin"
+                        and snap.get("osServicesVideoEnabledSetting")
+                        and stale
+                        and avail
+                        and stale not in avail
+                        and prev_healed != stale
+                    ):
+                        heal = sess.set_os_services_video("", True, token)
+                        if heal.get("ok"):
+                            time.sleep(1.4)
+                            snap = sess.poll(token, include_screenshots, True)
+                            if snap.get("fault") == "No HDMI" and (snap.get("osServicesAvailableDisplays") or []):
+                                fb = sess.set_os_services_video(str(snap["osServicesAvailableDisplays"][0]), True, token)
+                                if fb.get("ok"):
+                                    time.sleep(1.4)
+                                    snap = sess.poll(token, include_screenshots, True)
+                    return snap
+
                 with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
                     futures = [
                         (
                             dev_id,
-                            pool.submit(sess.poll, token, include_screenshots, force_metadata),
+                            pool.submit(_poll_with_heal, dev_id, sess, token, self._auto_healed_stale_displays.get(dev_id)),
                         )
                         for dev_id, sess, token in tasks
                     ]
                     for dev_id, fut in futures:
                         try:
-                            snap = fut.result(timeout=18)
+                            snap = fut.result(timeout=24)
                         except Exception:
                             continue
                         with self._lock:
+                            stale_after = str(snap.get("osServicesCaptureDisplay") or "")
+                            avail_after = snap.get("osServicesAvailableDisplays") or []
+                            if snap.get("videoReady") or snap.get("osServicesVideoActive") or not stale_after:
+                                self._auto_healed_stale_displays.pop(dev_id, None)
+                            elif stale_after and stale_after not in avail_after:
+                                self._auto_healed_stale_displays[dev_id] = stale_after
                             prev = self.poll_snapshots.get(dev_id)
                             if snap.get("screenshotDataURL") is None and prev:
                                 snap["screenshotDataURL"] = prev.get("screenshotDataURL")

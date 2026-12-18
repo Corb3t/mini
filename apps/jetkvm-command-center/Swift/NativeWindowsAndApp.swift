@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AppKit
+import Combine
 
 struct AppOptions {
     var windowMode: Bool = false
@@ -686,6 +687,7 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private var controller: CommandCenterWebController?
+    private var heightCancellable: AnyCancellable?
 
     func show(syncFrom primary: CommandCenterWebController?) {
         if let existing = window {
@@ -719,16 +721,37 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
             )
         }
 
+        let initialH = max(260, min(620, subController.popoverHeight))
         let root = ReviewWindowPanel(controller: subController)
-            .frame(width: 620)
-            .fixedSize()
-        let vc = NSHostingController(rootView: root)
-        let win = NSWindow(contentViewController: vc)
+        let hostView = NSHostingView(rootView: root)
+        hostView.frame = NSRect(x: 0, y: 0, width: 620, height: initialH)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: initialH),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentView = hostView
+        win.setContentSize(NSSize(width: 620, height: initialH))
         win.title = "JetKVM Command Center"
-        win.styleMask = [.titled, .closable, .miniaturizable]
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.center()
+
+        heightCancellable = subController.$popoverHeight
+            .receive(on: RunLoop.main)
+            .sink { [weak win, weak subController] h in
+                guard let win, let subController else { return }
+                let extraBar: CGFloat = subController.demoScenariosVisible ? 42 : 0
+                let targetH = max(260, min(640, h)) + extraBar
+                if abs(win.contentLayoutRect.height - targetH) > 0.5 || abs(win.contentLayoutRect.width - 620) > 0.5 {
+                    var frame = win.frame
+                    let newFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 620, height: targetH)).size
+                    frame.origin.y += frame.size.height - newFrameSize.height
+                    frame.size = newFrameSize
+                    win.setFrame(frame, display: true)
+                }
+            }
 
         self.controller = subController
         self.window = win
@@ -740,9 +763,10 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        heightCancellable = nil
         if let window {
             LiveFleetCoordinator.shared.unregisterCommandCenterWindow(window)
-            window.contentViewController = nil
+            window.contentView = nil
             window.delegate = nil
         }
         controller?.teardown()
@@ -752,8 +776,155 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
 }
 
 @MainActor
+final class NativeStatusBarController: NSObject, NSPopoverDelegate {
+    private let controller: CommandCenterWebController
+    private let statusItem: NSStatusItem
+    private let popover: NSPopover
+    private var cancellables = Set<AnyCancellable>()
+
+    init(controller: CommandCenterWebController) {
+        self.controller = controller
+        let ud = UserDefaults.standard
+        if ud.object(forKey: "NSStatusItem Preferred Position Item-0") == nil {
+            ud.set(255.0, forKey: "NSStatusItem Preferred Position Item-0")
+        }
+        ud.set(true, forKey: "NSStatusItem Visible Item-0")
+        ud.set(true, forKey: "NSStatusItem VisibleCC Item-0")
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.popover = NSPopover()
+        super.init()
+
+        statusItem.behavior = []
+        statusItem.isVisible = true
+
+        let host = NSHostingController(rootView: MenuBarPopoverSurface(controller: controller))
+        popover.contentViewController = host
+        popover.behavior = .transient
+        popover.animates = false
+        popover.contentSize = NSSize(width: 620, height: controller.popoverHeight)
+        popover.delegate = self
+
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(handleStatusButton(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        }
+
+        applyBadge(PureMenuBarRules.deriveBadge(from: controller.statusState))
+
+        controller.$statusState
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                self?.applyBadge(PureMenuBarRules.deriveBadge(from: state))
+            }
+            .store(in: &cancellables)
+
+        controller.$popoverHeight
+            .receive(on: RunLoop.main)
+            .sink { [weak self] h in
+                guard let self else { return }
+                let clamped = max(260, min(620, h))
+                if abs(self.popover.contentSize.height - clamped) > 0.5 {
+                    self.popover.contentSize = NSSize(width: 620, height: clamped)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func applyBadge(_ badge: MenuBarBadge) {
+        guard let button = statusItem.button else { return }
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        let img = NSImage(systemSymbolName: badge.symbolName, accessibilityDescription: badge.accessibilityLabel)?
+            .withSymbolConfiguration(symCfg)
+        img?.isTemplate = true
+        button.image = img
+        if let text = badge.titleText, !text.isEmpty {
+            button.title = " \(text)"
+            button.imagePosition = .imageLeading
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+        button.toolTip = badge.accessibilityLabel
+        button.setAccessibilityLabel(badge.accessibilityLabel)
+    }
+
+    @objc private func handleStatusButton(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            showContextMenu(on: sender)
+            return
+        }
+        togglePopover()
+    }
+
+    func togglePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard let button = statusItem.button else {
+            MainCommandCenterWindowManager.shared.show(syncFrom: controller)
+            return
+        }
+        popover.contentSize = NSSize(width: 620, height: max(260, min(620, controller.popoverHeight)))
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func showContextMenu(on button: NSStatusBarButton) {
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "Open Command Center Window", action: #selector(openMainWindowAction), keyEquivalent: "o")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let refreshItem = NSMenuItem(title: "Refresh Snapshots", action: #selector(refreshFleetAction), keyEquivalent: "r")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "Quit JetKVM Command Center", action: #selector(quitAppAction), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+        button.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    @objc private func openMainWindowAction() {
+        if popover.isShown { popover.performClose(nil) }
+        MainCommandCenterWindowManager.shared.show(syncFrom: controller)
+    }
+
+    @objc private func refreshFleetAction() {
+        Task {
+            _ = await LiveFleetCoordinator.shared.refreshNow(includeScreenshots: true, forceMetadata: true, forceFresh: true)
+        }
+    }
+
+    @objc private func quitAppAction() {
+        NSApplication.shared.terminate(nil)
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        if let win = popover.contentViewController?.view.window {
+            LiveFleetCoordinator.shared.registerCommandCenterWindow(win, isPopover: true)
+        }
+        LiveFleetCoordinator.shared.setPopoverVisible(true)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        LiveFleetCoordinator.shared.setPopoverVisible(false)
+    }
+}
+
+@MainActor
 final class JetKVMMenuAppDelegate: NSObject, NSApplicationDelegate {
     static weak var primaryController: CommandCenterWebController?
+    private var statusBarController: NativeStatusBarController?
 
     private static var wasLaunchedAsLoginItem: Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
@@ -764,6 +935,9 @@ final class JetKVMMenuAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
+        if let controller = Self.primaryController {
+            statusBarController = NativeStatusBarController(controller: controller)
+        }
         if !Self.wasLaunchedAsLoginItem && !CommandLine.arguments.contains("--background") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 MainCommandCenterWindowManager.shared.show(syncFrom: Self.primaryController)
@@ -804,21 +978,6 @@ struct JetKVMMenuOnlyApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuBarPopoverSurface(controller: controller)
-        } label: {
-            let badge = PureMenuBarRules.deriveBadge(from: controller.statusState)
-            HStack(spacing: 4) {
-                Image(systemName: badge.symbolName)
-                if let text = badge.titleText {
-                    Text(text)
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                }
-            }
-            .accessibilityLabel(badge.accessibilityLabel)
-        }
-        .menuBarExtraStyle(.window)
-
         Settings {
             NativePreferencesView(controller: controller)
         }
