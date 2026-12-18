@@ -2412,11 +2412,12 @@ final class LiveFleetCoordinator: ObservableObject {
 
     private func loadPersistedConfig() {
         let ud = UserDefaults.standard
-        if let data = ud.data(forKey: overridesDefaultsKey),
+        let legacyUD = UserDefaults(suiteName: "com.corbet.jetkvm.commandcenter")
+        if let data = ud.data(forKey: overridesDefaultsKey) ?? legacyUD?.data(forKey: overridesDefaultsKey),
            let decoded = try? JSONDecoder().decode([String: LiveDeviceOverride].self, from: data) {
             overrides = decoded
         }
-        if let data = ud.data(forKey: manualDefaultsKey),
+        if let data = ud.data(forKey: manualDefaultsKey) ?? legacyUD?.data(forKey: manualDefaultsKey),
            let decoded = try? JSONDecoder().decode([ManualLiveDeviceEntry].self, from: data) {
             manualEntries = decoded
         }
