@@ -13,10 +13,11 @@ const bundle = await rolldown({
       name: "infobar-test-env",
       resolveId(source) {
         if (source === entry) return entry;
+        if (source === "@components/ActivityStatusBar") return "\0activitybar";
         if (["@hooks/stores", "@/hooks/stores", "./stores"].includes(source)) return "\0stores";
         if (source === "@/utils") return "\0utils";
         if (source === "@hooks/useHidRpc" || source === "@/hooks/useHidRpc") return "\0hidrpc";
-        if (source === "@/hooks/useJsonRpc") return "\0jsonrpc";
+        if (source === "@hooks/useJsonRpc" || source === "@/hooks/useJsonRpc") return "\0jsonrpc";
         if (source === "@localizations/messages.js") return "\0messages";
         if (source === "@/notifications") return "\0notifications";
         if (source === "@hooks/useKeyboard") return `${src}hooks/useKeyboard.ts`;
@@ -26,6 +27,8 @@ const bundle = await rolldown({
         }
       },
       load(id) {
+        if (id === "\0activitybar")
+          return `export default function ActivityStatusBar() { return null; }`;
         if (id === "\0stores")
           return `
         const pick = (state, selector) => (selector ? selector(state) : state);
@@ -35,6 +38,9 @@ const bundle = await rolldown({
         export const useMouseMode = () => "absolute";
         export const useSettingsStore = selector => pick({ debugMode: false, showPressedKeys: false }, selector);
         export const useVideoStore = selector => pick({ width: 0, height: 0, clientWidth: 0, clientHeight: 0 }, selector);
+        export const useAgentStore = selector => pick({ enabled: false }, selector);
+        export const useFailsafeModeStore = selector => pick({ active: false }, selector);
+        export const useUiStore = selector => pick({}, selector);
         export const useCapability = () => false;
         export const hidKeyBufferSize = 6;
         export const hidErrorRollOver = 1;

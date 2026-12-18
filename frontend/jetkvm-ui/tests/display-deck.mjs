@@ -161,3 +161,26 @@ test("createDeckWriter coalesces concurrent edits and reloads on -32009 revision
   writer.resetDefaults();
   assert.deepEqual(sent[3], { reset: true, expectedRevision: 11 });
 });
+
+test("normalizeDisplayDeck safely ignores non-string entries and embedded NUL slugs", () => {
+  const malformed = normalizeDisplayDeck({
+    revision: 7,
+    customized: true,
+    activeSlot: 0,
+    activeView: "pulse\0extra",
+    transientView: { bad: true },
+    views: [123, null, { slug: "pulse" }, "pulse\0extra", "mac_pulse\0tail", "mosaic"],
+    enabledFamilies: [],
+    options: null,
+  });
+  assert.deepEqual(malformed.views, ["mosaic"]);
+  assert.equal(malformed.activeView, "mosaic");
+  assert.equal(malformed.activeSlot, 0);
+  assert.equal(malformed.transientView, undefined);
+  assert.equal(malformed.options.autoSwitch, true);
+  assert.equal(malformed.options.portBar, "always");
+
+  const empty = normalizeDisplayDeck(null);
+  assert.deepEqual(empty.views, ["overview"]);
+  assert.equal(empty.activeView, "overview");
+});
