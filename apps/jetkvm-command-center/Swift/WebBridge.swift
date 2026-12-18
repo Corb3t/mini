@@ -23,6 +23,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     init(initialHash: String? = nil, frameSize: CGSize = CGSize(width: 620, height: 478), enableLiveBinding: Bool = true) {
         self.initialHash = initialHash
         self.enableLiveBinding = enableLiveBinding
+        if enableLiveBinding, let saved = UserDefaults.standard.string(forKey: "appAppearance") {
+            appearance = AppearanceMode(rawValue: saved) ?? .system
+        }
         if let bundled = Bundle.main.url(forResource: "CommandCenter", withExtension: "htm") {
             self.pageURL = bundled
         } else {
@@ -697,6 +700,11 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
 
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
+    func refreshLaunchAtLogin() {
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+        pushLaunchAtLoginState()
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {
@@ -704,12 +712,10 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
-            pushLaunchAtLoginState()
+            refreshLaunchAtLogin()
             sendLiveNotice(launchAtLogin ? "Enabled Launch at Login" : "Disabled Launch at Login")
         } catch {
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
-            pushLaunchAtLoginState()
+            refreshLaunchAtLogin()
             sendLiveNotice("Launch at Login requires launching from ~/Applications (\(error.localizedDescription))")
         }
     }
