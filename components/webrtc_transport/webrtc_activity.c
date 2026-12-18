@@ -464,6 +464,9 @@ static size_t append_json_field(char *dst, size_t cap, size_t pos,
     return pos;
 }
 
+static bool is_background_daemon_event(
+    const webrtc_transport_activity_event_t *ev);
+
 static void update_stats_locked(const webrtc_transport_activity_event_t *ev)
 {
     bool is_person = strcmp(ev->actor_type, "person") == 0;
@@ -481,7 +484,7 @@ static void update_stats_locked(const webrtc_transport_activity_event_t *ev)
         } else if (strcmp(ev->kind, "control") == 0 && ev->is_input) {
             ++s_totals.person_control_takes;
         }
-    } else if (is_agent) {
+    } else if (is_agent && !is_background_daemon_event(ev)) {
         ++s_totals.agent_calls;
         if (ev->is_input) {
             ++s_totals.agent_input_calls;
@@ -796,9 +799,6 @@ void webrtc_activity_resolve_actor(const webrtc_activity_actor_input_t *in,
     resolve_actor_locked(in, out, now_ms);
     ACT_UNLOCK();
 }
-
-static bool is_background_daemon_event(
-    const webrtc_transport_activity_event_t *ev);
 
 static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
                                     webrtc_activity_actor_t *actor_out,
@@ -1392,6 +1392,30 @@ bool webrtc_activity_is_internal_daemon_actor(const char *agent,
     return false;
 }
 
+bool webrtc_activity_can_suppress_daemon_audit(const char *agent,
+                                               const char *token_name,
+                                               const char *ua,
+                                               const char *token_client)
+{
+    if (!webrtc_activity_is_internal_daemon_actor(agent, token_name, ua)) {
+        return false;
+    }
+    if (is_internal_daemon_name(token_name)) {
+        return true;
+    }
+    if (token_client != NULL && token_client[0] != '\0') {
+        if (contains_ci(token_client, "claude") ||
+            contains_ci(token_client, "codex") ||
+            contains_ci(token_client, "cursor") ||
+            contains_ci(token_client, "windsurf") ||
+            (ascii_prefix_ieq(token_client, "mcp") &&
+             token_client[3] == '\0')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void webrtc_activity_note_kvm_interaction(uint64_t now_ms)
 {
     uint64_t stamp = now_ms > 0U ? now_ms : act_now_ms();
@@ -1469,9 +1493,18 @@ bool webrtc_transport_is_kvm_busy(bool *viewer_streaming_out)
     return webrtc_activity_is_kvm_busy(act_now_ms(), viewer_streaming_out);
 }
 
-static bool is_readonly_daemon_tool(const char *tool, const char *target)
+bool webrtc_activity_is_readonly_daemon_tool(const char *tool,
+                                             const char *target)
 {
     if (tool == NULL || tool[0] == '\0') {
+        return false;
+    }
+    if (strcmp(tool, "getMqttSettings") == 0 ||
+        strcmp(tool, "getWifiAccessPoint") == 0 ||
+        strcmp(tool, "getKeyboardMacros") == 0 ||
+        strcmp(tool, "getUpdateStatus") == 0 ||
+        strcmp(tool, "getAuditLedger") == 0 ||
+        strcmp(tool, "getApiAccess") == 0) {
         return false;
     }
     if (strcmp(tool, "display_card") == 0 || strcmp(tool, "ping") == 0) {
@@ -1502,7 +1535,7 @@ static bool is_background_daemon_event(
         return true;
     }
     return ev->token[0] != '\0' &&
-           is_readonly_daemon_tool(ev->tool, ev->target) &&
+           webrtc_activity_is_readonly_daemon_tool(ev->tool, ev->target) &&
            (is_internal_daemon_name(ev->agent) ||
             is_internal_daemon_name(ev->token));
 }
@@ -1705,6 +1738,9 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
         if (found < cand_count) {
             cands[found].is_input = cands[found].is_input || ev->is_input;
             cands[found].in_flight = cands[found].in_flight || ev->in_flight;
+            if (cands[found].seq == 0U && ev->seq != 0U) {
+                cands[found].seq = ev->seq;
+            }
         } else if (cand_count < sizeof(cands) / sizeof(cands[0])) {
             memset(&cands[cand_count], 0, sizeof(cands[cand_count]));
             cands[cand_count].seq = ev->seq;
