@@ -938,9 +938,6 @@ static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
                 cJSON_GetObjectItemCaseSensitive(request, "params"));
         } else if (bg_daemon && !interactive && !is_input &&
                    call->rpc_status == 200 &&
-                   webrtc_activity_can_suppress_daemon_audit(
-                       call->header_agent, call->identity.name,
-                       call->header_ua, call->identity.client) &&
                    webrtc_activity_is_readonly_daemon_tool(method->valuestring,
                                                            rpc_tgt) &&
                    reply_has_result(reply, reply_size)) {
@@ -1002,11 +999,7 @@ static void run_screenshot(const api_job_t *job, api_call_t *call,
     } else {
         reason = api_screenshot(&request, &screenshot);
     }
-    bool can_suppress =
-        bg_daemon && !job->has_region &&
-        webrtc_activity_can_suppress_daemon_audit(
-            call->header_agent, call->identity.name, call->header_ua,
-            call->identity.client);
+    bool can_suppress = bg_daemon && !job->has_region;
     if (reason) {
         bool routine_no_signal =
             can_suppress &&
@@ -2208,8 +2201,8 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_IsBool(activate_top) ? cJSON_IsTrue(activate_top) : true;
     const cJSON *force_act_top =
         cJSON_GetObjectItemCaseSensitive(root, "forceActivate");
-    bool is_desk_hub_daemon =
-        strcasecmp(work->h_agent, "jetkvm-desk-hub") == 0;
+    bool is_desk_hub_daemon = webrtc_activity_can_suppress_daemon_audit(
+        work->h_agent, identity.name, work->h_ua, identity.client);
     bool req_force_activate =
         cJSON_IsBool(force_act_top) && cJSON_IsTrue(force_act_top);
     const cJSON *auto_sw_top =
@@ -2696,8 +2689,9 @@ static void free_job(api_job_t *job)
 static void run_job(api_job_t *job, api_call_t *call)
 {
     bool bg_daemon = job->route != API_ROUTE_MCP &&
-                     webrtc_activity_is_internal_daemon_actor(
-                         job->header_agent, job->identity.name, job->header_ua);
+                     webrtc_activity_can_suppress_daemon_audit(
+                         job->header_agent, job->identity.name, job->header_ua,
+                         job->identity.client);
     bool count_outer_inflight =
         job->route == API_ROUTE_MCP ||
         (job->route == API_ROUTE_SCREENSHOT && (!bg_daemon || job->has_region));

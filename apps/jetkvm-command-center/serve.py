@@ -76,18 +76,24 @@ def _is_internal_daemon_agent(name: str) -> bool:
         return False
     base = re.split(r"[/\s]", trimmed, maxsplit=1)[0]
     norm = base.lower().replace("-", "").replace("_", "")
-    return norm in ("jetkvmcommandcenter", "commandcenter", "jetkvmdeskhub", "deskhub")
+    return norm in ("daemon", "jetkvmcommandcenter", "commandcenter", "jetkvmdeskhub", "deskhub")
 
 
-def _is_background_actor(agent: str, token: str, action: str, is_input: bool) -> bool:
+def _is_background_actor(agent: str, token: str, action: str, is_input: bool, client: str = "") -> bool:
     if is_input:
         return False
+    tok_daemon = _is_internal_daemon_agent(token) or _is_internal_daemon_agent(client)
+    if token:
+        if not tok_daemon:
+            return False
+        low_act = str(action or "").strip().lower()
+        if low_act == "display_card" or low_act.startswith("updated desk hub"):
+            return True
+        return action in _OWN_READ_METHODS or tok_daemon
     if _is_internal_daemon_agent(agent):
         return True
     low_act = str(action or "").strip().lower()
     if low_act == "display_card" or low_act.startswith("updated desk hub"):
-        return True
-    if action in _OWN_READ_METHODS and (_is_internal_daemon_agent(agent) or _is_internal_daemon_agent(token)):
         return True
     return False
 
@@ -1158,9 +1164,10 @@ class JetKVMDeviceSession:
                             continue
                         ag = str(item.get("agent") or "")
                         tok_n = str(item.get("token") or "")
+                        cli_n = str(item.get("client") or "")
                         act_n = str(item.get("action") or "")
                         is_inp = bool(item.get("input", False))
-                        if _is_background_actor(ag, tok_n, act_n, is_inp):
+                        if _is_background_actor(ag, tok_n, act_n, is_inp, cli_n):
                             continue
                         name = ag or tok_n
                         if not name:
@@ -4864,6 +4871,10 @@ def run_self_test() -> None:
                 assert stale_snap["liveAgents"] == []
             finally:
                 sess_test._call_rpc_unlocked = orig_rpc  # type: ignore[method-assign]
+            assert _is_background_actor("jetkvm-desk-hub", "antigravity-admin", "screenshot", False, "antigravity") is False
+            assert _is_background_actor("jetkvm-desk-hub", "macbook", "getDeviceHealth", False, "") is False
+            assert _is_background_actor("", "mac-mini-poller", "screenshot", False, "daemon") is True
+            assert _is_background_actor("jetkvm-desk-hub", "jetkvm-desk-hub", "display_card", False, "daemon") is True
             conn.close()
         finally:
             web_srv.shutdown()
