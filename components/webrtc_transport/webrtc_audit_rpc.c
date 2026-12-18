@@ -510,6 +510,8 @@ bool webrtc_audit_build_ledger_json(const cJSON *params, cJSON *result)
             &seg_count, &card_available);
         if (rerr == ESP_OK && card_available) {
             webrtc_activity_set_sd_status(true, seg0_bytes, seg_count);
+        } else if (rerr == ESP_ERR_NOT_FOUND && !card_available) {
+            webrtc_activity_notify_sd_removed();
         } else if (rerr != ESP_OK && rerr != ESP_ERR_NOT_FOUND) {
             read_error = true;
             chain_st.chain_intact = false;

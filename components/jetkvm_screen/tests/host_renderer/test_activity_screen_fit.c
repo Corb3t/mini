@@ -275,6 +275,12 @@ static void check_switchable_views_fit(const char *layout,
         check_children_fit(layout, modes[i].name, panel, &box);
     }
 
+    lv_obj_t *ai_panel = jetkvm_screen_activity_view_panel(JETKVM_HOME_VIEW_AI_OPS);
+    if (!tree_has_substr(ai_panel, "100.64.0.12 (TS)")) {
+        ++s_failures;
+        fprintf(stderr, "%s: AI Ops did not preserve full Tailscale IP\n", layout);
+    }
+
     lv_obj_t *desk_panel = jetkvm_screen_activity_view_panel(JETKVM_HOME_VIEW_DESK_HUB);
     if (!tree_has_text(desk_panel, "14m ago") || tree_has_substr(desk_panel, "STALE")) {
         ++s_failures;

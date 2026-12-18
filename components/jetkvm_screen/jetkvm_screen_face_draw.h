@@ -56,6 +56,9 @@ void jetkvm_fd_triangle(uint16_t *fb, float x0, float y0, float x1, float y1,
                         float x2, float y2, uint32_t hex);
 void jetkvm_fd_text(uint16_t *fb, const lv_font_t *font, int x, int y_base,
                     const char *s, uint32_t hex, int align, int letter_space);
+int jetkvm_fd_measure_text(const lv_font_t *font, const char *s, int letter_space);
+void jetkvm_fd_fit_text(const lv_font_t *font, const char *src, int letter_space,
+                        int max_px, char *dst, size_t cap);
 void jetkvm_fd_meter(uint16_t *fb, float x, float y, float w, float h,
                      int val_pct, uint32_t color, uint32_t track,
                      int count, float gap);

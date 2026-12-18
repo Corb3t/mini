@@ -3080,6 +3080,8 @@ static void test_display_deck(void)
                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"revision\":2,\"activeView\":\"unraid_array_bay\"}}");
     display_test_error("getDisplayDeck", "{\"x\":1}", -32602);
     display_test_error("setDisplayDeck", "[]", -32602);
+    display_test_error("setDisplayDeck", "{\"views\":[\"mac_pulse\\u0000extra\"]}", -32602);
+    display_test_error("setDisplayDeck", "{\"activeView\":\"overview\\u0000tail\"}", -32602);
     display_test_error("setDisplayDeck", "{\"expectedRevision\":99,\"activeView\":\"overview\"}", -32009);
     expect_rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"setDisplayDeck\",\"params\":{\"expectedRevision\":2,\"activeView\":\"overview\"}}",
                "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"revision\":3,\"activeView\":\"unraid_array_bay\"}}");

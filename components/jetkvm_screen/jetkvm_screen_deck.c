@@ -115,12 +115,18 @@ static jetkvm_screen_deck_nvs_t s_deck;
 static uint8_t s_live_family_mask;
 static jetkvm_deck_family_t s_seeded_family;
 static bool s_nvs_dirty;
+static uint32_t s_nvs_dirty_gen;
+static uint8_t s_nvs_fail_count;
 static uint64_t s_nvs_due_ms;
 static uint64_t s_last_nvs_save_ms;
 static bool s_remote_view_dirty;
 static bool s_kvm_busy;
+static bool s_viewer_streaming;
 static uint8_t s_transient_view = JETKVM_DECK_VIEW_INVALID;
 static uint64_t s_last_manual_ms;
+#ifndef ESP_PLATFORM
+static jetkvm_deck_test_nvs_write_fn_t s_test_nvs_writer;
+#endif
 
 static jetkvm_deck_ui_mode_t s_ui_mode = JETKVM_DECK_UI_CLOSED;
 
@@ -151,6 +157,7 @@ static lv_obj_t *s_row_right[DECK_VISIBLE_ROWS];
 static lv_obj_t *s_reorder_frame;
 static lv_obj_t *s_reorder_top_pill;
 static lv_obj_t *s_reorder_top_label;
+static lv_obj_t *s_reorder_top_badge;
 static lv_obj_t *s_reorder_bot_pill;
 static lv_obj_t *s_reorder_bot_label;
 static lv_obj_t *s_toast_box;
@@ -451,15 +458,21 @@ static void deck_ensure_init_locked(void)
 void jetkvm_screen_deck_reset_memory(void)
 {
     __atomic_store_n(&s_kvm_busy, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_viewer_streaming, false, __ATOMIC_RELEASE);
     deck_lock();
     s_live_family_mask = 0U;
     s_seeded_family = JETKVM_DECK_FAMILY_NONE;
     s_nvs_dirty = false;
+    s_nvs_dirty_gen = 0U;
+    s_nvs_fail_count = 0U;
     s_nvs_due_ms = 0U;
     s_last_nvs_save_ms = 0U;
     s_remote_view_dirty = false;
     s_transient_view = JETKVM_DECK_VIEW_INVALID;
     s_last_manual_ms = 0U;
+#ifndef ESP_PLATFORM
+    s_test_nvs_writer = NULL;
+#endif
     deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
     s_ui_cursor = 0U;
     s_toast_until_ms = 0U;
@@ -473,16 +486,61 @@ void jetkvm_screen_deck_set_kvm_busy(bool kvm_busy)
     __atomic_store_n(&s_kvm_busy, kvm_busy, __ATOMIC_RELEASE);
 }
 
+void jetkvm_screen_deck_set_viewer_streaming(bool viewer_streaming)
+{
+    __atomic_store_n(&s_viewer_streaming, viewer_streaming, __ATOMIC_RELEASE);
+}
+
+#ifndef ESP_PLATFORM
+void jetkvm_screen_deck_set_test_nvs_writer(jetkvm_deck_test_nvs_write_fn_t fn)
+{
+    deck_lock();
+    s_test_nvs_writer = fn;
+    deck_unlock();
+}
+
+bool jetkvm_screen_deck_nvs_dirty_for_test(void)
+{
+    deck_lock();
+    bool d = s_nvs_dirty;
+    deck_unlock();
+    return d;
+}
+#endif
+
+static void deck_finish_nvs_save_locked(uint32_t saved_gen, bool ok,
+                                        uint64_t now_ms, bool factory_reset)
+{
+    if (ok) {
+        s_nvs_fail_count = 0U;
+        return;
+    }
+    if (factory_reset) {
+        return;
+    }
+    s_nvs_dirty = true;
+    if (s_nvs_fail_count < 4U) {
+        ++s_nvs_fail_count;
+    }
+    uint64_t backoff = JETKVM_DECK_NVS_DEBOUNCE_MS << (s_nvs_fail_count - 1U);
+    uint64_t retry_due = now_ms + backoff;
+    if (s_nvs_dirty_gen == saved_gen || s_nvs_due_ms < retry_due) {
+        s_nvs_due_ms = retry_due;
+    }
+}
+
 #ifdef ESP_PLATFORM
 static void deck_save_worker_task(void *arg)
 {
     (void)arg;
     jetkvm_screen_deck_nvs_t snapshot;
+    uint32_t saved_gen = 0U;
     bool have_work = false;
     deck_lock();
     if (s_nvs_dirty && !jetkvm_factory_reset_pending()) {
         jetkvm_deck_nvs_seal(&s_deck);
         snapshot = s_deck;
+        saved_gen = s_nvs_dirty_gen;
         s_nvs_dirty = false;
         have_work = true;
     } else {
@@ -503,7 +561,10 @@ static void deck_save_worker_task(void *arg)
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "deck_v1 save failed: %s", esp_err_to_name(err));
         }
+        uint64_t done_ms = deck_now_ms_default();
+        bool resetting = jetkvm_factory_reset_pending();
         deck_lock();
+        deck_finish_nvs_save_locked(saved_gen, err == ESP_OK, done_ms, resetting);
         s_save_worker_running = false;
         deck_unlock();
     }
@@ -514,6 +575,7 @@ static void deck_save_worker_task(void *arg)
 static void deck_schedule_nvs_save_locked(uint64_t now_ms)
 {
     s_nvs_dirty = true;
+    ++s_nvs_dirty_gen;
     uint64_t base = now_ms > 0U ? now_ms : deck_now_ms_default();
     uint64_t due = base + JETKVM_DECK_NVS_DEBOUNCE_MS;
     if (s_last_nvs_save_ms > 0U &&
@@ -525,9 +587,12 @@ static void deck_schedule_nvs_save_locked(uint64_t now_ms)
 
 static void deck_spawn_save_worker_if_needed(uint64_t now_ms)
 {
-#ifdef ESP_PLATFORM
     if (__atomic_load_n(&s_kvm_busy, __ATOMIC_ACQUIRE) ||
-        jetkvm_factory_reset_pending()) {
+        __atomic_load_n(&s_viewer_streaming, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+#ifdef ESP_PLATFORM
+    if (jetkvm_factory_reset_pending()) {
         return;
     }
     deck_lock();
@@ -545,11 +610,32 @@ static void deck_spawn_save_worker_if_needed(uint64_t now_ms)
         if (xTaskCreate(deck_save_worker_task, "deck_save", 4096U, NULL, 2, NULL) != pdPASS) {
             deck_lock();
             s_save_worker_running = false;
+            s_nvs_due_ms = now_ms + JETKVM_DECK_NVS_DEBOUNCE_MS;
             deck_unlock();
         }
     }
 #else
-    (void)now_ms;
+    deck_lock();
+    jetkvm_deck_test_nvs_write_fn_t writer = s_test_nvs_writer;
+    bool spaced = s_last_nvs_save_ms == 0U ||
+                  (now_ms >= s_last_nvs_save_ms &&
+                   (now_ms - s_last_nvs_save_ms) >= JETKVM_DECK_NVS_DEBOUNCE_MS);
+    if (writer == NULL || !s_nvs_dirty || now_ms < s_nvs_due_ms || !spaced) {
+        deck_unlock();
+        return;
+    }
+    jetkvm_deck_nvs_seal(&s_deck);
+    jetkvm_screen_deck_nvs_t snapshot = s_deck;
+    uint32_t saved_gen = s_nvs_dirty_gen;
+    s_nvs_dirty = false;
+    s_last_nvs_save_ms = now_ms;
+    deck_unlock();
+
+    int rc = writer(&snapshot);
+
+    deck_lock();
+    deck_finish_nvs_save_locked(saved_gen, rc == 0, now_ms, false);
+    deck_unlock();
 #endif
 }
 
@@ -723,6 +809,10 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
         return "Deck revision changed on device";
     }
 
+    bool persist_changed = upd->reset_defaults || upd->has_views ||
+                           upd->has_auto_switch || upd->has_auto_cycle_sec ||
+                           upd->has_port_bar_mode || upd->has_contrast_mode ||
+                           upd->has_trace_scale_mode;
     if (upd->reset_defaults) {
         s_deck.auto_switch_off = 0U;
         note_manual_select_locked(0U);
@@ -761,6 +851,7 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
                 s_deck.order[s_deck.count++] = upd->active_view;
                 s_deck.enabled_mask |= (1UL << upd->active_view);
                 s_deck.customized = 1U;
+                persist_changed = true;
             }
             s_deck.active_slot = (uint8_t)slot;
         }
@@ -792,7 +883,7 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
 
     jetkvm_deck_nvs_seal(&s_deck);
     s_remote_view_dirty = true;
-    if (upd->reset_defaults || s_deck.customized != 0U) {
+    if (persist_changed && (upd->reset_defaults || s_deck.customized != 0U)) {
         deck_schedule_nvs_save_locked(deck_now_ms_default());
     }
     fill_snapshot_locked(out);
@@ -835,9 +926,6 @@ uint8_t jetkvm_screen_deck_cycle_next(void)
     if (!had_transient && s_deck.count > 1U) {
         s_deck.active_slot = (uint8_t)((s_deck.active_slot + 1U) % s_deck.count);
         jetkvm_deck_nvs_seal(&s_deck);
-        if (s_deck.customized != 0U) {
-            deck_schedule_nvs_save_locked(deck_now_ms_default());
-        }
     }
     uint8_t next_v = s_deck.order[s_deck.active_slot];
     deck_unlock();
@@ -960,27 +1048,19 @@ bool jetkvm_screen_deck_on_remote_native(uint8_t native_layout,
             }
         }
     } else if (activate && force_activate) {
-        s_transient_view = JETKVM_DECK_VIEW_INVALID;
         int slot = find_slot_locked(view_id);
-        if (slot < 0 && s_deck.count < JETKVM_DECK_MAX_VIEWS) {
-            slot = (int)s_deck.count;
-            s_deck.order[s_deck.count++] = view_id;
-            s_deck.enabled_mask |= (1UL << view_id);
-            s_deck.deck_revision++;
-            save_now = true;
-        }
-        if (slot >= 0 && s_deck.active_slot != (uint8_t)slot) {
-            s_deck.active_slot = (uint8_t)slot;
-            s_deck.deck_revision++;
-            save_now = true;
-            s_remote_view_dirty = true;
-            switched = true;
-        }
-        if (save_now) {
-            jetkvm_deck_nvs_seal(&s_deck);
-            deck_schedule_nvs_save_locked(deck_now_ms_default());
+        if (slot >= 0) {
+            uint8_t prev_eff = effective_active_view_locked();
+            s_transient_view = JETKVM_DECK_VIEW_INVALID;
+            if (prev_eff != view_id || s_deck.active_slot != (uint8_t)slot) {
+                s_deck.active_slot = (uint8_t)slot;
+                jetkvm_deck_nvs_seal(&s_deck);
+                s_remote_view_dirty = true;
+                switched = (prev_eff != view_id);
+            }
         }
     }
+    (void)save_now;
     deck_unlock();
 
     return switched;
@@ -991,7 +1071,6 @@ bool jetkvm_screen_deck_on_remote_desk_card(bool activate,
                                             bool auto_switch)
 {
     bool switched = false;
-    bool save_now = false;
     deck_lock();
     deck_ensure_init_locked();
     if (activate && auto_switch) {
@@ -1017,31 +1096,32 @@ bool jetkvm_screen_deck_on_remote_desk_card(bool activate,
         deck_unlock();
         return switched;
     }
-    if (activate && (s_deck.customized == 0U || force_activate)) {
+    if (activate && s_deck.customized == 0U) {
         s_transient_view = JETKVM_DECK_VIEW_INVALID;
         int slot = find_slot_locked(JETKVM_DECK_VIEW_DESK_CARD);
         if (slot < 0 && s_deck.count < JETKVM_DECK_MAX_VIEWS) {
             slot = (int)s_deck.count;
             s_deck.order[s_deck.count++] = JETKVM_DECK_VIEW_DESK_CARD;
             s_deck.enabled_mask |= (1UL << JETKVM_DECK_VIEW_DESK_CARD);
-            if (s_deck.customized != 0U) {
-                s_deck.deck_revision++;
-                save_now = true;
-            }
         }
         if (slot >= 0 && s_deck.active_slot != (uint8_t)slot) {
             s_deck.active_slot = (uint8_t)slot;
-            if (s_deck.customized != 0U) {
-                s_deck.deck_revision++;
-                save_now = true;
-            }
             jetkvm_deck_nvs_seal(&s_deck);
             s_remote_view_dirty = true;
             switched = true;
         }
-        if (save_now) {
-            jetkvm_deck_nvs_seal(&s_deck);
-            deck_schedule_nvs_save_locked(deck_now_ms_default());
+    } else if (activate && force_activate) {
+        int slot = find_slot_locked(JETKVM_DECK_VIEW_DESK_CARD);
+        if (slot >= 0) {
+            uint8_t prev_eff = effective_active_view_locked();
+            s_transient_view = JETKVM_DECK_VIEW_INVALID;
+            if (prev_eff != JETKVM_DECK_VIEW_DESK_CARD ||
+                s_deck.active_slot != (uint8_t)slot) {
+                s_deck.active_slot = (uint8_t)slot;
+                jetkvm_deck_nvs_seal(&s_deck);
+                s_remote_view_dirty = true;
+                switched = (prev_eff != JETKVM_DECK_VIEW_DESK_CARD);
+            }
         }
     }
     deck_unlock();
@@ -1547,7 +1627,7 @@ void jetkvm_screen_deck_ui_init(void)
 
     s_hdr_title = lv_label_create(s_hdr_row);
     lv_obj_set_flex_grow(s_hdr_title, 1);
-    lv_obj_set_width(s_hdr_title, 0);
+    lv_obj_set_size(s_hdr_title, 0, 18);
     lv_label_set_long_mode(s_hdr_title, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(s_hdr_title, &ui_font_font_book16, 0);
     lv_obj_set_style_text_color(s_hdr_title, lv_color_hex(0x38bdf8), 0);
@@ -1572,7 +1652,7 @@ void jetkvm_screen_deck_ui_init(void)
 
         lv_obj_t *left = lv_label_create(row);
         lv_obj_set_flex_grow(left, 1);
-        lv_obj_set_width(left, 0);
+        lv_obj_set_size(left, 0, 18);
         lv_label_set_long_mode(left, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(left, &ui_font_font_book16, 0);
         lv_obj_set_style_text_color(left, lv_color_hex(0xf8fafc), 0);
@@ -1599,7 +1679,7 @@ void jetkvm_screen_deck_ui_init(void)
     lv_obj_add_flag(s_reorder_frame, LV_OBJ_FLAG_HIDDEN);
 
     s_reorder_top_pill = make_clean_box(s_reorder_frame);
-    lv_obj_set_size(s_reorder_top_pill, LV_PCT(100), 26);
+    lv_obj_set_size(s_reorder_top_pill, LV_PCT(100), 28);
     lv_obj_set_style_bg_color(s_reorder_top_pill, lv_color_hex(0x0b1220), 0);
     lv_obj_set_style_bg_opa(s_reorder_top_pill, 238, 0);
     lv_obj_set_style_border_width(s_reorder_top_pill, 1, 0);
@@ -1607,16 +1687,24 @@ void jetkvm_screen_deck_ui_init(void)
     lv_obj_set_style_radius(s_reorder_top_pill, 7, 0);
     lv_obj_set_style_pad_left(s_reorder_top_pill, 8, 0);
     lv_obj_set_style_pad_right(s_reorder_top_pill, 8, 0);
+    lv_obj_set_style_pad_column(s_reorder_top_pill, 6, 0);
     lv_obj_set_flex_flow(s_reorder_top_pill, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_reorder_top_pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(s_reorder_top_pill, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     s_reorder_top_label = lv_label_create(s_reorder_top_pill);
-    lv_obj_set_width(s_reorder_top_label, LV_PCT(100));
+    lv_obj_set_flex_grow(s_reorder_top_label, 1);
+    lv_obj_set_size(s_reorder_top_label, 0, 18);
     lv_label_set_long_mode(s_reorder_top_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(s_reorder_top_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(s_reorder_top_label, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_text_font(s_reorder_top_label, &ui_font_font_book16, 0);
     lv_obj_set_style_text_color(s_reorder_top_label, lv_color_hex(0x38bdf8), 0);
     lv_label_set_text(s_reorder_top_label, "");
+
+    s_reorder_top_badge = lv_label_create(s_reorder_top_pill);
+    lv_obj_set_height(s_reorder_top_badge, 18);
+    lv_obj_set_style_text_font(s_reorder_top_badge, &ui_font_font_book16, 0);
+    lv_obj_set_style_text_color(s_reorder_top_badge, lv_color_hex(0x93c5fd), 0);
+    lv_label_set_text(s_reorder_top_badge, "");
 
     s_reorder_bot_pill = make_clean_box(s_reorder_frame);
     lv_obj_set_size(s_reorder_bot_pill, LV_PCT(100), 24);
@@ -1629,7 +1717,7 @@ void jetkvm_screen_deck_ui_init(void)
     lv_obj_set_flex_align(s_reorder_bot_pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     s_reorder_bot_label = lv_label_create(s_reorder_bot_pill);
-    lv_obj_set_width(s_reorder_bot_label, LV_PCT(100));
+    lv_obj_set_size(s_reorder_bot_label, LV_PCT(100), 18);
     lv_label_set_long_mode(s_reorder_bot_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_reorder_bot_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_reorder_bot_label, &ui_font_font_book16, 0);
@@ -1649,7 +1737,7 @@ void jetkvm_screen_deck_ui_init(void)
     lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
 
     s_toast_label = lv_label_create(s_toast_box);
-    lv_obj_set_width(s_toast_label, LV_PCT(100));
+    lv_obj_set_size(s_toast_label, LV_PCT(100), 18);
     lv_label_set_long_mode(s_toast_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_toast_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_toast_label, &ui_font_font_book16, 0);
@@ -1717,12 +1805,15 @@ static void deck_ui_refresh(void)
     if (mode == JETKVM_DECK_UI_REORDER) {
         lv_obj_add_flag(s_modal_card, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_reorder_frame, LV_OBJ_FLAG_HIDDEN);
-        char top_buf[48];
-        (void)snprintf(top_buf, sizeof(top_buf), "Move %s  #%u/%u",
-                       jetkvm_deck_view_label(active_v),
+        char top_buf[36];
+        char slot_buf[16];
+        (void)snprintf(top_buf, sizeof(top_buf), "Move %s",
+                       jetkvm_deck_view_label(active_v));
+        (void)snprintf(slot_buf, sizeof(slot_buf), "#%u/%u",
                        (unsigned)(snap.active_slot + 1U),
                        (unsigned)snap.count);
         lv_label_set_text(s_reorder_top_label, top_buf);
+        lv_label_set_text(s_reorder_top_badge, slot_buf);
         return;
     }
 
