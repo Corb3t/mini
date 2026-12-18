@@ -81,7 +81,8 @@ xcrun swiftc -parse-as-library -O \
   -target "$target" \
   -module-cache-path "$PWD/.build/Modules" \
   -swift-version 5 \
-  Swift/Models.swift Swift/Services.swift Swift/KeychainAndDiscovery.swift Swift/JetKVMDeviceSession.swift Swift/LiveTailscaleCoordinator.swift Swift/WebBridge.swift Swift/NativeWindowsAndApp.swift \
+  Swift/Models.swift Swift/Services.swift Swift/KeychainAndDiscovery.swift Swift/JetKVMDeviceSession.swift Swift/LiveTailscaleCoordinator.swift Swift/WebBridge.swift \
+  Swift/AppReleases.swift Swift/AppSettings.swift Swift/NativeWindowsAndApp.swift \
   -o "$bin"
 
 resolve_sign_identity() {

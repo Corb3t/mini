@@ -174,7 +174,7 @@ struct ReviewWindowPanel: View {
                 HStack(spacing: 10) {
                     Picker("Source", selection: Binding(
                         get: { controller.fleetMode },
-                        set: { controller.selectFleetMode($0) }
+                        set: CommandCenterMenu.shared.selectSource
                     )) {
                         ForEach(FleetSourceMode.allCases) { item in
                             Text(item.label).tag(item)
@@ -187,7 +187,7 @@ struct ReviewWindowPanel: View {
 
                     Spacer()
 
-                    Button("Settings…") { controller.openPreferences() }
+                    Button("Settings…") { CommandCenterMenu.shared.showSettings() }
                         .controlSize(.small)
                         .keyboardShortcut(",")
 
@@ -204,63 +204,6 @@ struct ReviewWindowPanel: View {
     }
 }
 
-struct NativePreferencesView: View {
-    @ObservedObject var controller: CommandCenterWebController
-
-    var body: some View {
-        Form {
-            Section("Appearance & Startup") {
-                Picker("Appearance", selection: Binding(
-                    get: { controller.appearance },
-                    set: { controller.setAppearance($0) }
-                )) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Toggle("Launch JetKVM Command Center at Login", isOn: Binding(
-                    get: { controller.launchAtLogin },
-                    set: { controller.setLaunchAtLogin($0) }
-                ))
-
-                LabeledContent("Menu Bar Icon") {
-                    Button("Open macOS Menu Bar Settings…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension*menubar") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                }
-            }
-
-            Section("Tailscale & Demo Mode") {
-                Toggle("Enable offline demo scenarios", isOn: Binding(
-                    get: { controller.demoScenariosVisible },
-                    set: { controller.setDemoScenariosVisible($0) }
-                ))
-                if controller.demoScenariosVisible {
-                    Picker("Active source", selection: Binding(
-                        get: { controller.fleetMode },
-                        set: { controller.selectFleetMode($0) }
-                    )) {
-                        Text("Live Tailscale Network").tag(FleetSourceMode.live)
-                        Text("Demo · Online").tag(FleetSourceMode.ideal)
-                        Text("Demo · Degraded").tag(FleetSourceMode.edge)
-                        Text("Demo · Empty").tag(FleetSourceMode.empty)
-                    }
-                }
-                Text("Live mode discovers JetKVM Minis from your local Tailscale daemon and stores API tokens in 1Password (op://) or a chmod 0600 Local Vault.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 450, height: 310)
-        .preferredColorScheme(controller.appearance.colorScheme)
-    }
-}
-
 @MainActor
 enum VerificationGate {
     enum GateError: Error {
@@ -269,8 +212,37 @@ enum VerificationGate {
         case snapshotEncodingFailed(String)
     }
 
+    static func checkAppMenu() async throws {
+        let menu = CommandCenterMenu()
+        let items = menu.makeMenu().items.filter { !$0.isSeparatorItem }
+        guard CommandCenterMenu.requestsMenu(.rightMouseDown, []),
+              CommandCenterMenu.requestsMenu(.leftMouseDown, .control),
+              !CommandCenterMenu.requestsMenu(.leftMouseDown, []),
+              !CommandCenterMenu.requestsMenu(.leftMouseDown, .command),
+              items.map(\.keyEquivalent) == ["", ",", "", "", "q"],
+              items[2].action == #selector(CommandCenterMenu.checkForUpdates),
+              items.last?.action == #selector(NSApplication.terminate(_:)) else {
+            throw GateError.assertionFailed("Menu bar commands")
+        }
+
+        let first = menu.check(source: .ideal)
+        guard menu.checking, menu.check(source: .edge) == nil else {
+            throw GateError.assertionFailed("Duplicate update check")
+        }
+        await first?.value
+        guard menu.result == .current, !menu.checking else {
+            throw GateError.assertionFailed("Online demo update check")
+        }
+        await menu.check(source: .edge)?.value
+        guard menu.result == .failed, !menu.checking else {
+            throw GateError.assertionFailed("Degraded demo update check")
+        }
+    }
+
     static func runAll() async throws {
         try PureSwiftSelfTests.run()
+        try AppReleases.selfTest()
+        try await checkAppMenu()
 
         let outDir = URL(fileURLWithPath: ".build/snapshots")
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -731,7 +703,7 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
             )
         }
 
-        let initialH = max(260, min(620, subController.popoverHeight))
+        let initialH = max(260, min(620, subController.popoverHeight)) + (subController.demoScenariosVisible ? 42 : 0)
         let root = ReviewWindowPanel(controller: subController)
         let hostView = NSHostingView(rootView: root)
         hostView.frame = NSRect(x: 0, y: 0, width: 620, height: initialH)
@@ -748,11 +720,11 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
         win.delegate = self
         win.center()
 
-        heightCancellable = subController.$popoverHeight
+        heightCancellable = subController.$popoverHeight.combineLatest(subController.$demoScenariosVisible)
             .receive(on: RunLoop.main)
-            .sink { [weak win, weak subController] h in
-                guard let win, let subController else { return }
-                let extraBar: CGFloat = subController.demoScenariosVisible ? 42 : 0
+            .sink { [weak win] h, showScenarios in
+                guard let win else { return }
+                let extraBar: CGFloat = showScenarios ? 42 : 0
                 let targetH = max(260, min(640, h)) + extraBar
                 if abs(win.contentLayoutRect.height - targetH) > 0.5 || abs(win.contentLayoutRect.width - 620) > 0.5 {
                     var frame = win.frame
@@ -764,6 +736,7 @@ final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
             }
 
         self.controller = subController
+        CommandCenterMenu.shared.companion = subController
         self.window = win
         LiveFleetCoordinator.shared.registerCommandCenterWindow(win)
 
@@ -853,9 +826,7 @@ struct JetKVMMenuOnlyApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Settings {
-            NativePreferencesView(controller: controller)
-        }
+        CommandCenterSettings(controller: controller)
     }
 }
 
@@ -880,7 +851,9 @@ struct JetKVMReviewWindowApp: App {
             }
             return c
         }
-        _menuController = StateObject(wrappedValue: makeController())
+        let menu = makeController()
+        _menuController = StateObject(wrappedValue: menu)
+        CommandCenterMenu.shared.companion = menu
         _windowController = StateObject(wrappedValue: makeController())
         NSApplication.shared.setActivationPolicy(.regular)
     }
@@ -912,9 +885,7 @@ struct JetKVMReviewWindowApp: App {
         .defaultSize(width: 620, height: 520)
         .windowResizability(.contentSize)
 
-        Settings {
-            NativePreferencesView(controller: windowController)
-        }
+        CommandCenterSettings(controller: windowController)
     }
 }
 
