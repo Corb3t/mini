@@ -36,6 +36,9 @@ add_library(jetkvm_ui STATIC
     "${COMPONENT_DIR}/jetkvm_screen_deck.c"
     "${COMPONENT_DIR}/jetkvm_screen_mac_faces.c"
     "${COMPONENT_DIR}/jetkvm_screen_homelab_faces.c"
+    "${COMPONENT_DIR}/jetkvm_screen_themes.c"
+    "${COMPONENT_DIR}/jetkvm_screen_meticulous.c"
+    "${COMPONENT_DIR}/assets/meticulous_covers.c"
     "${COMPONENT_DIR}/regulatory.c"
     "${UI_DIR}/actions.c"
     "${UI_DIR}/images.c"
@@ -127,3 +130,6 @@ target_link_libraries(jetkvm_activity_showcase PRIVATE jetkvm_ui)
 
 add_executable(jetkvm_deck_screen_test test_deck_screen.c)
 target_link_libraries(jetkvm_deck_screen_test PRIVATE jetkvm_ui)
+
+add_executable(jetkvm_mini_simulator sim_main.c)
+target_link_libraries(jetkvm_mini_simulator PRIVATE jetkvm_ui)

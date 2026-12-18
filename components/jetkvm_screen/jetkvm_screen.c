@@ -1372,6 +1372,9 @@ static void screen_flush(lv_display_t *display, const lv_area_t *area, uint8_t *
     }
 }
 
+static int s_pending_deck_rotation = -1;
+static int s_pending_deck_brightness = -1;
+
 /* The display settings mutex is always acquired before this panel mutex.
  * The LVGL task must not acquire the settings mutex while holding the panel. */
 static esp_err_t screen_display_rotation(uint16_t rotation)
@@ -1395,6 +1398,7 @@ static esp_err_t screen_display_rotation(uint16_t rotation)
     xSemaphoreGive(s_screen.preview_mutex);
     return error;
 }
+
 /* Called only by the LVGL owner with preview_mutex held, outside direct mode. */
 static void screen_apply_pending_redraw(void)
 {
@@ -1659,6 +1663,14 @@ static void screen_task(void *argument)
         }
 
         local_display_tick();
+        int pend_rot = __atomic_exchange_n(&s_pending_deck_rotation, -1, __ATOMIC_ACQ_REL);
+        if (pend_rot >= 0) {
+            (void)local_display_set_rotation((uint16_t)pend_rot);
+        }
+        int pend_br = __atomic_exchange_n(&s_pending_deck_brightness, -1, __ATOMIC_ACQ_REL);
+        if (pend_br >= 0) {
+            (void)local_display_set_max_brightness((uint8_t)pend_br);
+        }
 
         /* HDMI preview owns the panel directly. The mutex prevents LVGL from
          * issuing a transfer while PPA/SPI direct mode is active. */
@@ -1738,13 +1750,17 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
     if (!cJSON_AddNumberToObject(obj, "revision", (double)snap->revision) ||
         !cJSON_AddBoolToObject(obj, "customized", snap->customized) ||
         !cJSON_AddNumberToObject(obj, "activeSlot", (double)snap->active_slot) ||
-        !cJSON_AddStringToObject(obj, "activeView", jetkvm_deck_view_slug(active_v))) {
+        !cJSON_AddStringToObject(obj, "activeView", jetkvm_deck_view_slug(active_v)) ||
+        !cJSON_AddStringToObject(obj, "activeTheme", jetkvm_deck_theme_slug(snap->active_theme)) ||
+        !cJSON_AddStringToObject(obj, "defaultTheme", jetkvm_deck_theme_slug(snap->default_theme))) {
         return false;
     }
     cJSON *views = cJSON_AddArrayToObject(obj, "views");
     cJSON *fams = cJSON_AddArrayToObject(obj, "enabledFamilies");
     cJSON *opts = cJSON_AddObjectToObject(obj, "options");
-    if (views == NULL || fams == NULL || opts == NULL) {
+    cJSON *themes = cJSON_AddObjectToObject(obj, "themes");
+    cJSON *vopts = cJSON_AddObjectToObject(obj, "viewOpts");
+    if (views == NULL || fams == NULL || opts == NULL || themes == NULL || vopts == NULL) {
         return false;
     }
     for (uint8_t i = 0U; i < snap->count; ++i) {
@@ -1752,6 +1768,20 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
         if (s == NULL || !cJSON_AddItemToArray(views, s)) {
             cJSON_Delete(s);
             return false;
+        }
+    }
+    for (uint8_t v = 0U; v < JETKVM_DECK_VIEW_COUNT; ++v) {
+        if (snap->themes[v] != JETKVM_DECK_THEME_DEFAULT) {
+            if (!cJSON_AddStringToObject(themes, jetkvm_deck_view_slug(v),
+                                         jetkvm_deck_theme_slug(snap->themes[v]))) {
+                return false;
+            }
+        }
+        if (snap->view_opts[v] != 0U) {
+            if (!cJSON_AddNumberToObject(vopts, jetkvm_deck_view_slug(v),
+                                         (double)snap->view_opts[v])) {
+                return false;
+            }
         }
     }
     if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_UNRAID) != 0U) {
@@ -1766,14 +1796,27 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
         cJSON *s = cJSON_CreateString("bambu");
         if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
     }
+    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_NETWORK) != 0U) {
+        cJSON *s = cJSON_CreateString("network");
+        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
+    }
+    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_METICULOUS) != 0U) {
+        cJSON *s = cJSON_CreateString("meticulous");
+        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
+    }
     return cJSON_AddBoolToObject(opts, "autoSwitch", snap->auto_switch) != NULL &&
            cJSON_AddStringToObject(opts, "portBar",
                                    jetkvm_deck_port_bar_mode_name(snap->port_bar_mode)) != NULL &&
+           cJSON_AddStringToObject(opts, "portBarStyle",
+                                   jetkvm_deck_port_bar_style_name(snap->port_bar_style)) != NULL &&
            cJSON_AddNumberToObject(opts, "autoCycleSec", (double)snap->auto_cycle_sec) != NULL &&
            cJSON_AddStringToObject(opts, "traceScale",
                                    jetkvm_deck_trace_scale_mode_name(snap->trace_scale_mode)) != NULL &&
+           cJSON_AddStringToObject(opts, "traceRange",
+                                   jetkvm_deck_trace_range_mode_name(snap->trace_range_mode)) != NULL &&
            cJSON_AddStringToObject(opts, "contrast",
-                                   jetkvm_deck_contrast_mode_name(snap->contrast_mode)) != NULL;
+                                   jetkvm_deck_contrast_mode_name(snap->contrast_mode)) != NULL &&
+           cJSON_AddNumberToObject(opts, "eventMask", (double)snap->event_mask) != NULL;
 }
 
 static bool deck_rpc_get_json(void *result_cjson, void *ctx)
@@ -1834,7 +1877,7 @@ static const char *deck_rpc_set_json(const void *params_cjson, void *result_cjso
         int n = cJSON_GetArraySize(views_it);
         if (n < 1 || n > (int)JETKVM_DECK_MAX_VIEWS) {
             *invalid_params = true;
-            return "views must contain between 1 and 22 view slugs";
+            return "views must contain between 1 and 30 view slugs";
         }
         upd.has_views = true;
         upd.count = (uint8_t)n;
@@ -1925,6 +1968,92 @@ static const char *deck_rpc_set_json(const void *params_cjson, void *result_cjso
             upd.has_contrast_mode = true;
             touched = true;
         }
+        const cJSON *pbs = cJSON_GetObjectItemCaseSensitive(opts_it, "portBarStyle");
+        if (pbs != NULL) {
+            if (!cJSON_IsString(pbs) ||
+                !jetkvm_deck_port_bar_style_parse(pbs->valuestring, &upd.port_bar_style)) {
+                *invalid_params = true;
+                return "options.portBarStyle must be port_labels, twin_ports, smart_alert or link_stats";
+            }
+            upd.has_port_bar_style = true;
+            touched = true;
+        }
+        const cJSON *tr = cJSON_GetObjectItemCaseSensitive(opts_it, "traceRange");
+        if (tr != NULL) {
+            if (!cJSON_IsString(tr) ||
+                !jetkvm_deck_trace_range_mode_parse(tr->valuestring, &upd.trace_range_mode)) {
+                *invalid_params = true;
+                return "options.traceRange must be 60s, 30s or 15s";
+            }
+            upd.has_trace_range_mode = true;
+            touched = true;
+        }
+        const cJSON *em = cJSON_GetObjectItemCaseSensitive(opts_it, "eventMask");
+        if (em != NULL) {
+            if (!cJSON_IsNumber(em) || em->valueint < 0 || em->valueint > 0xFFFF) {
+                *invalid_params = true;
+                return "options.eventMask must be an unsigned 16-bit integer";
+            }
+            upd.has_event_mask = true;
+            upd.event_mask = (uint16_t)em->valueint;
+            touched = true;
+        }
+    }
+    const cJSON *dt_it = cJSON_GetObjectItemCaseSensitive(params, "defaultTheme");
+    if (dt_it != NULL) {
+        uint8_t dt_id = 0U;
+        if (!cJSON_IsString(dt_it) || !jetkvm_deck_theme_parse(dt_it->valuestring, &dt_id) ||
+            dt_id == JETKVM_DECK_THEME_DEFAULT) {
+            *invalid_params = true;
+            return "defaultTheme must be a valid theme slug";
+        }
+        upd.has_default_theme = true;
+        upd.default_theme = dt_id;
+        touched = true;
+    }
+    const cJSON *themes_it = cJSON_GetObjectItemCaseSensitive(params, "themes");
+    if (themes_it != NULL) {
+        if (!cJSON_IsObject(themes_it)) {
+            *invalid_params = true;
+            return "themes must be an object mapping view slug to theme slug";
+        }
+        for (const cJSON *item = themes_it->child; item != NULL; item = item->next) {
+            if (item->string == NULL || !cJSON_IsString(item) || item->valuestring == NULL) {
+                *invalid_params = true;
+                return "themes entries must be string theme slugs";
+            }
+            uint8_t vid = jetkvm_deck_view_from_slug(item->string);
+            uint8_t tid = 0U;
+            if (vid == JETKVM_DECK_VIEW_INVALID || !jetkvm_deck_theme_parse(item->valuestring, &tid)) {
+                *invalid_params = true;
+                return "unknown view or theme slug in themes";
+            }
+            upd.theme_patch_mask |= (1UL << vid);
+            upd.theme_patch[vid] = tid;
+        }
+        touched = true;
+    }
+    const cJSON *vopts_it = cJSON_GetObjectItemCaseSensitive(params, "viewOpts");
+    if (vopts_it != NULL) {
+        if (!cJSON_IsObject(vopts_it)) {
+            *invalid_params = true;
+            return "viewOpts must be an object mapping view slug to bitmask";
+        }
+        for (const cJSON *item = vopts_it->child; item != NULL; item = item->next) {
+            if (item->string == NULL || !cJSON_IsNumber(item) ||
+                item->valueint < 0 || item->valueint > 255) {
+                *invalid_params = true;
+                return "viewOpts entries must be 0..255";
+            }
+            uint8_t vid = jetkvm_deck_view_from_slug(item->string);
+            if (vid == JETKVM_DECK_VIEW_INVALID) {
+                *invalid_params = true;
+                return "unknown view slug in viewOpts";
+            }
+            upd.view_opt_patch_mask |= (1UL << vid);
+            upd.view_opt_patch[vid] = (uint8_t)item->valueint;
+        }
+        touched = true;
     }
     if (!touched) {
         *invalid_params = true;
@@ -1944,6 +2073,41 @@ static const char *deck_rpc_set_json(const void *params_cjson, void *result_cjso
     return NULL;
 }
 
+static uint16_t deck_get_hw_rotation(void)
+{
+    int pend = __atomic_load_n(&s_pending_deck_rotation, __ATOMIC_ACQUIRE);
+    if (pend >= 0) return (uint16_t)pend;
+    local_display_state_t st = {0};
+    return local_display_state(&st) ? st.rotation : 270U;
+}
+
+static uint8_t deck_get_hw_brightness(void)
+{
+    int pend = __atomic_load_n(&s_pending_deck_brightness, __ATOMIC_ACQUIRE);
+    if (pend >= 0) return (uint8_t)((((uint32_t)pend) * 100U + 127U) / 255U);
+    local_display_state_t st = {0};
+    if (!local_display_state(&st)) return 100U;
+    uint32_t raw = st.brightness > 255U ? 255U : st.brightness;
+    return (uint8_t)((raw * 100U + 127U) / 255U);
+}
+
+static uint16_t deck_cycle_hw_rotation(void)
+{
+    uint16_t cur = deck_get_hw_rotation();
+    uint16_t nxt = (uint16_t)((cur + 90U) % 360U);
+    __atomic_store_n(&s_pending_deck_rotation, (int)nxt, __ATOMIC_RELEASE);
+    return nxt;
+}
+
+static uint8_t deck_cycle_hw_brightness(void)
+{
+    uint8_t cur = deck_get_hw_brightness();
+    uint8_t nxt_pct = cur < 25U ? 35U : (cur < 55U ? 65U : (cur < 85U ? 100U : 15U));
+    uint8_t raw = (uint8_t)(((uint32_t)nxt_pct * 255U + 50U) / 100U);
+    __atomic_store_n(&s_pending_deck_brightness, (int)raw, __ATOMIC_RELEASE);
+    return nxt_pct;
+}
+
 esp_err_t jetkvm_screen_start(void)
 {
     const local_display_driver_t driver = {
@@ -1956,6 +2120,9 @@ esp_err_t jetkvm_screen_start(void)
     if (settings_error != ESP_OK) return settings_error;
     if (s_task == NULL) {
         jetkvm_screen_deck_nvs_load(restore);
+        jetkvm_screen_deck_set_display_hw_cbs(
+            deck_cycle_hw_rotation, deck_cycle_hw_brightness,
+            deck_get_hw_rotation, deck_get_hw_brightness);
         const jetkvm_display_deck_context_t deck_ctx = {
             .get_json = deck_rpc_get_json,
             .set_json = deck_rpc_set_json,

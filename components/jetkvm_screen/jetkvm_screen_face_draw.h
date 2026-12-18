@@ -36,11 +36,26 @@ typedef enum {
     JETKVM_FD_ICON_DOCKER = 15,
     JETKVM_FD_ICON_ARRAY = 16,
     JETKVM_FD_ICON_TOWER = 17,
+    JETKVM_FD_ICON_ESPRESSO = 18,
+    JETKVM_FD_ICON_HDMI = 19,
+    JETKVM_FD_ICON_USB = 20,
+    JETKVM_FD_ICON_ROUTER = 21,
+    JETKVM_FD_ICON_ALERT = 22,
 } jetkvm_fd_icon_t;
 
 void jetkvm_fd_clear(uint16_t *fb, uint32_t hex);
+void jetkvm_fd_vgrad(uint16_t *fb, int x, int y, int w, int h,
+                     uint32_t top_hex, uint32_t bot_hex);
 void jetkvm_fd_fill_rrect(uint16_t *fb, float x, float y, float w, float h,
                           float r, uint32_t hex, float opa);
+void jetkvm_fd_stroke_rrect(uint16_t *fb, float x, float y, float w, float h,
+                            float r, float sw, uint32_t hex, float opa);
+void jetkvm_fd_grid(uint16_t *fb, int x, int y, int w, int h, int step,
+                    uint32_t hex, float opa, bool dotted);
+void jetkvm_fd_blit_i8_rgb565(uint16_t *fb, int dx, int dy, int dw, int dh,
+                              const uint16_t *pal, const uint8_t *idx,
+                              int sw, int sh, bool circular);
+void jetkvm_fd_apply_contrast(uint16_t *fb, int y_start, uint8_t contrast_mode);
 void jetkvm_fd_line(uint16_t *fb, float x0, float y0, float x1, float y1,
                     float width, uint32_t hex, float opa);
 void jetkvm_fd_dashed_line(uint16_t *fb, float x0, float y0, float x1, float y1,

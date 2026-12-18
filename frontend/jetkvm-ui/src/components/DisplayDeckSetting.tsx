@@ -4,20 +4,30 @@ import { LuArrowDown, LuArrowUp, LuEyeOff, LuPlus } from "react-icons/lu";
 import { cx } from "@/cva.config";
 import notifications from "@/notifications";
 import {
+  compatibleThemesForView,
   createDeckWriter,
   DECK_FAMILY_LABELS,
+  DECK_PORT_STYLE_LABELS,
+  DECK_THEME_LABELS,
+  DECK_VIEW_CATALOG,
   DeckAutoCycleSec,
   DeckContrastMode,
   DeckPortBarMode,
+  DeckPortBarStyle,
+  DeckThemeId,
+  DeckTraceRangeMode,
   DeckTraceScaleMode,
   deckHideView,
   deckMoveView,
   deckSelectActive,
+  deckSetDefaultTheme,
   deckSetOptions,
+  deckSetViewTheme,
   deckShowView,
   deckViewFamily,
   deckViewLabel,
   DisplayDeck,
+  effectiveThemeForView,
   hiddenViewsByFamily,
 } from "@/utils/displayDeck";
 import { NestedSettingsGroup } from "@components/NestedSettingsGroup";
@@ -57,12 +67,108 @@ const CHIP_BTN_CLASS = cx(
   "disabled:cursor-not-allowed disabled:opacity-40",
 );
 
+const THEME_PREVIEW_STYLE: Record<DeckThemeId, { bg: string; fg: string; accent: string }> = {
+  default: { bg: "#090e15", fg: "#f6f9fc", accent: "#63dbff" },
+  classic: { bg: "#090e15", fg: "#f6f9fc", accent: "#c4ff53" },
+  swiftui: { bg: "#030407", fg: "#ffffff", accent: "#5ad6ff" },
+  material: { bg: "#faf4e6", fg: "#272120", accent: "#4e3584" },
+  cyberpunk: { bg: "#0c0b17", fg: "#f6f6ff", accent: "#faff12" },
+  vice_coast: { bg: "#150e2b", fg: "#fff6e7", accent: "#71f7ec" },
+  blueprint: { bg: "#073574", fg: "#f6fcff", accent: "#73ecff" },
+  pixel_grove: { bg: "#121629", fg: "#fff7d6", accent: "#b9fa80" },
+  meticulous: { bg: "#f5f4ef", fg: "#181819", accent: "#12644b" },
+};
+
+function MiniSimulatedPreview({ deck }: { readonly deck: DisplayDeck }) {
+  const viewSlug = deck.transientView ?? deck.activeView;
+  const theme = effectiveThemeForView(deck, viewSlug);
+  const pal = THEME_PREVIEW_STYLE[theme] ?? THEME_PREVIEW_STYLE.classic;
+  const showStrip = deck.options.portBar !== "hidden";
+  const stripLabel = DECK_PORT_STYLE_LABELS[deck.options.portBarStyle];
+
+  return (
+    <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center">
+      <svg
+        width="120"
+        height="120"
+        viewBox="0 0 240 240"
+        role="img"
+        aria-label={`Simulated preview of ${deckViewLabel(viewSlug)} in ${DECK_THEME_LABELS[theme]} theme`}
+        className="shrink-0 rounded-md border border-slate-700/40 shadow-xs"
+      >
+        <rect x="0" y="0" width="240" height="240" fill={pal.bg} />
+        {showStrip && (
+          <>
+            <rect x="0" y="0" width="240" height="36" fill="#05070b" />
+            <line x1="0" y1="35" x2="240" y2="35" stroke="#29323c" strokeWidth="1" />
+            <text x="14" y="23" fill="#e2e8f0" fontSize="13" fontFamily="system-ui, sans-serif">
+              {stripLabel}
+            </text>
+            <circle cx="218" cy="18" r="5" fill="#4ade80" />
+          </>
+        )}
+        <text
+          x="16"
+          y={showStrip ? 64 : 42}
+          fill={pal.accent}
+          fontSize="16"
+          fontWeight="700"
+          fontFamily="system-ui, sans-serif"
+        >
+          {deckViewLabel(viewSlug)}
+        </text>
+        <text
+          x="16"
+          y={showStrip ? 116 : 98}
+          fill={pal.fg}
+          fontSize="36"
+          fontWeight="700"
+          fontFamily="system-ui, sans-serif"
+        >
+          {deckViewFamily(viewSlug) === "meticulous" ? "93.2°C" : "42%"}
+        </text>
+        <rect
+          x="16"
+          y={showStrip ? 132 : 116}
+          width="208"
+          height="10"
+          rx="5"
+          fill={pal.accent}
+          opacity="0.25"
+        />
+        <rect x="16" y={showStrip ? 132 : 116} width="128" height="10" rx="5" fill={pal.accent} />
+        <text
+          x="16"
+          y="214"
+          fill={pal.fg}
+          opacity="0.78"
+          fontSize="14"
+          fontFamily="system-ui, sans-serif"
+        >
+          {`${DECK_THEME_LABELS[theme]} · Simulated`}
+        </text>
+      </svg>
+      <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+        <div className="font-semibold text-black dark:text-white">
+          Simulated preview ({DECK_THEME_LABELS[theme]})
+        </div>
+        <div>
+          Live readings stay on the Mini. Hold Bottom on the device to preview themes on real
+          telemetry.
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function DisplayDeckSetting({ supported }: { readonly supported: boolean }) {
   const { send } = useJsonRpc();
   const { rpcDataChannel } = useRTCStore();
   const disconnected = rpcDataChannel?.readyState !== "open";
   const [deck, setDeck] = useState<DisplayDeck | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const sendNow = useRef(send);
   useEffect(() => {
@@ -117,18 +223,30 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
   );
 
   useEffect(() => {
+    setDeck(null);
+    setLoadError(null);
     if (!supported) return;
     writer.resetChannel();
     send("getDisplayDeck", {}, (resp: JsonRpcResponse) => {
       if ("error" in resp) {
+        const msg = resp.error?.message || "Failed to read display deck";
         console.error("Failed to read display deck:", resp.error);
+        setLoadError(msg);
         return;
       }
+      setLoadError(null);
       writer.read(resp.result as DisplayDeck);
     });
   }, [send, supported, writer]);
 
-  if (!supported || deck === null) return null;
+  if (!supported) return null;
+  if (deck === null) {
+    return loadError ? (
+      <div className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+        {loadError}
+      </div>
+    ) : null;
+  }
 
   const hiddenGroups = hiddenViewsByFamily(deck);
   const canHide = deck.views.length > 1;
@@ -138,8 +256,9 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
       <div className="h-px w-full bg-slate-800/10 dark:bg-slate-300/20" />
       <SettingsSectionHeader
         title="Physical Dashboard Deck"
-        description="Choose which dashboards cycle on the Mini's 240×240 display and set their order."
+        description="Choose which dashboards cycle on the Mini's 240×240 display, set per-dashboard themes, and configure the status strip."
       />
+      <MiniSimulatedPreview deck={deck} />
       <SettingsItem
         className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
         title="Active Dashboard"
@@ -179,10 +298,10 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
       <div className="flex items-center justify-between gap-x-8 rounded">
         <div className="space-y-0.5">
           <div className="text-base font-semibold text-black dark:text-white">
-            Deck Views & Display Options
+            Deck Views, Themes & Display Options
           </div>
           <div className="text-sm text-slate-700 dark:text-slate-300">
-            {`${deck.views.length} of 22 views enabled · ${deck.customized ? "Custom order" : "Host default"}`}
+            {`${deck.views.length} of ${DECK_VIEW_CATALOG.length} views enabled · ${DECK_THEME_LABELS[deck.activeTheme]} theme · ${deck.customized ? "Custom order" : "Host default"}`}
           </div>
         </div>
         <button
@@ -204,15 +323,40 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                 <div className="text-sm font-semibold text-black dark:text-white">
                   Enabled Cycle ({deck.views.length})
                 </div>
-                {deck.customized && (
+                {deck.customized && !confirmReset && (
                   <button
                     type="button"
                     disabled={disconnected}
                     className={CHIP_BTN_CLASS}
-                    onClick={() => writer.resetDefaults()}
+                    onClick={() => setConfirmReset(true)}
                   >
                     Reset defaults
                   </button>
+                )}
+                {confirmReset && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      className={CHIP_BTN_CLASS}
+                      onClick={() => setConfirmReset(false)}
+                    >
+                      Keep current
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disconnected}
+                      className={cx(
+                        CHIP_BTN_CLASS,
+                        "border-amber-500 text-amber-700 dark:text-amber-300",
+                      )}
+                      onClick={() => {
+                        setConfirmReset(false);
+                        writer.resetDefaults();
+                      }}
+                    >
+                      Confirm deck reset
+                    </button>
+                  </div>
                 )}
               </div>
               <ul className="divide-y divide-slate-800/10 border-y border-slate-800/10 dark:divide-slate-300/15 dark:border-slate-300/15">
@@ -220,6 +364,8 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   const label = deckViewLabel(slug);
                   const famLabel = DECK_FAMILY_LABELS[deckViewFamily(slug)];
                   const isActive = !deck.transientView && slug === deck.activeView;
+                  const compatThemes = compatibleThemesForView(slug);
+                  const currentTheme = deck.themes[slug] ?? "default";
                   return (
                     <li
                       key={slug}
@@ -236,7 +382,25 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                           {famLabel}
                         </span>
                       </div>
-                      <div className="flex items-center gap-x-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          aria-label={`Theme for ${label}`}
+                          disabled={disconnected}
+                          value={currentTheme}
+                          onChange={e =>
+                            writer.writeDeck(
+                              deckSetViewTheme(deck, slug, e.target.value as DeckThemeId),
+                            )
+                          }
+                          className="h-8 rounded-sm border border-slate-800/25 bg-white px-2 text-xs text-slate-800 dark:border-slate-300/20 dark:bg-slate-800 dark:text-slate-100"
+                        >
+                          <option value="default">{`Default (${DECK_THEME_LABELS[effectiveThemeForView({ ...deck, themes: {} }, slug)]})`}</option>
+                          {compatThemes.map(t => (
+                            <option key={t} value={t}>
+                              {DECK_THEME_LABELS[t]}
+                            </option>
+                          ))}
+                        </select>
                         {isActive ? (
                           <span className="px-2 text-xs font-semibold text-blue-700 dark:text-blue-400">
                             Showing
@@ -322,13 +486,91 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
 
             <div className="space-y-3 pt-1">
               <div className="text-sm font-semibold text-black dark:text-white">
-                Display Options
+                Display-Wide Options
               </div>
               <SettingsItem
                 className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
                 size="SM"
+                title="Default Theme"
+                description="Inherited by newly enabled dashboards unless overridden per view"
+              >
+                <SelectMenuBasic
+                  size="SM"
+                  label=""
+                  fullWidth
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  disabled={disconnected}
+                  value={deck.defaultTheme}
+                  options={[
+                    { value: "classic", label: "Classic" },
+                    { value: "swiftui", label: "SwiftUI" },
+                    { value: "material", label: "Material" },
+                    { value: "cyberpunk", label: "Cyberpunk" },
+                    { value: "vice_coast", label: "Vice Coast" },
+                    { value: "blueprint", label: "Blueprint" },
+                    { value: "pixel_grove", label: "Pixel Grove" },
+                  ]}
+                  onChange={e => {
+                    writer.writeDeck(deckSetDefaultTheme(deck, e.target.value as DeckThemeId));
+                  }}
+                />
+              </SettingsItem>
+              <SettingsItem
+                className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
+                size="SM"
+                title="Status Strip Style"
+                description="Visual treatment for HDMI, USB, and viewer connection indicators"
+              >
+                <SelectMenuBasic
+                  size="SM"
+                  label=""
+                  fullWidth
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  disabled={disconnected}
+                  value={deck.options.portBarStyle}
+                  options={[
+                    { value: "port_labels", label: "Port Labels" },
+                    { value: "twin_ports", label: "Twin Ports" },
+                    { value: "smart_alert", label: "Smart Alert" },
+                    { value: "link_stats", label: "Link Stats" },
+                  ]}
+                  onChange={e => {
+                    writer.writeDeck(
+                      deckSetOptions(deck, { portBarStyle: e.target.value as DeckPortBarStyle }),
+                    );
+                  }}
+                />
+              </SettingsItem>
+              <SettingsItem
+                className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
+                size="SM"
+                title="Status Strip Visibility"
+                description="Show always, only on port/link alerts, or hide for full-bleed themes"
+              >
+                <SelectMenuBasic
+                  size="SM"
+                  label=""
+                  fullWidth
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  disabled={disconnected}
+                  value={deck.options.portBar}
+                  options={[
+                    { value: "always", label: "Always visible" },
+                    { value: "auto", label: "Auto on alert" },
+                    { value: "hidden", label: "Hidden" },
+                  ]}
+                  onChange={e => {
+                    writer.writeDeck(
+                      deckSetOptions(deck, { portBar: e.target.value as DeckPortBarMode }),
+                    );
+                  }}
+                />
+              </SettingsItem>
+              <SettingsItem
+                className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
+                size="SM"
                 title="Activity Auto-Switch"
-                description="Switch automatically for active 3D prints, MCP agents, bursts, and alerts"
+                description="Switch temporarily for espresso readiness, 3D prints, homelab alerts, and viewers"
               >
                 <SelectMenuBasic
                   size="SM"
@@ -349,33 +591,8 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
               <SettingsItem
                 className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
                 size="SM"
-                title="Port Status Bar"
-                description="Top HDMI, USB, and session status bar across telemetry faces"
-              >
-                <SelectMenuBasic
-                  size="SM"
-                  label=""
-                  fullWidth
-                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
-                  disabled={disconnected}
-                  value={deck.options.portBar}
-                  options={[
-                    { value: "always", label: "Always visible" },
-                    { value: "auto", label: "Auto on alert" },
-                    { value: "hidden", label: "Minimal header" },
-                  ]}
-                  onChange={e => {
-                    writer.writeDeck(
-                      deckSetOptions(deck, { portBar: e.target.value as DeckPortBarMode }),
-                    );
-                  }}
-                />
-              </SettingsItem>
-              <SettingsItem
-                className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
-                size="SM"
                 title="Auto-Cycle"
-                description="Advance enabled views while idle (pauses during active KVM)"
+                description="Advance enabled views while idle (pauses during customization and active KVM)"
               >
                 <SelectMenuBasic
                   size="SM"
@@ -402,8 +619,35 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
               <SettingsItem
                 className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
                 size="SM"
-                title="Trace Scale"
-                description="Vertical range for 60-second sparklines and throughput charts"
+                title="Chart Time Range"
+                description="History window shown in sparklines and throughput charts"
+              >
+                <SelectMenuBasic
+                  size="SM"
+                  label=""
+                  fullWidth
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  disabled={disconnected}
+                  value={deck.options.traceRange}
+                  options={[
+                    { value: "60s", label: "60 seconds" },
+                    { value: "30s", label: "30 seconds" },
+                    { value: "15s", label: "15 seconds" },
+                  ]}
+                  onChange={e => {
+                    writer.writeDeck(
+                      deckSetOptions(deck, {
+                        traceRange: e.target.value as DeckTraceRangeMode,
+                      }),
+                    );
+                  }}
+                />
+              </SettingsItem>
+              <SettingsItem
+                className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
+                size="SM"
+                title="Chart Scaling"
+                description="Vertical range for sparklines and throughput charts"
               >
                 <SelectMenuBasic
                   size="SM"
@@ -428,8 +672,8 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
               <SettingsItem
                 className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
                 size="SM"
-                title="Contrast"
-                description="Readability preset for bright desks or dark server racks"
+                title="Contrast & Night Mode"
+                description="Readability preset for bright desks or dark rooms"
               >
                 <SelectMenuBasic
                   size="SM"

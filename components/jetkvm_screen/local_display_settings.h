@@ -28,6 +28,8 @@ void local_display_wake(void);
 void local_display_notice(void);
 /* Last completed state; never waits for a settings transaction. */
 bool local_display_state(local_display_state_t *state);
+esp_err_t local_display_set_rotation(uint16_t rotation);
+esp_err_t local_display_set_max_brightness(uint8_t value_0_255);
 uint32_t local_display_brightness(const jetkvm_backlight_settings_t *settings, uint64_t idle_seconds);
 
 /* A press in a window lights the display for this long when neither idle

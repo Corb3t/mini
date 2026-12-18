@@ -85,6 +85,7 @@ function seedDevice(d) {
         'extra_hostnames',
         'storage_download',
         'display_schedule',
+        'display_deck',
         'tailscale_only'
       ]
     : [
@@ -258,6 +259,30 @@ function seedDevice(d) {
       dim_after: 120,
       off_after: 600
     },
+    getDisplayDeck: {
+      revision: 1,
+      customized: false,
+      activeSlot: 0,
+      activeView: d.screen === 'mac' ? 'pulse' : 'unraid_array_bay',
+      activeTheme: 'classic',
+      defaultTheme: 'classic',
+      views: d.screen === 'mac'
+        ? ['pulse', 'twin_dials', 'channels', 'traffic', 'agent_watch', 'mosaic', 'meticulous_machine', 'home_net_overview', 'overview']
+        : ['unraid_array_bay', 'unraid_container_wall', 'home_net_overview', 'meticulous_machine', 'overview'],
+      enabledFamilies: d.screen === 'mac' ? ['mac', 'network', 'meticulous'] : ['unraid', 'network', 'meticulous'],
+      themes: {},
+      viewOpts: {},
+      options: {
+        autoSwitch: true,
+        portBar: 'always',
+        portBarStyle: 'port_labels',
+        autoCycleSec: 0,
+        traceScale: '60s',
+        traceRange: '60s',
+        contrast: 'standard',
+        eventMask: 255
+      }
+    },
     getDisplayScheduleTimezones: DEFAULT_TIMEZONES,
     getDisplaySchedule: {
       timezone: 'America/New_York',
@@ -425,7 +450,7 @@ const SIM_CATEGORY_KEYS = {
   keyboard: ['getKeyboardLayout', 'getKeyboardLayouts', 'getKeyboardTargetSystem', 'getKeyboardLedState', 'getKeyboardMacros'],
   media: ['getVirtualMediaState', 'getStorageState', 'getStorageSpace', 'listStorageFiles', 'getStorageDownloadState'],
   'os-services': ['getVideoState', 'getOsServicesSettings', 'getStorageState'],
-  hardware: ['getDisplayRotation', 'getBacklightSettings', 'getDisplaySchedule', 'getDisplayScheduleTimezones', 'getUsbEmulationState', 'getUsbDevices', 'getUsbConfig', 'getWakeOnLanDevices', 'getActiveExtension', 'getATXState', 'getDCPowerState', 'getSerialSettings'],
+  hardware: ['getDisplayRotation', 'getBacklightSettings', 'getDisplayDeck', 'getDisplaySchedule', 'getDisplayScheduleTimezones', 'getUsbEmulationState', 'getUsbDevices', 'getUsbConfig', 'getWakeOnLanDevices', 'getActiveExtension', 'getATXState', 'getDCPowerState', 'getSerialSettings'],
   network: ['getNetworkState', 'getNetworkSettings', 'getMacAddressSettings', 'getWifiSettings', 'getWifiAccessPoint', 'getPublicIPAddresses'],
   tailscale: ['getTailscaleStatus', 'getTailscaleConfig', 'getTailscaleControlURL', 'getLocalAccess', 'getTailscaleOnlyAccess'],
   mqtt: ['getMqttStatus', 'getMqttSettings'],
@@ -630,6 +655,64 @@ export function applySimulatedRpc(d, method, params = {}, patchDevice) {
     case 'setDisplaySchedule':
       st.getDisplaySchedule = structuredClone(params?.params || st.getDisplaySchedule)
       break
+    case 'setDisplayDeck': {
+      const cur = st.getDisplayDeck || {}
+      const p = params?.params || params || {}
+      if (!p.force && Number.isInteger(p.expectedRevision) && Number.isInteger(cur.revision) && p.expectedRevision !== cur.revision) {
+        return { error: { code: -32009, message: 'Deck revision changed on device' } }
+      }
+      if (p.reset) {
+        const defViews = ['overview', 'pulse', 'array_bay', 'home_net_overview', 'meticulous_machine']
+        st.getDisplayDeck = {
+          ...cur,
+          revision: (cur.revision || 0) + 1,
+          customized: false,
+          views: defViews,
+          activeView: defViews[0],
+          activeSlot: 0,
+          activeTheme: 'classic',
+          defaultTheme: 'classic',
+          themes: {},
+          viewOpts: {},
+          enabledFamilies: ['mac', 'unraid', 'network', 'meticulous'],
+          options: {
+            autoSwitch: true,
+            portBar: 'always',
+            portBarStyle: 'port_labels',
+            autoCycleSec: 0,
+            traceScale: '60s',
+            traceRange: '60s',
+            contrast: 'standard',
+            eventMask: 255
+          }
+        }
+        break
+      }
+      const nextViews = Array.isArray(p.views) && p.views.length > 0 ? p.views : (cur.views || ['overview'])
+      const candActive = p.activeView || cur.activeView || nextViews[0]
+      const nextActive = nextViews.includes(candActive) ? candActive : nextViews[0]
+      const nextThemes = p.themes ? { ...(cur.themes || {}), ...p.themes } : (cur.themes || {})
+      const nextDef = p.defaultTheme || cur.defaultTheme || 'classic'
+      const nextOpts = p.options ? { ...(cur.options || {}), ...p.options } : (cur.options || {})
+      const nextViewOpts = p.viewOpts ? { ...(cur.viewOpts || {}), ...p.viewOpts } : (cur.viewOpts || {})
+      const effTheme = nextThemes[nextActive] && nextThemes[nextActive] !== 'default'
+        ? nextThemes[nextActive]
+        : (nextActive.startsWith('meticulous_') && nextDef === 'classic' ? 'meticulous' : nextDef)
+      st.getDisplayDeck = {
+        ...cur,
+        revision: (cur.revision || 0) + 1,
+        customized: true,
+        views: nextViews,
+        activeView: nextActive,
+        activeSlot: Math.max(0, nextViews.indexOf(nextActive)),
+        defaultTheme: nextDef,
+        themes: nextThemes,
+        viewOpts: nextViewOpts,
+        activeTheme: effTheme,
+        options: nextOpts
+      }
+      break
+    }
     case 'setWakeOnLanDevices':
       st.getWakeOnLanDevices = structuredClone(params?.params?.devices || [])
       patchDevice?.(d.id, { wolDevices: structuredClone(st.getWakeOnLanDevices) })

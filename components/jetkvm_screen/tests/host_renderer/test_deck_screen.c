@@ -192,6 +192,21 @@ int main(int argc, char **argv)
             (void)dump_ppm(out_dir, "deck-01-quick-270");
         }
 
+        host_ui_hold(down_pin, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100U);
+        pump();
+        expect(jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_THEME,
+               "hold on Theme did not open theme picker");
+        check_top_layer_bounds(deg);
+        host_ui_tap(down_pin);
+        pump();
+        if (deg == 270U) {
+            (void)dump_ppm(out_dir, "deck-05-theme-picker-270");
+        }
+        host_ui_tap(back_pin);
+        pump();
+        expect(!jetkvm_screen_deck_ui_open(), "tap top did not cancel theme picker");
+
+        host_ui_hold(down_pin, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100U);
         host_ui_tap(down_pin);
         pump();
         host_ui_hold(down_pin, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100U);
@@ -207,8 +222,9 @@ int main(int argc, char **argv)
         expect(!jetkvm_screen_deck_ui_open(), "tap top did not finish reorder");
 
         host_ui_hold(down_pin, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100U);
-        host_ui_tap(down_pin);
-        host_ui_tap(down_pin);
+        for (int s = 0; s < 4; ++s) {
+            host_ui_tap(down_pin);
+        }
         host_ui_hold(down_pin, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100U);
         pump();
         expect(jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_OPTIONS,
@@ -219,7 +235,9 @@ int main(int argc, char **argv)
         }
 
         host_ui_tap(back_pin);
-        host_ui_tap(down_pin);
+        for (int s = 0; s < 4; ++s) {
+            host_ui_tap(down_pin);
+        }
         host_ui_hold(down_pin, JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS + 100U);
         pump();
         expect(jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_ALL_VIEWS,

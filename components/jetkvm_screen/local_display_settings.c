@@ -375,3 +375,14 @@ bool local_display_state(local_display_state_t *state)
     portEXIT_CRITICAL(&s_snapshot_lock);
     return true;
 }
+esp_err_t local_display_set_rotation(uint16_t rotation)
+{
+    return set_rotation(rotation, NULL) == NULL ? ESP_OK : ESP_FAIL;
+}
+esp_err_t local_display_set_max_brightness(uint8_t value_0_255)
+{
+    jetkvm_backlight_settings_t bl = {0};
+    if (!get_backlight(&bl, NULL)) return ESP_ERR_INVALID_STATE;
+    bl.max_brightness = value_0_255;
+    return set_backlight(&bl, NULL) == NULL ? ESP_OK : ESP_FAIL;
+}

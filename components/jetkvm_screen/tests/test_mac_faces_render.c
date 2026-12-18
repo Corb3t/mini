@@ -408,7 +408,7 @@ int main(int argc, char **argv)
     static const uint8_t issues[3] = {
         JETKVM_LINK_ISSUE_NONE, JETKVM_LINK_ISSUE_STALE, JETKVM_LINK_ISSUE_OFFLINE
     };
-    for (uint8_t layout = 1U; layout <= JETKVM_NATIVE_FACE_MAX; ++layout) {
+    for (uint8_t layout = 1U; layout <= JETKVM_UNRAID_FACE_STRIP_CHART; ++layout) {
         jetkvm_screen_mac_telemetry_t th =
             jetkvm_is_bambu_face(layout) ? tb :
             (jetkvm_is_unraid_face(layout) ? tu : t);
@@ -435,6 +435,88 @@ int main(int argc, char **argv)
         }
     }
 
-    printf("Native 240x240 face renderer host tests passed (18 layouts + missing + port bar + boundary/contrast)\n");
+    jetkvm_screen_mac_telemetry_t tn;
+    memset(&tn, 0, sizeof(tn));
+    tn.port_status_set = true;
+    tn.hdmi_state = 1;
+    tn.usb_state = 1;
+    tn.sessions = 0;
+    tn.net.online = true;
+    tn.net.wan_up = true;
+    tn.net.health_pct = 99;
+    tn.net.down_mbps_tenths = 4285;
+    tn.net.up_mbps_tenths = 1124;
+    tn.net.latency_tenths = 114;
+    tn.net.loss_hundredths = 0;
+    tn.net.clients_total = 42;
+    tn.net.clients_2g = 14;
+    tn.net.clients_5g = 21;
+    tn.net.clients_6g = 7;
+    tn.net.aps_online = 3;
+    tn.net.aps_total = 3;
+    snprintf(tn.net.gateway, sizeof(tn.net.gateway), "UDM-Pro");
+    tn.net.hist_count = 16;
+    for (int i = 0; i < 16; ++i) {
+        tn.net.hist_down_tenths[i] = (uint16_t)(3000 + i * 80);
+        tn.net.hist_up_tenths[i] = (uint16_t)(800 + i * 25);
+    }
+    for (uint8_t layout = JETKVM_NET_FACE_OVERVIEW; layout <= JETKVM_NET_FACE_BANDS; ++layout) {
+        tn.layout = layout;
+        jetkvm_screen_mac_face_render(s_fb, &tn);
+        assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
+    }
+
+    jetkvm_screen_mac_telemetry_t tm;
+    memset(&tm, 0, sizeof(tm));
+    tm.port_status_set = true;
+    tm.hdmi_state = 1;
+    tm.usb_state = 1;
+    tm.meticulous.state = JETKVM_METIC_STATE_BREWING;
+    tm.meticulous.cover_id = 0;
+    tm.meticulous.ready_confirmed = true;
+    tm.meticulous.water_temp_tenths = 932;
+    tm.meticulous.target_temp_tenths = 930;
+    tm.meticulous.dose_tenths = 180;
+    tm.meticulous.target_yield_tenths = 360;
+    tm.meticulous.weight_tenths = 246;
+    tm.meticulous.pressure_tenths = 86;
+    tm.meticulous.flow_tenths = 21;
+    tm.meticulous.elapsed_tenths = 194;
+    tm.meticulous.ratio_tenths = 20;
+    snprintf(tm.meticulous.profile, sizeof(tm.meticulous.profile), "Lever Classic");
+    snprintf(tm.meticulous.stage, sizeof(tm.meticulous.stage), "Decline");
+    tm.meticulous.hist_count = 20;
+    for (int i = 0; i < 20; ++i) {
+        tm.meticulous.hist_pressure[i] = (uint8_t)(20 + (i < 10 ? i * 7 : (19 - i) * 6));
+        tm.meticulous.hist_flow[i] = (uint8_t)(12 + (i % 6) * 4);
+        tm.meticulous.hist_weight_tenths[i] = (uint16_t)(i * 15);
+    }
+    for (uint8_t layout = JETKVM_METIC_FACE_MACHINE; layout <= JETKVM_METIC_FACE_GLANCE; ++layout) {
+        tm.layout = layout;
+        for (uint8_t st = 0U; st < JETKVM_METIC_STATE_COUNT; ++st) {
+            tm.meticulous.state = st;
+            tm.meticulous.ready_confirmed = (st == JETKVM_METIC_STATE_READY);
+            tm.meticulous.shot_confirmed = (st == JETKVM_METIC_STATE_COMPLETE);
+            jetkvm_screen_mac_face_render(s_fb, &tm);
+            assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 400);
+        }
+    }
+
+    for (uint8_t theme = 2U; theme <= 7U; ++theme) {
+        jetkvm_screen_mac_telemetry_t tt = t;
+        tt.theme_id = theme;
+        tt.port_bar_mode = 2U;
+        jetkvm_screen_mac_face_render(s_fb, &tt);
+        assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 0, 240, 240) > 1000);
+
+        tt.port_bar_mode = 0U;
+        for (uint8_t pstyle = 0U; pstyle < 4U; ++pstyle) {
+            tt.port_bar_style = pstyle;
+            jetkvm_screen_mac_face_render(s_fb, &tt);
+            assert(count_non_bg(s_fb, s_fb[0], 0, 0, 240, 36) > 80);
+        }
+    }
+
+    printf("Native 240x240 face renderer host tests passed (26 layouts + 6 themes + 10 Meticulous states + 4 status strips)\n");
     return 0;
 }

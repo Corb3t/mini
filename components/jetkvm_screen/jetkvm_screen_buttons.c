@@ -88,7 +88,7 @@ static const char *TAG = "screen_buttons";
 #define HOME_LOGO_MARK_WIDTH 32
 #define TOP_ICON_Y 76
 #define BOTTOM_ICON_Y 202
-#define HOLD_HINT_Y 219
+#define HOLD_HINT_Y 222
 #define PILLAR_DOT 6
 #define PILLAR_TOP_DOT_Y 81
 #define PILLAR_BOTTOM_DOT_Y 207
@@ -180,6 +180,11 @@ static bool deck_reorder(void)
     return deck_view() && jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_REORDER;
 }
 
+static bool deck_theme(void)
+{
+    return deck_view() && jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_THEME;
+}
+
 static bool home(void)
 {
     lv_obj_t *screen = lv_screen_active();
@@ -213,7 +218,8 @@ static void deck_hold_strip_show(bool holding)
             s_deck_hold_strip = true;
             lv_obj_add_flag(home_marks, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(top_icon, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(bottom_icon, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(bottom_icon, LV_SYMBOL_EDIT);
+            lv_obj_remove_flag(bottom_icon, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(strip, LV_OBJ_FLAG_HIDDEN);
         }
         return;
@@ -456,6 +462,8 @@ static void changed(lv_event_t *event)
      * page, otherwise go back. */
     lv_label_set_text(top_icon, home()              ? LV_SYMBOL_LIST
                                 : deck_reorder()    ? LV_SYMBOL_OK
+                                : (deck_theme() || jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_QUICK)
+                                                    ? LV_SYMBOL_CLOSE
                                 : wifi_setup_page() ? (s_wifi_setup_stoppable ? LV_SYMBOL_CLOSE : "")
                                                     : LV_SYMBOL_LEFT);
     /* Bottom button: open the menu, step down, hold to accept, or scroll. */
@@ -464,7 +472,7 @@ static void changed(lv_event_t *event)
                                    : hold_accept                    ? LV_SYMBOL_OK
                                                                     : LV_SYMBOL_DOWN);
     /* In a menu a held bottom button accepts the entry; the small check says so. */
-    lv_label_set_text(hold_hint, (item_count || (deck_view() && !deck_reorder())) ? LV_SYMBOL_OK : "");
+    lv_label_set_text(hold_hint, (item_count || deck_view()) ? LV_SYMBOL_OK : "");
     lv_obj_set_style_text_color(top_icon, lv_color_white(), 0);
     lv_obj_set_style_text_color(bottom_icon, lv_color_white(), 0);
     lv_obj_add_flag(track, LV_OBJ_FLAG_HIDDEN);
