@@ -3074,6 +3074,8 @@ static void test_display_deck(void)
         .ctx = &rev,
     };
     jetkvm_control_set_default_display_deck_context(&deck);
+    expect_rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getDeviceCapabilities\"}",
+               "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[\"display_deck\"]}");
     expect_rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getDisplayDeck\"}",
                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"revision\":2,\"activeView\":\"unraid_array_bay\"}}");
     display_test_error("getDisplayDeck", "{\"x\":1}", -32602);

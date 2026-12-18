@@ -185,6 +185,21 @@ static void test_passive_push_and_kvm_busy_deferral(void)
     assert(!s_last_synced_immediate);
 
     jetkvm_screen_deck_set_kvm_busy(false);
+
+    jetkvm_screen_deck_reset_memory();
+    assert(jetkvm_screen_deck_on_remote_desk_card(true, false));
+    assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_DESK_CARD);
+    assert(!jetkvm_screen_deck_on_remote_native(JETKVM_UNRAID_FACE_ARRAY_BAY, false, false));
+    assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_DESK_CARD);
+
+    jetkvm_screen_deck_update_t switch_only;
+    memset(&switch_only, 0, sizeof(switch_only));
+    switch_only.has_active_view = true;
+    switch_only.active_view = JETKVM_DECK_VIEW_UNRAID_CONTAINER_WALL;
+    jetkvm_screen_deck_snapshot_t snap;
+    assert(jetkvm_screen_deck_apply_update(&switch_only, NULL, &snap) == NULL);
+    assert(!snap.customized);
+    assert(snap.order[snap.active_slot] == JETKVM_DECK_VIEW_UNRAID_CONTAINER_WALL);
 }
 
 int main(void)
