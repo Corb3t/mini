@@ -424,6 +424,42 @@ static const rpc_method_t *find_method(const char *name)
     return NULL;
 }
 
+static bool rpc_json_has_embedded_nul(const uint8_t *buf, size_t len)
+{
+    if (buf == NULL || len == 0U) {
+        return false;
+    }
+    if (memchr(buf, '\0', len) != NULL) {
+        return true;
+    }
+    bool in_str = false;
+    bool esc = false;
+    for (size_t i = 0U; i < len; ++i) {
+        uint8_t c = buf[i];
+        if (!in_str) {
+            if (c == '"') {
+                in_str = true;
+                esc = false;
+            }
+            continue;
+        }
+        if (esc) {
+            if (c == 'u' && i + 4U < len &&
+                memcmp(buf + i + 1U, "0000", 4U) == 0) {
+                return true;
+            }
+            esc = false;
+            continue;
+        }
+        if (c == '\\') {
+            esc = true;
+        } else if (c == '"') {
+            in_str = false;
+        }
+    }
+    return false;
+}
+
 jetkvm_control_result_t jetkvm_control_handle_rpc_with_context(
     const jetkvm_control_context_t *context,
     const uint8_t *input, size_t input_size,
@@ -465,6 +501,10 @@ jetkvm_control_result_t jetkvm_control_handle_rpc_with_context(
         if (!rpc_method) {
             dispatch.error_code = -32601;
             dispatch.error_message = "Method not found";
+        } else if (strcmp(rpc_method->name, "setDisplayDeck") == 0 &&
+                   rpc_json_has_embedded_nul(input, input_size)) {
+            dispatch.error_code = -32602;
+            dispatch.error_message = "display deck parameters must not contain NUL bytes";
         } else {
             if (context->note_local_activity &&
                 jetkvm_control_rpc_counts_as_activity(rpc_method->name)) {

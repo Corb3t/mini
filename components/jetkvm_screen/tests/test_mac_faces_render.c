@@ -1,8 +1,42 @@
 #include "jetkvm_screen_mac_faces.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+static float chan_lin(uint8_t c8)
+{
+    float s = (float)c8 / 255.0f;
+    return s <= 0.04045f ? (s / 12.92f) : powf((s + 0.055f) / 1.055f, 2.4f);
+}
+
+static float px_lum(uint16_t p)
+{
+    uint8_t r = (uint8_t)(((p >> 11) & 0x1FU) * 255U / 31U);
+    uint8_t g = (uint8_t)(((p >> 5) & 0x3FU) * 255U / 63U);
+    uint8_t b = (uint8_t)((p & 0x1FU) * 255U / 31U);
+    return 0.2126f * chan_lin(r) + 0.7152f * chan_lin(g) + 0.0722f * chan_lin(b);
+}
+
+static float max_region_contrast(const uint16_t *fb, uint16_t bg,
+                                 int x0, int y0, int x1, int y1)
+{
+    float lb = px_lum(bg);
+    float best = 1.0f;
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            float lf = px_lum(fb[y * 240 + x]);
+            float hi = lf > lb ? lf : lb;
+            float lo = lf > lb ? lb : lf;
+            float cr = (hi + 0.05f) / (lo + 0.05f);
+            if (cr > best) {
+                best = cr;
+            }
+        }
+    }
+    return best;
+}
 
 static uint16_t s_fb[JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT];
 
@@ -260,6 +294,147 @@ int main(int argc, char **argv)
         assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 1000);
     }
 
-    printf("Native 240x240 face renderer host tests passed (18 layouts + missing + port bar)\n");
+    jetkvm_screen_mac_telemetry_t t_net = t;
+    t_net.missing = false;
+    t_net.down_tenths = 32768U;
+    t_net.up_tenths = 32768U;
+    t_net.layout = JETKVM_MAC_FACE_CHANNELS;
+    jetkvm_screen_mac_face_render(s_fb, &t_net);
+    assert(count_non_bg(s_fb, s_fb[40 * 240 + 239], 12, 145, 108, 185) > 80);
+    t_net.layout = JETKVM_MAC_FACE_MOSAIC;
+    jetkvm_screen_mac_face_render(s_fb, &t_net);
+    uint16_t divider_px = s_fb[140 * 240 + 119];
+    for (int y = 165; y < 200; ++y) {
+        assert(s_fb[y * 240 + 119] == divider_px);
+    }
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_mosaic_6553.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+    t_net.down_tenths = 65000U;
+    t_net.up_tenths = 65000U;
+    jetkvm_screen_mac_face_render(s_fb, &t_net);
+    for (int y = 165; y < 200; ++y) {
+        assert(s_fb[y * 240 + 119] == divider_px);
+    }
+
+    jetkvm_screen_mac_telemetry_t tb_edge = tb;
+    tb_edge.missing = false;
+    tb_edge.bambu.idle = false;
+    tb_edge.bambu.pct = 80U;
+    tb_edge.bambu.layer = 1024U;
+    tb_edge.bambu.total_layers = 1280U;
+    snprintf(tb_edge.bambu.job, sizeof(tb_edge.bambu.job), "\xe6\x9d\xb1\xe4\xba\xac\xe2\x9b\x84.3mf");
+    snprintf(tb_edge.bambu.phase, sizeof(tb_edge.bambu.phase), "Printing");
+    snprintf(tb_edge.bambu.source, sizeof(tb_edge.bambu.source), "A2");
+    snprintf(tb_edge.bambu.material, sizeof(tb_edge.bambu.material), "PETG-CF");
+    tb_edge.layout = JETKVM_BAMBU_FACE_BUILD_PLATE;
+    jetkvm_screen_mac_face_render(s_fb, &tb_edge);
+    assert(count_non_bg(s_fb, s_fb[40 * 240 + 239], 35, 42, 130, 62) > 40);
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_build_plate_1024.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+    tb_edge.layout = JETKVM_BAMBU_FACE_TIME_DIAL;
+    jetkvm_screen_mac_face_render(s_fb, &tb_edge);
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_time_dial_petgcf.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+    tb_edge.layout = JETKVM_BAMBU_FACE_JOB_TICKET;
+    jetkvm_screen_mac_face_render(s_fb, &tb_edge);
+    assert(count_non_bg(s_fb, s_fb[40 * 240 + 200], 36, 42, 150, 64) > 50);
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_utf8_job_ticket.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+
+    tb_edge.bambu.idle = true;
+    tb_edge.bambu.layer = 272U;
+    tb_edge.bambu.total_layers = 400U;
+    tb_edge.bambu.pct = 68U;
+    snprintf(tb_edge.bambu.job, sizeof(tb_edge.bambu.job), "Ribbed vase");
+    snprintf(tb_edge.bambu.elapsed, sizeof(tb_edge.bambu.elapsed), "2h 26m");
+    for (uint8_t layout = JETKVM_BAMBU_FACE_BUILD_PLATE;
+         layout <= JETKVM_BAMBU_FACE_JOB_TICKET; ++layout) {
+        tb_edge.layout = layout;
+        jetkvm_screen_mac_face_render(s_fb, &tb_edge);
+        assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 800);
+    }
+
+    jetkvm_screen_mac_telemetry_t tu_prob = tu;
+    tu_prob.missing = false;
+    tu_prob.unraid.problem = true;
+    tu_prob.unraid.running = 101U;
+    tu_prob.unraid.total_containers = 120U;
+    snprintf(tu_prob.unraid.problem_label, sizeof(tu_prob.unraid.problem_label),
+             "Containers stopped");
+    tu_prob.layout = JETKVM_UNRAID_FACE_CONTAINER_WALL;
+    jetkvm_screen_mac_face_render(s_fb, &tu_prob);
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_container_wall_stopped.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+    tu_prob.layout = JETKVM_UNRAID_FACE_TOPOLOGY;
+    jetkvm_screen_mac_face_render(s_fb, &tu_prob);
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_topology_stopped.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+    tu_prob.layout = JETKVM_UNRAID_FACE_STRIP_CHART;
+    jetkvm_screen_mac_face_render(s_fb, &tu_prob);
+    if (out_dir != NULL) {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/proof_strip_chart_stopped.ppm", out_dir);
+        write_ppm(p, s_fb);
+    }
+
+    jetkvm_screen_mac_telemetry_t t_partial;
+    memset(&t_partial, 0, sizeof(t_partial));
+    t_partial.present_mask = JETKVM_TELEM_PRESENCE_TRACKED | JETKVM_TELEM_UNRAID_HOST;
+    t_partial.layout = JETKVM_UNRAID_FACE_ARRAY_BAY;
+    jetkvm_screen_mac_face_render(s_fb, &t_partial);
+    assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
+    t_partial.layout = JETKVM_UNRAID_FACE_CONTAINER_WALL;
+    jetkvm_screen_mac_face_render(s_fb, &t_partial);
+    assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
+
+    static const uint8_t issues[3] = {
+        JETKVM_LINK_ISSUE_NONE, JETKVM_LINK_ISSUE_STALE, JETKVM_LINK_ISSUE_OFFLINE
+    };
+    for (uint8_t layout = 1U; layout <= JETKVM_NATIVE_FACE_MAX; ++layout) {
+        jetkvm_screen_mac_telemetry_t th =
+            jetkvm_is_bambu_face(layout) ? tb :
+            (jetkvm_is_unraid_face(layout) ? tu : t);
+        th.layout = layout;
+        th.missing = false;
+        th.port_bar_mode = 2U;
+        for (size_t ii = 0U; ii < 3U; ++ii) {
+            th.link_issue = issues[ii];
+            jetkvm_screen_mac_face_render(s_fb, &th);
+            uint16_t top_bg = s_fb[0];
+            float hdr_cr = max_region_contrast(s_fb, top_bg, 12, 4, 160, 32);
+            float st_cr = max_region_contrast(s_fb, top_bg, 160, 4, 232, 32);
+            assert(hdr_cr >= 4.5f);
+            assert(st_cr >= 4.5f);
+            if (out_dir != NULL && ii == 0U &&
+                (layout == JETKVM_BAMBU_FACE_JOB_TICKET ||
+                 layout == JETKVM_MAC_FACE_MOSAIC ||
+                 layout == JETKVM_UNRAID_FACE_STRIP_CHART)) {
+                char p[256];
+                snprintf(p, sizeof(p), "%s/proof_hidden_%s.ppm", out_dir,
+                         jetkvm_mac_face_name(layout));
+                write_ppm(p, s_fb);
+            }
+        }
+    }
+
+    printf("Native 240x240 face renderer host tests passed (18 layouts + missing + port bar + boundary/contrast)\n");
     return 0;
 }

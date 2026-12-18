@@ -2169,7 +2169,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
     size_t loaded = 0U;
     ACT_LOCK();
     ensure_chain_init_locked();
-    if (s_hydrated || s_in_flight_count > 0U) {
+    if (s_hydrated) {
         ACT_UNLOCK();
         return 0U;
     }
@@ -2185,9 +2185,15 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
         size_t start =
             (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - early_count) %
             WEBRTC_ACTIVITY_RING_CAP;
+        size_t kept = 0U;
         for (size_t i = 0U; i < early_count; ++i) {
-            early_ring[i] = s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
+            webrtc_transport_activity_event_t ev =
+                s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
+            if (!ev.from_sd) {
+                early_ring[kept++] = ev;
+            }
         }
+        early_count = kept;
         s_ring_head = 0U;
         s_ring_count = 0U;
         s_in_flight_count = 0U;
@@ -2234,6 +2240,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
     if (early_count > 0U && early_ring != NULL) {
         for (size_t i = 0U; i < early_count; ++i) {
             early_ring[i].seq = 0U;
+            early_ring[i].prev_hash[0] = '\0';
             early_ring[i].hash[0] = '\0';
             webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
             *slot = early_ring[i];
@@ -2253,6 +2260,81 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
     s_hydrated = true;
     ACT_UNLOCK();
     return loaded;
+}
+
+static void reanchor_live_ram_genesis_locked(void)
+{
+    size_t count = s_ring_count;
+    webrtc_transport_activity_event_t *live = NULL;
+    size_t kept = 0U;
+    if (count > 0U) {
+        live = ACT_TEMP_ALLOC(count * sizeof(*live));
+        if (live != NULL) {
+            size_t start =
+                (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - count) %
+                WEBRTC_ACTIVITY_RING_CAP;
+            for (size_t i = 0U; i < count; ++i) {
+                webrtc_transport_activity_event_t ev =
+                    s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
+                if (!ev.from_sd) {
+                    live[kept++] = ev;
+                }
+            }
+        }
+    }
+    s_ring_head = 0U;
+    s_ring_count = 0U;
+    s_in_flight_count = 0U;
+    s_audit_len = 0U;
+    s_next_seq = 1U;
+    memcpy(s_chain_hash, GENESIS_HASH, sizeof(s_chain_hash));
+    s_dropped_since_last_line = 0U;
+    if (live != NULL) {
+        for (size_t i = 0U; i < kept; ++i) {
+            live[i].seq = 0U;
+            live[i].prev_hash[0] = '\0';
+            live[i].hash[0] = '\0';
+            webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
+            *slot = live[i];
+            s_ring_head = (s_ring_head + 1U) % WEBRTC_ACTIVITY_RING_CAP;
+            if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
+                ++s_ring_count;
+            }
+            if (slot->in_flight) {
+                ++s_in_flight_count;
+            } else {
+                queue_audit_line_locked(slot);
+            }
+        }
+        ACT_TEMP_FREE(live);
+    }
+}
+
+void webrtc_activity_notify_sd_removed(void)
+{
+    ACT_LOCK();
+    ensure_chain_init_locked();
+    bool was_hydrated = s_hydrated;
+    s_sd_card_available = false;
+    s_sd_file_bytes = 0U;
+    s_sd_segments = 0U;
+    s_sd_flushed_lines = 0U;
+    s_hydrated = false;
+    if (was_hydrated) {
+        reanchor_live_ram_genesis_locked();
+    }
+    ACT_UNLOCK();
+}
+
+void webrtc_activity_anchor_empty_sd(void)
+{
+    ACT_LOCK();
+    ensure_chain_init_locked();
+    if (!s_hydrated) {
+        reanchor_live_ram_genesis_locked();
+        s_hydrated = true;
+    }
+    ACT_UNLOCK();
 }
 
 bool webrtc_activity_is_hydrated(void)

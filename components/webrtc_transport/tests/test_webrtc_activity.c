@@ -896,6 +896,88 @@ static void test_kvm_busy_preemption_and_daemon_exclusion(void)
         "jetkvm-desk-hub", "jetkvm-desk-hub", "jetkvm-desk-hub/1.0", "mcp"));
 }
 
+static void test_sd_hotswap_and_in_flight_hydration(void)
+{
+    webrtc_activity_reset();
+    webrtc_activity_record_t r1 = {
+        .now_ms = 1000U,
+        .unix_sec = 1765910001LL,
+        .kind = "mcp",
+        .actor_type = "agent",
+        .outcome = "ok",
+        .status = 200U,
+        .token_id = "tok-a",
+        .token_name = "claude-a",
+        .role = "control",
+        .source = "tailscale",
+        .tool = "device_status",
+        .action = "card A event 1",
+    };
+    assert(webrtc_activity_record(&r1, NULL) == 1U);
+    r1.now_ms = 2000U;
+    r1.action = "card A event 2";
+    assert(webrtc_activity_record(&r1, NULL) == 2U);
+
+    char card_a_buf[4096];
+    uint32_t lines_a = 0U;
+    size_t len_a = webrtc_activity_peek_audit(card_a_buf, sizeof(card_a_buf) - 1U, &lines_a);
+    assert(len_a > 0U && lines_a == 2U);
+    card_a_buf[len_a] = '\0';
+    webrtc_activity_consume_audit(len_a, lines_a, true, len_a, 1U);
+
+    webrtc_activity_reset();
+    assert(webrtc_activity_hydrate_jsonl(card_a_buf, len_a) == 2U);
+    assert(webrtc_activity_is_hydrated());
+
+    webrtc_activity_notify_sd_removed();
+    assert(!webrtc_activity_is_hydrated());
+
+    r1.now_ms = 3000U;
+    r1.action = "blank card B event 1";
+    (void)webrtc_activity_record(&r1, NULL);
+    webrtc_activity_anchor_empty_sd();
+    assert(webrtc_activity_is_hydrated());
+
+    char card_b_blank[4096];
+    uint32_t lines_b = 0U;
+    size_t len_b = webrtc_activity_peek_audit(card_b_blank, sizeof(card_b_blank) - 1U, &lines_b);
+    assert(len_b > 0U && lines_b == 1U);
+    card_b_blank[len_b] = '\0';
+    webrtc_transport_chain_status_t st;
+    webrtc_activity_verify_jsonl(
+        card_b_blank, len_b,
+        "0000000000000000000000000000000000000000000000000000000000000000", &st);
+    assert(st.chain_intact && st.verified_lines == 1U && st.first_seq == 1U && st.last_seq == 1U);
+
+    webrtc_activity_notify_sd_removed();
+    assert(!webrtc_activity_is_hydrated());
+
+    r1.now_ms = 4000U;
+    r1.in_flight = true;
+    r1.action = "in-flight during hydrate";
+    uint32_t cid = webrtc_activity_begin_call(&r1, NULL);
+    assert(cid > 0U);
+    assert(webrtc_activity_hydrate_jsonl(card_a_buf, len_a) == 2U);
+    assert(webrtc_activity_is_hydrated());
+    webrtc_activity_finish_call(cid, 4200U, 200U, 10U, 20U, 200U, "ok", NULL, NULL, "finished after hydrate");
+
+    char tail_buf[4096];
+    uint32_t tail_lines = 0U;
+    size_t tail_len = webrtc_activity_peek_audit(tail_buf, sizeof(tail_buf) - 1U, &tail_lines);
+    assert(tail_len > 0U && tail_lines == 2U);
+    tail_buf[tail_len] = '\0';
+
+    char combined[8192];
+    assert(len_a + tail_len < sizeof(combined));
+    memcpy(combined, card_a_buf, len_a);
+    memcpy(combined + len_a, tail_buf, tail_len);
+    combined[len_a + tail_len] = '\0';
+    webrtc_activity_verify_jsonl(
+        combined, len_a + tail_len,
+        "0000000000000000000000000000000000000000000000000000000000000000", &st);
+    assert(st.chain_intact && st.verified_lines == 4U && st.first_seq == 1U && st.last_seq == 4U);
+}
+
 int main(void)
 {
     test_sha256_vectors();
@@ -912,6 +994,7 @@ int main(void)
     test_auth_denied_403_rate_limit_and_spoof_resistance();
     test_early_events_rechained_from_genesis_on_non_v2_hydrate();
     test_kvm_busy_preemption_and_daemon_exclusion();
+    test_sd_hotswap_and_in_flight_hydration();
     puts("webrtc_activity host tests: OK");
     return 0;
 }

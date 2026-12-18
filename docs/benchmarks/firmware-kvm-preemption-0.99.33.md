@@ -90,3 +90,34 @@ Instead of injecting HID or reflashing production `Alexandria`, we ran a non-des
 | `503` errors across KVM + widget storm | `0` | `0` KVM `503`, `0` storm `503`, `0` other errors | **PASS** |
 | Adversarial `5 Hz` `"activate": true` storm preemption | max `1 / 5s` (`<= 3 / 75`) | `72 / 75` (`96.0%`) shed (`X-KVM-Busy: 1`), `3 / 75` accepted | **PASS** |
 | KVM latencies during sustained dual load | responsive | RPC `p50 15.32 / p95 16.70 ms`, MCP `p50 21.48 / p95 26.30 ms`, 1080p shot `p50 77.99 / p95 105.33 ms` | **PASS** |
+
+## 5. Post-0.99.33 Drift and Preemption Contract Reconciliation
+
+Date: 2026-12-18
+
+### Matched Ethernet Footprint Drift (`6e2198e` to `cde7e6d`)
+
+Subsequent commits `#21` through `#24` added the physical dashboard deck (`jk_display/deck_v1`, 48 B NVS blob), expanded telemetry slots in external PSRAM from `3 x 732 B` to `7 x 736 B`, and added daemon poll filtering. Matched Ethernet builds comparing `6e2198e` (`0.99.33`) against `cde7e6d` measured:
+
+| Metric | `6e2198e` (`0.99.33`) | `cde7e6d` (`main`) | Delta |
+| --- | ---: | ---: | ---: |
+| Binary (`jetkvm-mini.bin`) | `4,720,768 B` | `4,747,776 B` | `+27,008 B` |
+| Free OTA slot (`6 MiB`) | `24.97%` | `24.54%` | `-0.43 pp` |
+| Embedded UI pack | `1,442,627 B` | `1,446,515 B` | `+3,888 B` |
+| External PSRAM `.ext_ram.bss` | `381,756 B` | `384,708 B` | `+2,952 B` |
+| Internal DIRAM used | `348,509 B` | `348,893 B` | `+384 B` |
+| URI slots used per full listener | `34/36` | `34/36` | `0` (`35/36` with diagnostic discard) |
+
+Commits `#26` (transient activity auto-switch), `#27` (WebUI audit console and deck validation), and the Wave B2 firmware hardening PR landed after `cde7e6d`. Current hardware latency, `503` incidence, and live heap minima on `HEAD` remain unmeasured until the next physical bench flash.
+
+### Preemption Timers and Switching Contract
+
+1. **Active interaction holdoff**: `WEBRTC_KVM_INTERACT_HOLDOFF_MS` in `components/webrtc_transport/webrtc_activity.h` is `3,500 ms` after the last KVM, MCP, or HID interaction, not `10 s` as stated in Section 3 prose. In-flight KVM calls, HID macros, virtual-media KVM I/O, and OTA updates independently hold `kvm_busy` true while active.
+2. **Retry hint and remote switch coalescing**: Deferred display pushes return `retryAfterMs: 5000` (`API_DISPLAY_STREAM_INTERVAL_MS`). During `kvm_busy`, rapid alternating remote `"activate": true` layout switches are now coalesced to at most one render per `5,000 ms` in both `api_http.c` and `jetkvm_screen_activity.c`, while local SW2/SW3 physical button presses remain immediate.
+3. **Deck NVS persistence gate**: `deck_spawn_save_worker_if_needed` defers NVS flash writes while either `kvm_busy` or `viewer_streaming` is active, skips NVS writes on `active_slot`-only cycling, and retries failed NVS writes with exponential backoff.
+
+### Historical Dataset Provenance Notes
+
+1. All 13 footprint rows in Section 1 reconcile against matched ELF builds.
+2. In Section 2, 25 of 30 latency pairs trace directly to `docs/benchmarks/firmware-kvm-preemption-0.99.33.json`, while 5 intermediate `0.99.32` cells lack raw JSON backing.
+3. A second post-change screenshot sample series recorded live/storm 1080p screenshot `p95` of `137.28 / 169.40 ms` versus `70.10 / 95.91 ms` in the selected series above.

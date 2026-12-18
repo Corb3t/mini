@@ -269,6 +269,90 @@ static void test_activity_auto_switch_and_transient_override(void)
     assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_MAC_MOSAIC);
 }
 
+static int s_mock_nvs_calls;
+static int s_mock_nvs_fail_remaining;
+static jetkvm_screen_deck_nvs_t s_mock_nvs_last;
+
+static int mock_nvs_writer(const jetkvm_screen_deck_nvs_t *rec)
+{
+    ++s_mock_nvs_calls;
+    if (s_mock_nvs_fail_remaining > 0) {
+        --s_mock_nvs_fail_remaining;
+        return -1;
+    }
+    s_mock_nvs_last = *rec;
+    return 0;
+}
+
+static void test_customized_immunity_and_nvs_retry_and_gates(void)
+{
+    jetkvm_screen_deck_reset_memory();
+    s_mock_nvs_calls = 0;
+    s_mock_nvs_fail_remaining = 0;
+    memset(&s_mock_nvs_last, 0, sizeof(s_mock_nvs_last));
+    jetkvm_screen_deck_set_test_nvs_writer(mock_nvs_writer);
+
+    jetkvm_screen_deck_update_t custom;
+    memset(&custom, 0, sizeof(custom));
+    custom.has_views = true;
+    custom.count = 2U;
+    custom.views[0] = JETKVM_DECK_VIEW_MAC_MOSAIC;
+    custom.views[1] = JETKVM_DECK_VIEW_MAC_PULSE;
+    custom.has_active_view = true;
+    custom.active_view = JETKVM_DECK_VIEW_MAC_MOSAIC;
+    jetkvm_screen_deck_snapshot_t snap;
+    assert(jetkvm_screen_deck_apply_update(&custom, NULL, &snap) == NULL);
+    assert(snap.customized);
+    assert(jetkvm_screen_deck_nvs_dirty_for_test());
+
+    jetkvm_screen_deck_set_viewer_streaming(true);
+    jetkvm_screen_deck_tick(10000ULL);
+    assert(s_mock_nvs_calls == 0);
+    assert(jetkvm_screen_deck_nvs_dirty_for_test());
+
+    jetkvm_screen_deck_set_viewer_streaming(false);
+    jetkvm_screen_deck_set_kvm_busy(true);
+    jetkvm_screen_deck_tick(15000ULL);
+    assert(s_mock_nvs_calls == 0);
+    assert(jetkvm_screen_deck_nvs_dirty_for_test());
+
+    jetkvm_screen_deck_set_kvm_busy(false);
+    s_mock_nvs_fail_remaining = 2;
+    jetkvm_screen_deck_tick(20000ULL);
+    assert(s_mock_nvs_calls == 1);
+    assert(jetkvm_screen_deck_nvs_dirty_for_test());
+
+    jetkvm_screen_deck_tick(22000ULL);
+    assert(s_mock_nvs_calls == 1);
+
+    jetkvm_screen_deck_tick(24000ULL);
+    assert(s_mock_nvs_calls == 2);
+    assert(jetkvm_screen_deck_nvs_dirty_for_test());
+
+    jetkvm_screen_deck_tick(31000ULL);
+    assert(s_mock_nvs_calls == 3);
+    assert(!jetkvm_screen_deck_nvs_dirty_for_test());
+    assert(s_mock_nvs_last.count == 2U);
+
+    uint32_t rev_before = snap.revision;
+    assert(!jetkvm_screen_deck_on_remote_native(JETKVM_BAMBU_FACE_BUILD_PLATE, true, true, false));
+    assert(!jetkvm_screen_deck_on_remote_desk_card(true, true, false));
+    jetkvm_screen_deck_get_snapshot(&snap);
+    assert(snap.count == 2U);
+    assert(snap.revision == rev_before);
+    assert(snap.active_view == JETKVM_DECK_VIEW_MAC_MOSAIC);
+    assert(!jetkvm_screen_deck_nvs_dirty_for_test());
+
+    assert(jetkvm_screen_deck_on_remote_native(JETKVM_MAC_FACE_PULSE, true, true, false));
+    assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_MAC_PULSE);
+    assert(!jetkvm_screen_deck_nvs_dirty_for_test());
+
+    assert(jetkvm_screen_deck_cycle_next() == JETKVM_DECK_VIEW_MAC_MOSAIC);
+    assert(!jetkvm_screen_deck_nvs_dirty_for_test());
+    assert(jetkvm_screen_deck_auto_advance() == JETKVM_DECK_VIEW_MAC_PULSE);
+    assert(!jetkvm_screen_deck_nvs_dirty_for_test());
+}
+
 int main(void)
 {
     test_nvs_crc_and_validation();
@@ -276,6 +360,7 @@ int main(void)
     test_update_and_min_one_guard();
     test_passive_push_and_kvm_busy_deferral();
     test_activity_auto_switch_and_transient_override();
+    test_customized_immunity_and_nvs_retry_and_gates();
     puts("On-device physical dashboard deck state machine & NVS validation: PASS");
     return 0;
 }
