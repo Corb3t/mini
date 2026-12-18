@@ -1,14 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import {
-  LuActivity,
-  LuArrowDown,
-  LuArrowUp,
-  LuHardDrive,
-  LuShieldCheck,
-} from "react-icons/lu";
+import { LuActivity, LuArrowDown, LuArrowUp, LuHardDrive, LuShieldCheck } from "react-icons/lu";
 
-import { cx } from "@/cva.config";
 import { useConnectionStatsStore } from "@/connection/store";
+import { cx } from "@/cva.config";
+import type { AuditEventRecord } from "@/utils/auditChain";
 import type {
   ActivityActorRollup,
   ActivityMinuteBucket,
@@ -17,7 +12,6 @@ import type {
 import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
 import { useAgentStore, useRTCStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
-import type { AuditEventRecord } from "@/utils/auditChain";
 
 const AuditConsoleModal = lazy(() => import("@components/AuditConsoleModal"));
 
@@ -205,7 +199,11 @@ export default function ActivityStatusBar() {
       if (!existing) {
         seen.set(key, ev);
       } else if ((ev.input && !existing.input) || (ev.inFlight && !existing.inFlight)) {
-        seen.set(key, { ...existing, input: existing.input || ev.input, inFlight: existing.inFlight || ev.inFlight });
+        seen.set(key, {
+          ...existing,
+          input: existing.input || ev.input,
+          inFlight: existing.inFlight || ev.inFlight,
+        });
       }
     }
     return [...seen.values()].sort((a, b) => {
@@ -222,9 +220,7 @@ export default function ActivityStatusBar() {
   const activeActorName = liveAgentActive
     ? liveAgent?.agent || liveAgent?.token || ""
     : primaryActive?.agent || primaryActive?.token || "";
-  const activeActorModel = liveAgentActive
-    ? liveAgent?.model || ""
-    : primaryActive?.model || "";
+  const activeActorModel = liveAgentActive ? liveAgent?.model || "" : primaryActive?.model || "";
   const hasActiveAgent = activeActorName.length > 0;
   const isControl = liveAgentActive
     ? controlling
@@ -287,14 +283,16 @@ export default function ActivityStatusBar() {
           )}
           {hasActiveAgent ? (
             distinctActiveAgents.length > 0 ? (
-              distinctActiveAgents.slice(0, viewerSource ? 2 : 3).map(ev => (
-                <ModelAgentIcon
-                  key={`${ev.agent}-${ev.model}-${ev.token}`}
-                  model={ev.model}
-                  agent={ev.agent || ev.token}
-                  className="h-3.5 w-3.5 shrink-0"
-                />
-              ))
+              distinctActiveAgents
+                .slice(0, viewerSource ? 2 : 3)
+                .map(ev => (
+                  <ModelAgentIcon
+                    key={`${ev.agent}-${ev.model}-${ev.token}`}
+                    model={ev.model}
+                    agent={ev.agent || ev.token}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                ))
             ) : (
               <ModelAgentIcon
                 model={activeActorModel}
@@ -438,7 +436,9 @@ export default function ActivityStatusBar() {
                 </span>
               </div>
             ) : (
-              <div className="mt-0.5 text-slate-500 dark:text-slate-400">No active browser session</div>
+              <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+                No active browser session
+              </div>
             )}
           </div>
 
@@ -495,11 +495,7 @@ export default function ActivityStatusBar() {
                       <span
                         className={cx(
                           "h-1.5 w-1.5 shrink-0 rounded-full",
-                          ev.active
-                            ? ev.input
-                              ? "bg-violet-500"
-                              : "bg-sky-500"
-                            : "bg-slate-400",
+                          ev.active ? (ev.input ? "bg-violet-500" : "bg-sky-500") : "bg-slate-400",
                         )}
                       />
                       <ModelAgentIcon
@@ -536,7 +532,9 @@ export default function ActivityStatusBar() {
               ))}
             </div>
           ) : (
-            <div className="mt-1 text-slate-500 dark:text-slate-400">No MCP or API activity yet</div>
+            <div className="mt-1 text-slate-500 dark:text-slate-400">
+              No MCP or API activity yet
+            </div>
           )}
           <button
             type="button"

@@ -84,6 +84,9 @@ apply_idf_patch(patches/esp-idf-6.0.2-lwip-raw-netif-state.patch)
 # The HTTP server's control socket on 127.0.0.1 carries function pointers; no
 # broadcast from the network may reach it.
 apply_idf_patch(patches/esp-idf-6.0.2-lwip-loopback-broadcast.patch)
+# The DHCP option hook's declaration names struct dhcp before lwIP declares it,
+# which fails to compile once CONFIG_LWIP_HOOK_DHCP_EXTRA_OPTION_CUSTOM is set.
+apply_idf_patch(patches/esp-idf-6.0.2-lwip-dhcp-option-hook-declaration.patch)
 # Backport from ESP-IDF release/v6.0: frees the CA subject copies that the
 # cross-signed bundle callback leaks on every TLS handshake.
 apply_idf_patch(patches/esp-idf-6.0.2-crt-bundle-cross-signed-leak.patch)
@@ -157,6 +160,14 @@ if(_jetkvm_project_ver_length GREATER 31)
 endif()
 project(jetkvm-mini)
 
+# The Wi-Fi image also carries the C5 firmware in each 6 MiB OTA slot.
+if(JETKVM_BOARD_VARIANT STREQUAL "wifi" AND CONFIG_COMPILER_OPTIMIZATION_PERF)
+    foreach(component lvgl__lvgl jetkvm_screen bt espressif__network_provisioning protocomm)
+        idf_component_get_property(_jetkvm_size_lib ${component} COMPONENT_LIB)
+        target_compile_options(${_jetkvm_size_lib} PRIVATE -Os)
+    endforeach()
+endif()
+
 # Recovery image for offset 0, merged from idf.py's flash_args. A custom
 # command rather than IDF's always-stale merge-bin target.
 idf_build_get_property(_jetkvm_python PYTHON)
@@ -180,6 +191,11 @@ add_custom_target(full-image ALL DEPENDS "${_jetkvm_full_image}")
 include(cmake/limit_cjson_depth.cmake)
 idf_component_get_property(_jetkvm_cjson_lib espressif__cjson COMPONENT_LIB)
 jetkvm_limit_cjson_depth(${_jetkvm_cjson_lib})
+
+# DHCP options 12 (host name) and 15 (domain name) in the parameter request
+# list: many servers send only the options that a client asks for.
+idf_component_get_property(_jetkvm_lwip_lib lwip COMPONENT_LIB)
+target_compile_definitions(${_jetkvm_lwip_lib} PRIVATE "DHCP_ADD_EXTRA_REQUEST_OPTIONS=,12,15")
 
 idf_component_get_property(_jetkvm_fatfs_lib fatfs COMPONENT_LIB)
 target_compile_definitions(${_jetkvm_fatfs_lib} PRIVATE

@@ -2,12 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { LuArrowDown, LuArrowUp, LuEyeOff, LuPlus } from "react-icons/lu";
 
 import { cx } from "@/cva.config";
-import { useRTCStore } from "@hooks/stores";
-import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
-import { NestedSettingsGroup } from "@components/NestedSettingsGroup";
-import { SelectMenuBasic } from "@components/SelectMenuBasic";
-import { SettingsItem } from "@components/SettingsItem";
-import { SettingsSectionHeader } from "@components/SettingsSectionHeader";
 import notifications from "@/notifications";
 import {
   createDeckWriter,
@@ -26,9 +20,15 @@ import {
   DisplayDeck,
   hiddenViewsByFamily,
 } from "@/utils/displayDeck";
+import { NestedSettingsGroup } from "@components/NestedSettingsGroup";
+import { SelectMenuBasic } from "@components/SelectMenuBasic";
+import { SettingsItem } from "@components/SettingsItem";
+import { SettingsSectionHeader } from "@components/SettingsSectionHeader";
+import { useRTCStore } from "@hooks/stores";
+import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 
 const ACTION_BTN_CLASS = cx(
-  "inline-flex min-h-[44px] md:min-h-[36px] shrink-0 items-center justify-center rounded-sm border px-3 text-[13px] font-medium",
+  "inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-sm border px-3 text-[13px] font-medium md:min-h-[36px]",
   "border-slate-800/30 bg-white text-black shadow-xs transition-colors",
   "hover:bg-blue-50/80 active:bg-blue-100/60",
   "dark:border-slate-300/20 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700",
@@ -38,7 +38,7 @@ const ACTION_BTN_CLASS = cx(
 );
 
 const ICON_BTN_CLASS = cx(
-  "inline-flex min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] items-center justify-center rounded-sm border",
+  "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm border md:min-h-[32px] md:min-w-[32px]",
   "border-slate-800/25 bg-white text-slate-800 shadow-2xs transition-colors",
   "hover:bg-blue-50/80 active:bg-blue-100/60",
   "dark:border-slate-300/20 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
@@ -48,7 +48,7 @@ const ICON_BTN_CLASS = cx(
 );
 
 const CHIP_BTN_CLASS = cx(
-  "inline-flex min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-0 items-center justify-center gap-x-1.5 rounded-sm border px-2.5 text-xs font-medium",
+  "inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-x-1.5 rounded-sm border px-2.5 text-xs font-medium md:min-h-[32px] md:min-w-0",
   "border-slate-800/25 bg-white text-slate-800 shadow-2xs transition-colors",
   "hover:bg-blue-50/80 active:bg-blue-100/60",
   "dark:border-slate-300/20 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
@@ -153,7 +153,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
           size="SM"
           label=""
           fullWidth
-          className="sm:min-w-[12rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+          className="shrink-0 sm:min-w-[12rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
           disabled={disconnected}
           value={deck.transientView ?? deck.activeView}
           options={[
@@ -334,7 +334,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.autoSwitch ? "on" : "off"}
                   options={[
@@ -342,9 +342,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                     { value: "off", label: "Off (manual only)" },
                   ]}
                   onChange={e => {
-                    writer.writeDeck(
-                      deckSetOptions(deck, { autoSwitch: e.target.value === "on" }),
-                    );
+                    writer.writeDeck(deckSetOptions(deck, { autoSwitch: e.target.value === "on" }));
                   }}
                 />
               </SettingsItem>
@@ -358,7 +356,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.portBar}
                   options={[
@@ -383,7 +381,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={String(deck.options.autoCycleSec)}
                   options={[
@@ -411,7 +409,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.traceScale}
                   options={[
@@ -437,7 +435,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  className="shrink-0 sm:min-w-[11rem] [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.contrast}
                   options={[

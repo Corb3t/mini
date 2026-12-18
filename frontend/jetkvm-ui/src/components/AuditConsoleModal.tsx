@@ -11,15 +11,15 @@ import {
 } from "react-icons/lu";
 
 import { cx } from "@/cva.config";
-import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
-import { useUiStore } from "@hooks/stores";
-import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 import {
   AuditEventRecord,
   eventsToCsv,
   triggerTextDownload,
   verifyEventsChainClient,
 } from "@/utils/auditChain";
+import { ModelAgentIcon, ViewerSourceIcon } from "@components/ModelAgentIcon";
+import { useUiStore } from "@hooks/stores";
+import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 
 export interface ActivityTotals {
   personSessions: number;
@@ -158,7 +158,10 @@ function DualSparkline({
       .join(" ");
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-14 w-full rounded-sm bg-slate-100 dark:bg-slate-800/70">
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      className="h-14 w-full rounded-sm bg-slate-100 dark:bg-slate-800/70"
+    >
       <path d={toPath(txValues)} fill="none" stroke="#10b981" strokeWidth="1.75" />
       <path d={toPath(rxValues)} fill="none" stroke="#38bdf8" strokeWidth="1.75" />
     </svg>
@@ -441,325 +444,327 @@ export default function AuditConsoleModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-        {rpcError && (
-          <div className="flex items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-50 px-4 py-2 text-[11px] text-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
-            <span className="flex items-center gap-x-1.5 font-medium">
-              <LuShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              {rpcError}
-            </span>
-            <button
-              type="button"
-              onClick={() => fetchLedger(0, false, true)}
-              disabled={loading}
-              className="shrink-0 cursor-pointer rounded-xs border border-rose-400/50 px-2 py-0.5 font-medium hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3 dark:hover:bg-rose-900/60"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-3 border-b border-slate-800/15 bg-slate-50/70 p-3 md:grid-cols-4 dark:border-slate-300/15 dark:bg-slate-950/40">
-          <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-              Person vs Agent Split
-            </div>
-            <div className="mt-1 flex items-baseline justify-between tabular-nums">
-              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                Person: {personTotal}
+          {rpcError && (
+            <div className="flex items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-50 px-4 py-2 text-[11px] text-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
+              <span className="flex items-center gap-x-1.5 font-medium">
+                <LuShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                {rpcError}
               </span>
-              <span className="font-semibold text-sky-700 dark:text-sky-400">
-                Agent: {agentTotal}
-              </span>
-            </div>
-            <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-sky-500/30">
-              <div className="bg-emerald-500" style={{ width: `${personPct}%` }} />
-            </div>
-            <div className="mt-1.5 flex justify-between text-[10px] text-slate-600 dark:text-slate-400">
-              <span>Takeovers: {totals?.personControlTakes ?? 0}</span>
-              <span>
-                View {totals?.agentViewCalls ?? 0} · Input {totals?.agentInputCalls ?? 0}
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="mb-1 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                Traffic ({seriesMode})
-              </span>
-              <div className="flex gap-x-1 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setSeriesMode("60s")}
-                  className={cx(
-                    "cursor-pointer rounded-xs px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11",
-                    seriesMode === "60s" && "bg-slate-200 font-semibold dark:bg-slate-700",
-                  )}
-                >
-                  60s
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSeriesMode("60m")}
-                  className={cx(
-                    "cursor-pointer rounded-xs px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11",
-                    seriesMode === "60m" && "bg-slate-200 font-semibold dark:bg-slate-700",
-                  )}
-                >
-                  60m
-                </button>
-              </div>
-            </div>
-            <DualSparkline txValues={txVals} rxValues={rxVals} />
-            <div className="mt-1 flex justify-between text-[10px] tabular-nums text-slate-600 dark:text-slate-400">
-              <span className="inline-flex items-center gap-x-0.5 text-emerald-700 dark:text-emerald-400">
-                <LuArrowUp className="h-2.5 w-2.5" />
-                {fmtRate(network?.txBps ?? 0)}
-              </span>
-              <span className="inline-flex items-center gap-x-0.5 text-sky-700 dark:text-sky-400">
-                <LuArrowDown className="h-2.5 w-2.5" />
-                {fmtRate(network?.rxBps ?? 0)}
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-              Model & Actor Rollups
-            </div>
-            <div className="mt-1 max-h-20 space-y-1 overflow-y-auto pr-0.5">
-              {actors.length > 0 ? (
-                actors.slice(0, 4).map(a => (
-                  <div
-                    key={`${a.actorType}-${a.agent}-${a.model}-${a.token}`}
-                    className="flex items-center justify-between gap-x-1.5 text-[11px] tabular-nums"
-                  >
-                    <span className="flex min-w-0 items-center gap-x-1">
-                      {a.actorType === "person" ? (
-                        <ViewerSourceIcon source={a.source} className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <ModelAgentIcon
-                          model={a.model}
-                          agent={a.agent}
-                          className="h-3.5 w-3.5 shrink-0"
-                        />
-                      )}
-                      <span className="truncate font-medium">{a.model || a.agent}</span>
-                    </span>
-                    <span className="shrink-0 text-[10px] text-slate-600 dark:text-slate-400">
-                      {a.calls}x · {fmtBytes(a.reqBytes + a.respBytes)}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <div className="text-[11px] text-slate-600 dark:text-slate-400">No rollups yet</div>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-md border border-slate-800/10 bg-white p-2.5 tabular-nums dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-              Security & MicroSD Health
-            </div>
-            <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px]">
-              <span className="text-slate-600 dark:text-slate-400">Denied (401/403)</span>
-              <span className="text-right font-semibold text-rose-700 dark:text-rose-400">
-                {totals?.deniedCalls ?? 0}
-              </span>
-              <span className="text-slate-600 dark:text-slate-400">Busy (503)</span>
-              <span className="text-right font-medium text-amber-700 dark:text-amber-400">
-                {totals?.busyCalls ?? 0}
-              </span>
-              <span className="text-slate-600 dark:text-slate-400">Dropped Lines</span>
-              <span className="text-right font-medium">{totals?.droppedAuditLines ?? 0}</span>
-              <span className="text-slate-600 dark:text-slate-400">MicroSD Ledger</span>
-              <span className="text-right font-medium">
-                {fmtBytes(ledger?.chain.fileBytes)} ({ledger?.chain.segments ?? 0} seg)
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/15 px-4 py-2 dark:border-slate-300/15">
-          <div className="flex flex-wrap items-center gap-1">
-            {(["all", "person", "agent", "system"] as const).map(val => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setActorFilter(val)}
-                className={cx(
-                  "cursor-pointer rounded-xs px-2 py-0.5 capitalize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
-                  actorFilter === val
-                    ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
-                )}
-              >
-                {val}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {(["all", "ok", "denied", "busy", "error"] as const).map(val => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setOutcomeFilter(val)}
-                className={cx(
-                  "cursor-pointer rounded-xs px-2 py-0.5 uppercase focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
-                  outcomeFilter === val
-                    ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
-                )}
-              >
-                {val}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {(["all", "input", "view"] as const).map(val => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setModeFilter(val)}
-                className={cx(
-                  "cursor-pointer rounded-xs px-2 py-0.5 capitalize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
-                  modeFilter === val
-                    ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
-                )}
-              >
-                {val}
-              </button>
-            ))}
-          </div>
-          <div className="relative ml-auto min-w-[180px] flex-1 sm:max-w-xs">
-            <LuSearch className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
-            <input
-              type="text"
-              aria-label="Filter audit events"
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="Filter model, agent, peer, tool..."
-              className="w-full rounded-xs border border-slate-300 bg-white py-1 pr-2 pl-7 text-xs placeholder:text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 dark:border-slate-700 dark:bg-slate-950 dark:placeholder:text-slate-400"
-            />
-          </div>
-        </div>
-
-        <div className="overflow-x-auto px-4 py-2">
-          <table className="w-full border-collapse text-left text-[11px]">
-            <thead>
-              <tr className="border-b border-slate-800/15 text-slate-500 dark:border-slate-300/15 dark:text-slate-400">
-                <th className="py-1.5 pr-2 font-medium">#</th>
-                <th className="py-1.5 pr-2 font-medium">Time</th>
-                <th className="py-1.5 pr-2 font-medium">Actor / Model</th>
-                <th className="py-1.5 pr-2 font-medium">Action & Target</th>
-                <th className="py-1.5 pr-2 font-medium">Source / Peer</th>
-                <th className="py-1.5 pr-2 font-medium">Status</th>
-                <th className="py-1.5 text-right font-medium">Latency / Bytes</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/10 tabular-nums dark:divide-slate-300/10">
-              {events.map(ev => {
-                const isExpanded = expandedSeq === ev.seq;
-                const outcome = ev.outcome || "ok";
-                return (
-                  <tr
-                    key={`${ev.seq}-${ev.unixSec}-${ev.action}`}
-                    onClick={() => setExpandedSeq(isExpanded ? null : ev.seq)}
-                    className="cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
-                  >
-                    <td className="py-1.5 pr-2 align-top font-mono text-slate-500">{ev.seq}</td>
-                    <td className="py-1.5 pr-2 align-top whitespace-nowrap text-slate-500">
-                      {fmtTime(ev.unixSec)}
-                    </td>
-                    <td className="py-1.5 pr-2 align-top">
-                      <div className="flex items-center gap-x-1.5">
-                        {ev.actorType === "person" ? (
-                          <ViewerSourceIcon source={ev.source} className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <ModelAgentIcon
-                            model={ev.model}
-                            agent={ev.agent || ev.token}
-                            className="h-3.5 w-3.5 shrink-0"
-                          />
-                        )}
-                        <span className="font-semibold">{ev.agent || ev.token || "System"}</span>
-                        {ev.model && (
-                          <span className="inline-flex items-center gap-x-1 rounded-xs bg-slate-200 px-1 text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
-                            <ModelAgentIcon model={ev.model} className="h-3 w-3 shrink-0" />
-                            <span>{ev.model}</span>
-                          </span>
-                        )}
-                      </div>
-                      {isExpanded && ev.hash && (
-                        <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                          <div>prev: {ev.prevHash}</div>
-                          <div>hash: {ev.hash}</div>
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-1.5 pr-2 align-top">
-                      <div className="font-medium">{ev.action}</div>
-                      {(ev.tool || ev.target) && (
-                        <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                          {ev.tool}
-                          {ev.target ? ` · ${ev.target}` : ""}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-1.5 pr-2 align-top whitespace-nowrap">
-                      <span className="uppercase">{ev.source || "-"}</span>
-                      {ev.peer ? (
-                        <span className="ml-1 font-mono text-slate-500 dark:text-slate-400">
-                          {ev.peer}
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="py-1.5 pr-2 align-top whitespace-nowrap">
-                      <span
-                        className={cx(
-                          "rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase",
-                          outcome === "ok"
-                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
-                            : outcome === "denied"
-                              ? "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200"
-                              : outcome === "busy"
-                                ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
-                                : "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200",
-                        )}
-                      >
-                        {ev.status ?? 200} {outcome}
-                      </span>
-                    </td>
-                    <td className="py-1.5 text-right align-top whitespace-nowrap text-slate-600 dark:text-slate-300">
-                      {ev.durMs ? `${ev.durMs}ms` : "-"} · ↑{fmtBytes(ev.respBytes)} ↓
-                      {fmtBytes(ev.reqBytes)}
-                    </td>
-                  </tr>
-                );
-              })}
-              {events.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500 dark:text-slate-400">
-                    No matching audit records
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-          {ledger?.hasMore && (
-            <div className="mt-3 flex justify-center">
               <button
                 type="button"
+                onClick={() => fetchLedger(0, false, true)}
                 disabled={loading}
-                onClick={() => fetchLedger(ledger.nextBeforeSeq, true)}
-                className="cursor-pointer rounded-xs border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 dark:border-slate-700 dark:hover:bg-slate-800"
+                className="shrink-0 cursor-pointer rounded-xs border border-rose-400/50 px-2 py-0.5 font-medium hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3 dark:hover:bg-rose-900/60"
               >
-                Load older from MicroSD
+                Retry
               </button>
             </div>
           )}
-        </div>
+
+          <div className="grid grid-cols-1 gap-3 border-b border-slate-800/15 bg-slate-50/70 p-3 md:grid-cols-4 dark:border-slate-300/15 dark:bg-slate-950/40">
+            <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
+              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                Person vs Agent Split
+              </div>
+              <div className="mt-1 flex items-baseline justify-between tabular-nums">
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Person: {personTotal}
+                </span>
+                <span className="font-semibold text-sky-700 dark:text-sky-400">
+                  Agent: {agentTotal}
+                </span>
+              </div>
+              <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-sky-500/30">
+                <div className="bg-emerald-500" style={{ width: `${personPct}%` }} />
+              </div>
+              <div className="mt-1.5 flex justify-between text-[10px] text-slate-600 dark:text-slate-400">
+                <span>Takeovers: {totals?.personControlTakes ?? 0}</span>
+                <span>
+                  View {totals?.agentViewCalls ?? 0} · Input {totals?.agentInputCalls ?? 0}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Traffic ({seriesMode})
+                </span>
+                <div className="flex gap-x-1 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setSeriesMode("60s")}
+                    className={cx(
+                      "cursor-pointer rounded-xs px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11",
+                      seriesMode === "60s" && "bg-slate-200 font-semibold dark:bg-slate-700",
+                    )}
+                  >
+                    60s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSeriesMode("60m")}
+                    className={cx(
+                      "cursor-pointer rounded-xs px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11",
+                      seriesMode === "60m" && "bg-slate-200 font-semibold dark:bg-slate-700",
+                    )}
+                  >
+                    60m
+                  </button>
+                </div>
+              </div>
+              <DualSparkline txValues={txVals} rxValues={rxVals} />
+              <div className="mt-1 flex justify-between text-[10px] text-slate-600 tabular-nums dark:text-slate-400">
+                <span className="inline-flex items-center gap-x-0.5 text-emerald-700 dark:text-emerald-400">
+                  <LuArrowUp className="h-2.5 w-2.5" />
+                  {fmtRate(network?.txBps ?? 0)}
+                </span>
+                <span className="inline-flex items-center gap-x-0.5 text-sky-700 dark:text-sky-400">
+                  <LuArrowDown className="h-2.5 w-2.5" />
+                  {fmtRate(network?.rxBps ?? 0)}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
+              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                Model & Actor Rollups
+              </div>
+              <div className="mt-1 max-h-20 space-y-1 overflow-y-auto pr-0.5">
+                {actors.length > 0 ? (
+                  actors.slice(0, 4).map(a => (
+                    <div
+                      key={`${a.actorType}-${a.agent}-${a.model}-${a.token}`}
+                      className="flex items-center justify-between gap-x-1.5 text-[11px] tabular-nums"
+                    >
+                      <span className="flex min-w-0 items-center gap-x-1">
+                        {a.actorType === "person" ? (
+                          <ViewerSourceIcon source={a.source} className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <ModelAgentIcon
+                            model={a.model}
+                            agent={a.agent}
+                            className="h-3.5 w-3.5 shrink-0"
+                          />
+                        )}
+                        <span className="truncate font-medium">{a.model || a.agent}</span>
+                      </span>
+                      <span className="shrink-0 text-[10px] text-slate-600 dark:text-slate-400">
+                        {a.calls}x · {fmtBytes(a.reqBytes + a.respBytes)}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                    No rollups yet
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-slate-800/10 bg-white p-2.5 tabular-nums dark:border-slate-300/10 dark:bg-slate-900">
+              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                Security & MicroSD Health
+              </div>
+              <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px]">
+                <span className="text-slate-600 dark:text-slate-400">Denied (401/403)</span>
+                <span className="text-right font-semibold text-rose-700 dark:text-rose-400">
+                  {totals?.deniedCalls ?? 0}
+                </span>
+                <span className="text-slate-600 dark:text-slate-400">Busy (503)</span>
+                <span className="text-right font-medium text-amber-700 dark:text-amber-400">
+                  {totals?.busyCalls ?? 0}
+                </span>
+                <span className="text-slate-600 dark:text-slate-400">Dropped Lines</span>
+                <span className="text-right font-medium">{totals?.droppedAuditLines ?? 0}</span>
+                <span className="text-slate-600 dark:text-slate-400">MicroSD Ledger</span>
+                <span className="text-right font-medium">
+                  {fmtBytes(ledger?.chain.fileBytes)} ({ledger?.chain.segments ?? 0} seg)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/15 px-4 py-2 dark:border-slate-300/15">
+            <div className="flex flex-wrap items-center gap-1">
+              {(["all", "person", "agent", "system"] as const).map(val => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setActorFilter(val)}
+                  className={cx(
+                    "cursor-pointer rounded-xs px-2 py-0.5 capitalize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
+                    actorFilter === val
+                      ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
+                  )}
+                >
+                  {val}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(["all", "ok", "denied", "busy", "error"] as const).map(val => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setOutcomeFilter(val)}
+                  className={cx(
+                    "cursor-pointer rounded-xs px-2 py-0.5 uppercase focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
+                    outcomeFilter === val
+                      ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
+                  )}
+                >
+                  {val}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(["all", "input", "view"] as const).map(val => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setModeFilter(val)}
+                  className={cx(
+                    "cursor-pointer rounded-xs px-2 py-0.5 capitalize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
+                    modeFilter === val
+                      ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
+                  )}
+                >
+                  {val}
+                </button>
+              ))}
+            </div>
+            <div className="relative ml-auto min-w-[180px] flex-1 sm:max-w-xs">
+              <LuSearch className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
+              <input
+                type="text"
+                aria-label="Filter audit events"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="Filter model, agent, peer, tool..."
+                className="w-full rounded-xs border border-slate-300 bg-white py-1 pr-2 pl-7 text-xs placeholder:text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 dark:border-slate-700 dark:bg-slate-950 dark:placeholder:text-slate-400"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto px-4 py-2">
+            <table className="w-full border-collapse text-left text-[11px]">
+              <thead>
+                <tr className="border-b border-slate-800/15 text-slate-500 dark:border-slate-300/15 dark:text-slate-400">
+                  <th className="py-1.5 pr-2 font-medium">#</th>
+                  <th className="py-1.5 pr-2 font-medium">Time</th>
+                  <th className="py-1.5 pr-2 font-medium">Actor / Model</th>
+                  <th className="py-1.5 pr-2 font-medium">Action & Target</th>
+                  <th className="py-1.5 pr-2 font-medium">Source / Peer</th>
+                  <th className="py-1.5 pr-2 font-medium">Status</th>
+                  <th className="py-1.5 text-right font-medium">Latency / Bytes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/10 tabular-nums dark:divide-slate-300/10">
+                {events.map(ev => {
+                  const isExpanded = expandedSeq === ev.seq;
+                  const outcome = ev.outcome || "ok";
+                  return (
+                    <tr
+                      key={`${ev.seq}-${ev.unixSec}-${ev.action}`}
+                      onClick={() => setExpandedSeq(isExpanded ? null : ev.seq)}
+                      className="cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
+                    >
+                      <td className="py-1.5 pr-2 align-top font-mono text-slate-500">{ev.seq}</td>
+                      <td className="py-1.5 pr-2 align-top whitespace-nowrap text-slate-500">
+                        {fmtTime(ev.unixSec)}
+                      </td>
+                      <td className="py-1.5 pr-2 align-top">
+                        <div className="flex items-center gap-x-1.5">
+                          {ev.actorType === "person" ? (
+                            <ViewerSourceIcon source={ev.source} className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ModelAgentIcon
+                              model={ev.model}
+                              agent={ev.agent || ev.token}
+                              className="h-3.5 w-3.5 shrink-0"
+                            />
+                          )}
+                          <span className="font-semibold">{ev.agent || ev.token || "System"}</span>
+                          {ev.model && (
+                            <span className="inline-flex items-center gap-x-1 rounded-xs bg-slate-200 px-1 text-[10px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                              <ModelAgentIcon model={ev.model} className="h-3 w-3 shrink-0" />
+                              <span>{ev.model}</span>
+                            </span>
+                          )}
+                        </div>
+                        {isExpanded && ev.hash && (
+                          <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            <div>prev: {ev.prevHash}</div>
+                            <div>hash: {ev.hash}</div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-1.5 pr-2 align-top">
+                        <div className="font-medium">{ev.action}</div>
+                        {(ev.tool || ev.target) && (
+                          <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            {ev.tool}
+                            {ev.target ? ` · ${ev.target}` : ""}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-1.5 pr-2 align-top whitespace-nowrap">
+                        <span className="uppercase">{ev.source || "-"}</span>
+                        {ev.peer ? (
+                          <span className="ml-1 font-mono text-slate-500 dark:text-slate-400">
+                            {ev.peer}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="py-1.5 pr-2 align-top whitespace-nowrap">
+                        <span
+                          className={cx(
+                            "rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase",
+                            outcome === "ok"
+                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
+                              : outcome === "denied"
+                                ? "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200"
+                                : outcome === "busy"
+                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+                                  : "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200",
+                          )}
+                        >
+                          {ev.status ?? 200} {outcome}
+                        </span>
+                      </td>
+                      <td className="py-1.5 text-right align-top whitespace-nowrap text-slate-600 dark:text-slate-300">
+                        {ev.durMs ? `${ev.durMs}ms` : "-"} · ↑{fmtBytes(ev.respBytes)} ↓
+                        {fmtBytes(ev.reqBytes)}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {events.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                      No matching audit records
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            {ledger?.hasMore && (
+              <div className="mt-3 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => fetchLedger(ledger.nextBeforeSeq, true)}
+                  className="cursor-pointer rounded-xs border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  Load older from MicroSD
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

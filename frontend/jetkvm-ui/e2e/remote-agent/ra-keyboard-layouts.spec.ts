@@ -1,11 +1,7 @@
-import {
-  captureHardwareState,
-  configureTestUSB,
-  restoreHardwareState,
-  type HardwareState,
-} from "../helpers/hardware-state";
 import { readdirSync } from "node:fs";
+
 import { test, expect, type Page } from "@playwright/test";
+
 import {
   callJsonRpc,
   closePasteModal,
@@ -16,6 +12,12 @@ import {
   startPaste,
   waitForWebRTCReady,
 } from "../helpers";
+import {
+  captureHardwareState,
+  configureTestUSB,
+  restoreHardwareState,
+  type HardwareState,
+} from "../helpers/hardware-state";
 import { KEY, createRemoteAgent, skipWithoutRemoteHost } from "./remote-agent";
 
 const agent = createRemoteAgent();
@@ -150,7 +152,7 @@ test("paste marks characters the layout cannot type", async () => {
 test("the virtual keyboard shows the layout and types its keys", async () => {
   test.setTimeout(60_000);
   await selectLayout("de-DE");
-  await page.getByRole("button", { name: "Virtual Keyboard" }).first().click();
+  await page.getByRole("button", { name: "Virtual keyboard" }).first().click();
 
   await expect(virtualKey("KeyY")).toHaveAttribute("aria-label", "z");
   await expect(virtualKey("IntlBackslash")).toBeVisible();
@@ -167,7 +169,7 @@ test("the virtual keyboard shows the layout and types its keys", async () => {
   await expect(virtualKey("KeyY")).toHaveAttribute("aria-label", "z");
 
   await selectLayout("en-US");
-  await page.getByRole("button", { name: "Virtual Keyboard" }).first().click();
+  await page.getByRole("button", { name: "Virtual keyboard" }).first().click();
   await expect(virtualKey("IntlBackslash")).toHaveCount(0);
   await expect(virtualKey("KeyY")).toHaveAttribute("aria-label", "y");
 });

@@ -210,11 +210,7 @@ export function ModelAgentIcon({
             strokeWidth="1.2"
           />
         )}
-        <g
-          fill="none"
-          stroke={monochrome ? "currentColor" : `url(#${fgId})`}
-          strokeWidth="1.65"
-        >
+        <g fill="none" stroke={monochrome ? "currentColor" : `url(#${fgId})`} strokeWidth="1.65">
           <circle cx="12" cy="8.7" r="3.2" />
           <circle cx="14.9" cy="10.3" r="3.2" />
           <circle cx="14.9" cy="13.7" r="3.2" />
