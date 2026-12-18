@@ -1,15 +1,15 @@
-import { useEffect, useRef } from "react";
 import { CommandIcon } from "@solar-icons/react/linear/command";
 import { motion } from "framer-motion";
+import { useEffect, useRef } from "react";
 
-import { useHidStore, useMacrosStore } from "@hooks/stores";
-import useKeyboard from "@hooks/useKeyboard";
-import usePhoneLayout from "@hooks/usePhoneLayout";
-import { useJsonRpc } from "@hooks/useJsonRpc";
+import { cx } from "@/cva.config";
 import { Button } from "@components/Button";
 import Container from "@components/Container";
 import ScrollFade from "@components/ScrollFade";
-import { cx } from "@/cva.config";
+import { useHidStore, useMacrosStore } from "@hooks/stores";
+import { useJsonRpc } from "@hooks/useJsonRpc";
+import useKeyboard from "@hooks/useKeyboard";
+import usePhoneLayout from "@hooks/usePhoneLayout";
 
 type ExecuteMacro = ReturnType<typeof useKeyboard>["executeMacro"];
 
