@@ -65,7 +65,7 @@ _OWN_READ_METHODS = {
     "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
     "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
     "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
-    "getLocalAccess", "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+    "getLocalAccess", "getTailscaleOnlyAccess", "getDeviceCapabilities", "getForce1080p60Capture", "getOsServicesSettings",
     "listStorageFiles", "getStorageMount", "screenshot", "display_card",
 }
 
@@ -625,8 +625,7 @@ CATEGORY_RPC_READS: dict[str, tuple[str, ...]] = {
         "getTailscaleStatus",
         "getTailscaleConfig",
         "getTailscaleControlURL",
-        "getLocalAccess",
-        "getTailscaleOnlyAccess",
+        "getDeviceCapabilities",
     ),
     "mqtt": (
         "getMqttStatus",
@@ -811,6 +810,7 @@ class JetKVMDeviceSession:
         self._net_rx_bps: int | None = None
         self._supports_device_health: bool | None = None
         self._supports_activity_state: bool | None = None
+        self._supports_tailscale_only_rpc: bool | None = None
         self._last_meta_refresh = 0.0
         self._widget_busy_until = 0.0
         self._last_no_signal_wake_at = 0.0
@@ -871,6 +871,7 @@ class JetKVMDeviceSession:
         self._net_rx_bps = None
         self._supports_device_health = None
         self._supports_activity_state = None
+        self._supports_tailscale_only_rpc = None
         self._last_meta_refresh = 0.0
 
     def _http_request(
@@ -1279,6 +1280,7 @@ class JetKVMDeviceSession:
                         if fw != self._firmware:
                             self._supports_device_health = None
                             self._supports_activity_state = None
+                            self._supports_tailscale_only_rpc = None
                         self._firmware = fw
                         self._sku = ver_val.get("sku")
                 if self._device_id is None:
@@ -1350,13 +1352,16 @@ class JetKVMDeviceSession:
                     ok_dbg, dbg_val, _ = self._call_rpc_unlocked("getUsbDebuggingState", token)
                     if ok_dbg and isinstance(dbg_val, dict):
                         self._usb_debugging = bool(dbg_val.get("active", dbg_val.get("enabled", False)))
-                    ok_la, la_val, _ = self._call_rpc_unlocked("getLocalAccess", token)
-                    if ok_la and isinstance(la_val, dict) and isinstance(la_val.get("enabled"), bool):
-                        self._tailscale_only = not la_val["enabled"]
-                    else:
+                    if self._supports_tailscale_only_rpc is None:
+                        ok_cap, cap_val, _ = self._call_rpc_unlocked("getDeviceCapabilities", token)
+                        if ok_cap:
+                            self._supports_tailscale_only_rpc = isinstance(cap_val, list) and "tailscale_only" in cap_val
+                    if self._supports_tailscale_only_rpc is True:
                         ok_ts, ts_val, _ = self._call_rpc_unlocked("getTailscaleOnlyAccess", token)
                         if ok_ts and isinstance(ts_val, dict):
                             self._tailscale_only = bool(ts_val.get("enabled", False))
+                    else:
+                        self._tailscale_only = False
                     ok_os, os_val, _ = self._call_rpc_unlocked("getOsServicesSettings", token)
                     if ok_os and isinstance(os_val, dict):
                         self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
@@ -1888,6 +1893,17 @@ class JetKVMDeviceSession:
                     self._sync_cached_from_rpc_unlocked(method, val)
                 elif err:
                     errors[method] = str(err.get("message") or "Failed")
+            if (
+                category == "tailscale"
+                and isinstance(values.get("getDeviceCapabilities"), list)
+                and "tailscale_only" in values["getDeviceCapabilities"]
+            ):
+                ok_ts, ts_val, ts_err = self._call_rpc_unlocked("getTailscaleOnlyAccess", token)
+                if ok_ts:
+                    values["getTailscaleOnlyAccess"] = sanitize_rpc_value("getTailscaleOnlyAccess", ts_val)
+                    self._sync_cached_from_rpc_unlocked("getTailscaleOnlyAccess", ts_val)
+                elif ts_err:
+                    errors["getTailscaleOnlyAccess"] = str(ts_err.get("message") or "Failed")
             return {"category": category, "values": values, "errors": errors}
 
     def _sync_cached_from_rpc_unlocked(self, method: str, val: object) -> None:
@@ -4468,6 +4484,7 @@ def run_self_test() -> None:
                     },
                     "getAuditLedger": {"chain": {"cardAvailable": True, "chainIntact": True, "verifiedLines": 12}, "events": []},
                     "getLocalVersion": {"appVersion": "0.5.25", "sku": "jetkvm-mini-wireless"},
+                    "getDeviceCapabilities": ["tailscale_only"],
                     "getDeviceID": "mini-01",
                     "getKeyboardLayout": "en-US",
                     "getJigglerState": False,

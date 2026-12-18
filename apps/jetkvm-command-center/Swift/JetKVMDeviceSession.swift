@@ -79,6 +79,7 @@ actor JetKVMDeviceSession {
 
     private var supportsDeviceHealth: Bool?
     private var supportsActivityState: Bool?
+    private var supportsTailscaleOnlyRpc: Bool?
 
     init(host: String, explicitBaseURL: URL?) {
         self.host = host
@@ -180,6 +181,7 @@ actor JetKVMDeviceSession {
         lastMediaRefresh = .distantPast
         supportsDeviceHealth = nil
         supportsActivityState = nil
+        supportsTailscaleOnlyRpc = nil
     }
 
     private func performPollLocked(deviceName: String, token: String, includeScreenshot: Bool, forceMetadata: Bool) async -> LiveDevicePollSnapshot {
@@ -293,7 +295,7 @@ actor JetKVMDeviceSession {
                         "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
                         "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                         "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
-                        "getLocalAccess", "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+                        "getLocalAccess", "getTailscaleOnlyAccess", "getDeviceCapabilities", "getForce1080p60Capture", "getOsServicesSettings",
                         "listStorageFiles", "getStorageMount", "screenshot", "display_card"
                     ]
                     let agentsArr = (aDict["agents"] as? [[String: Any]]) ?? []
@@ -469,6 +471,7 @@ actor JetKVMDeviceSession {
                 if fw != cachedFirmware {
                     supportsDeviceHealth = nil
                     supportsActivityState = nil
+                    supportsTailscaleOnlyRpc = nil
                 }
                 cachedFirmware = fw
                 cachedSKU = dict["sku"] as? String
@@ -505,7 +508,7 @@ actor JetKVMDeviceSession {
                             "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
                             "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                             "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
-                            "getLocalAccess", "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+                            "getLocalAccess", "getTailscaleOnlyAccess", "getDeviceCapabilities", "getForce1080p60Capture", "getOsServicesSettings",
                             "listStorageFiles", "getStorageMount", "screenshot", "display_card"
                         ]
                         cachedAuditEvents = evArr.compactMap { ev in
@@ -613,13 +616,19 @@ actor JetKVMDeviceSession {
                    let dDict = dbgVal as? [String: Any] {
                     cachedUsbDebuggingActive = (dDict["active"] as? Bool) ?? ((dDict["enabled"] as? Bool) ?? false)
                 }
-                if case .success(let laVal) = await callRPC(method: "getLocalAccess", params: nil, token: token),
-                   let laDict = laVal as? [String: Any],
-                   let enabled = laDict["enabled"] as? Bool {
-                    cachedTailscaleOnly = !enabled
-                } else if case .success(let tsVal) = await callRPC(method: "getTailscaleOnlyAccess", params: nil, token: token),
-                          let tDict = tsVal as? [String: Any] {
-                    cachedTailscaleOnly = (tDict["enabled"] as? Bool) ?? false
+                if supportsTailscaleOnlyRpc == nil {
+                    if case .success(let capsVal) = await callRPC(method: "getDeviceCapabilities", params: nil, token: token),
+                       let caps = capsVal as? [String] {
+                        supportsTailscaleOnlyRpc = caps.contains("tailscale_only")
+                    }
+                }
+                if supportsTailscaleOnlyRpc == true {
+                    if case .success(let tsVal) = await callRPC(method: "getTailscaleOnlyAccess", params: nil, token: token),
+                       let tDict = tsVal as? [String: Any] {
+                        cachedTailscaleOnly = (tDict["enabled"] as? Bool) ?? false
+                    }
+                } else {
+                    cachedTailscaleOnly = false
                 }
                 if case .success(let f60Val) = await callRPC(method: "getForce1080p60Capture", params: nil, token: token),
                    let f60Dict = f60Val as? [String: Any] {
@@ -968,7 +977,7 @@ actor JetKVMDeviceSession {
         "os-services": ["getVideoState", "getOsServicesSettings", "getStorageState"],
         "hardware": ["getDisplayRotation", "getBacklightSettings", "getDisplaySchedule", "getDisplayScheduleTimezones", "getUsbEmulationState", "getUsbDevices", "getUsbConfig", "getWakeOnLanDevices", "getActiveExtension", "getATXState", "getDCPowerState", "getSerialSettings"],
         "network": ["getNetworkState", "getNetworkSettings", "getMacAddressSettings", "getWifiSettings", "getWifiAccessPoint"],
-        "tailscale": ["getTailscaleStatus", "getTailscaleConfig", "getTailscaleControlURL", "getLocalAccess", "getTailscaleOnlyAccess"],
+        "tailscale": ["getTailscaleStatus", "getTailscaleConfig", "getTailscaleControlURL", "getDeviceCapabilities"],
         "mqtt": ["getMqttStatus", "getMqttSettings"],
         "access": ["getTLSState", "getExtraHostnames", "getLocalAuthSessionTimeout", "getCloudState"],
         "advanced": ["getDevChannelState", "getUpdateApiUrl", "getUsbEmulationState", "getUsbDebuggingState", "getVideoLogStatus", "getDevModeState", "getSSHKeyState", "getLocalLoopbackOnly", "getDefaultLogLevel"]
@@ -1160,6 +1169,16 @@ actor JetKVMDeviceSession {
                     values[method] = Self.sanitizeRPCValue(method: method, value: val)
                 case .failure(let err):
                     errors[method] = err.userMessage
+                }
+            }
+            if category == "tailscale",
+               let caps = values["getDeviceCapabilities"] as? [String],
+               caps.contains("tailscale_only") {
+                switch await callRPC(method: "getTailscaleOnlyAccess", params: nil, token: token, allowBusyRetry: true) {
+                case .success(let val):
+                    values["getTailscaleOnlyAccess"] = Self.sanitizeRPCValue(method: "getTailscaleOnlyAccess", value: val)
+                case .failure(let err):
+                    errors["getTailscaleOnlyAccess"] = err.userMessage
                 }
             }
             return ["category": category, "values": values, "errors": errors]
