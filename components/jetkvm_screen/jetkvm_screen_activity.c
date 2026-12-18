@@ -185,6 +185,8 @@ static bool s_hw_network = true;
 static uint32_t s_port_bar_last_key = UINT32_MAX;
 static uint8_t s_local_mcp_hist[JETKVM_MAC_HIST_LEN];
 static uint8_t s_local_mcp_hist_len;
+static bool s_local_layout_switch;
+static int64_t s_last_busy_remote_switch_sec = INT64_MIN / 2;
 
 static int native_family_idx(uint8_t layout)
 {
@@ -261,7 +263,7 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
     s_family_cards[fi] = *telemetry;
     s_family_has_data[fi] = true;
     s_family_dirty[fi] = true;
-    s_family_updated_sec[fi] = desk_now_sec();
+    s_family_updated_sec[fi] = desk_now_sec() - (int64_t)telemetry->age_sec;
     desk_unlock();
 
     bool switched = jetkvm_screen_deck_on_remote_native(
@@ -1217,6 +1219,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
     }
 
     jetkvm_screen_deck_set_kvm_busy(view->kvm_busy);
+    jetkvm_screen_deck_set_viewer_streaming(view->viewer_streaming);
     jetkvm_screen_deck_tick(jetkvm_screen_deck_clock_ms());
 
     bool ports_changed = !s_hw_ports_known ||
@@ -1505,10 +1508,21 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             set_image_src_if_changed(s_ai_viewer_icon, viewer_icon);
         }
         char vbuf[40];
-        (void)snprintf(vbuf, sizeof(vbuf), "Viewer: %s",
-                       (view->status_viewer != NULL && view->status_viewer[0] != '\0') ?
-                           view->status_viewer :
-                           "None");
+        if (view->status_viewer == NULL || view->status_viewer[0] == '\0' ||
+            strcmp(view->status_viewer, "None") == 0) {
+            (void)snprintf(vbuf, sizeof(vbuf), "Viewer: None");
+        } else if (strncmp(view->status_viewer, "Tailscale ", 10U) == 0 &&
+                   view->status_viewer[10] != '\0') {
+            (void)snprintf(vbuf, sizeof(vbuf), "%s (TS)",
+                           view->status_viewer + 10);
+        } else if (strncmp(view->status_viewer, "LAN ", 4U) == 0 &&
+                   view->status_viewer[4] != '\0') {
+            (void)snprintf(vbuf, sizeof(vbuf), "%s (LAN)",
+                           view->status_viewer + 4);
+        } else {
+            (void)snprintf(vbuf, sizeof(vbuf), "Viewer: %s",
+                           view->status_viewer);
+        }
         set_label_if_changed(s_ai_viewer_label, vbuf);
 
         if (row_count == 0U) {
@@ -1735,19 +1749,26 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             }
         }
         if (fullbleed_now) {
+            bool allow_busy_switch =
+                s_local_layout_switch ||
+                (s_pending_layout_switch &&
+                 (now_s - s_last_busy_remote_switch_sec) >= 5);
             bool stream_throttled =
-                !s_pending_layout_switch && view->viewer_streaming &&
+                !allow_busy_switch && view->viewer_streaming &&
                 s_mac_has_rendered && s_mac_last_raster_sec > 0 &&
                 now_s >= s_mac_last_raster_sec &&
                 (now_s - s_mac_last_raster_sec) < 5;
             if (!screen_home_lit_and_visible() ||
-                (view->kvm_busy && !s_pending_layout_switch) ||
+                (view->kvm_busy && !allow_busy_switch) ||
                 stream_throttled) {
-                if (mac_dirty || ports_changed) {
+                if (mac_dirty || ports_changed || s_pending_layout_switch) {
                     s_mac_render_deferred = true;
                 }
             } else if (s_pending_layout_switch || mac_dirty ||
                        s_mac_render_deferred || ports_changed || sec_advanced) {
+                bool was_busy_remote =
+                    view->kvm_busy && !s_local_layout_switch &&
+                    s_pending_layout_switch;
                 jetkvm_screen_mac_telemetry_t render_t;
                 memset(&render_t, 0, sizeof(render_t));
                 prepare_mac_render_state(&render_t, s_active_native_layout,
@@ -1762,7 +1783,11 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                     s_mac_has_rendered = true;
                     s_mac_render_deferred = false;
                     s_mac_last_raster_sec = now_s;
+                    if (was_busy_remote) {
+                        s_last_busy_remote_switch_sec = now_s;
+                    }
                 }
+                s_local_layout_switch = false;
                 if (s_pending_layout_switch ||
                     lv_obj_has_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN)) {
                     s_pending_layout_switch = false;
@@ -1834,9 +1859,8 @@ static void prepare_mac_render_state(jetkvm_screen_mac_telemetry_t *render_t,
     render_t->trace_scale_mode = deck_snap.trace_scale_mode;
 
     uint16_t ttl = render_t->ttl_sec > 0U ? render_t->ttl_sec : 30U;
-    bool mac_expired = !has_data ||
-                       (mac_updated > 0 && now_s > mac_updated &&
-                        (now_s - mac_updated) > (int64_t)ttl);
+    int64_t mac_age = now_s >= mac_updated ? (now_s - mac_updated) : 0;
+    bool mac_expired = !has_data || (mac_age > (int64_t)ttl);
     if (mac_expired) {
         render_t->missing = true;
     }
@@ -1928,6 +1952,7 @@ static void sync_mac_face_on_view_enter(void)
         return;
     }
     s_pending_layout_switch = false;
+    s_local_layout_switch = false;
     jetkvm_screen_mac_telemetry_t render_t;
     memset(&render_t, 0, sizeof(render_t));
     prepare_mac_render_state(&render_t, s_active_native_layout, desk_now_sec(),
@@ -1954,6 +1979,7 @@ static void on_deck_view_synced(uint8_t active_view, bool immediate)
             s_pending_layout_switch = true;
         }
         if (immediate) {
+            s_local_layout_switch = true;
             sync_mac_face_on_view_enter();
         }
     } else {

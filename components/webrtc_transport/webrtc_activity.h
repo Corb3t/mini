@@ -166,6 +166,10 @@ void webrtc_activity_consume_audit(size_t bytes, uint32_t lines,
 void webrtc_activity_set_sd_status(bool card_available, uint64_t file_bytes,
                                    uint8_t segments);
 
+void webrtc_activity_notify_sd_removed(void);
+
+void webrtc_activity_anchor_empty_sd(void);
+
 bool webrtc_activity_parse_jsonl_line(const char *line, size_t len,
                                       webrtc_transport_activity_event_t *out);
 

@@ -17,6 +17,19 @@ extern "C" {
 #define JETKVM_LINK_ISSUE_STALE 1U
 #define JETKVM_LINK_ISSUE_OFFLINE 2U
 
+#define JETKVM_TELEM_PRESENCE_TRACKED (1U << 15)
+#define JETKVM_TELEM_MAC_CPU          (1U << 0)
+#define JETKVM_TELEM_MAC_RAM          (1U << 1)
+#define JETKVM_TELEM_MAC_NET          (1U << 2)
+#define JETKVM_TELEM_MAC_MCP          (1U << 3)
+#define JETKVM_TELEM_BAMBU_STATE      (1U << 0)
+#define JETKVM_TELEM_BAMBU_TEMPS      (1U << 1)
+#define JETKVM_TELEM_BAMBU_SPOOLS     (1U << 2)
+#define JETKVM_TELEM_UNRAID_HOST      (1U << 0)
+#define JETKVM_TELEM_UNRAID_ARRAY     (1U << 1)
+#define JETKVM_TELEM_UNRAID_DOCKER    (1U << 2)
+#define JETKVM_TELEM_UNRAID_NET       (1U << 3)
+
 typedef enum {
     JETKVM_MAC_FACE_NONE = 0,
     JETKVM_MAC_FACE_PULSE = 1,
@@ -126,6 +139,8 @@ typedef struct {
     uint8_t link_issue;
     uint32_t tick;
     uint16_t ttl_sec;
+    uint32_t age_sec;
+    uint16_t present_mask;
     bool activate;
     bool force_activate;
     bool auto_switch;

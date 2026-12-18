@@ -49,6 +49,7 @@ python3 "${component_dir}/tests/test_guest_buffers.py"
 python3 "${component_dir}/tests/test_no_signal_peer.py"
 python3 "${component_dir}/tests/test_usb_media_adapters.py"
 python3 "${component_dir}/tests/test_api_busy.py"
+python3 "${component_dir}/tests/test_display_card_helpers.py"
 
 cc -std=c11 -Wall -Wextra -Werror \
   -I"${component_dir}" \

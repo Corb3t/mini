@@ -191,7 +191,14 @@ bool jetkvm_screen_deck_tap_bottom(uint64_t now_ms);
 bool jetkvm_screen_deck_tap_top(uint64_t now_ms);
 uint64_t jetkvm_screen_deck_clock_ms(void);
 void jetkvm_screen_deck_set_kvm_busy(bool kvm_busy);
+void jetkvm_screen_deck_set_viewer_streaming(bool viewer_streaming);
 void jetkvm_screen_deck_tick(uint64_t now_ms);
+
+#ifndef ESP_PLATFORM
+typedef int (*jetkvm_deck_test_nvs_write_fn_t)(const jetkvm_screen_deck_nvs_t *rec);
+void jetkvm_screen_deck_set_test_nvs_writer(jetkvm_deck_test_nvs_write_fn_t fn);
+bool jetkvm_screen_deck_nvs_dirty_for_test(void);
+#endif
 
 #ifdef __cplusplus
 }
