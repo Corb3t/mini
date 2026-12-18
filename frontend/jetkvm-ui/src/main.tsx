@@ -46,7 +46,10 @@ const SettingsAdvancedRoute = lazy(() => import("@routes/devices.$id.settings.ad
 const SettingsHardwareRoute = lazy(() => import("@routes/devices.$id.settings.hardware"));
 const SettingsVideoRoute = lazy(() => import("@routes/devices.$id.settings.video"));
 const SettingsOsServicesRoute = lazy(() => import("@routes/devices.$id.settings.os-services"));
+const SettingsRemoteRoute = lazy(() => import("@routes/devices.$id.settings.remote"));
+const SettingsCloudRoute = lazy(() => import("@routes/devices.$id.settings.cloud"));
 const SettingsTailscaleRoute = lazy(() => import("@routes/devices.$id.settings.tailscale"));
+const SettingsWireguardRoute = lazy(() => import("@routes/devices.$id.settings.wireguard"));
 const SettingsAgentsRoute = lazy(() => import("@routes/devices.$id.settings.agents"));
 const SettingsAppearanceRoute = lazy(() => import("@routes/devices.$id.settings.appearance"));
 const SettingsGeneralIndexRoute = lazy(() => import("@routes/devices.$id.settings.general._index"));
@@ -211,8 +214,20 @@ const getDeviceRoute = (r: Omit<RouteObject, "children" | "index">): RouteObject
           element: <SettingsOsServicesRoute />,
         },
         {
+          path: "remote",
+          element: <SettingsRemoteRoute />,
+        },
+        {
+          path: "cloud",
+          element: <SettingsCloudRoute />,
+        },
+        {
           path: "tailscale",
           element: <SettingsTailscaleRoute />,
+        },
+        {
+          path: "wireguard",
+          element: <SettingsWireguardRoute />,
         },
         {
           path: "agents",

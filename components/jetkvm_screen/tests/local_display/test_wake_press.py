@@ -94,6 +94,7 @@ static void lv_obj_set_style_bg_color(lv_obj_t *obj, lv_color_t color, int selec
 { (void)obj; (void)color; (void)selector; }
 static lv_obj_t *jetkvm_screen_regulatory_screen(void) { return &regulatory_screen; }
 static uint8_t jetkvm_screen_activity_cycle_view_mode(void) { view_cycles++; return 0; }
+static lv_obj_t *jetkvm_screen_local_access_entry(void) { return NULL; }
 static lv_obj_t *jetkvm_screen_regulatory_list(void) { return &regulatory_list; }
 static lv_obj_t *scrolled;
 static void lv_obj_set_y(lv_obj_t *obj, int y) { (void)obj; (void)y; }

@@ -746,7 +746,7 @@ typedef struct {
 
 /* The control context of one JSON-RPC request, of a session and of an API
  * token alike. The caller adds what belongs to the origin of the request:
- * the login activity, the Tailscale origin, the restart request, the HID
+ * the login activity, the VPN origin, the restart request, the HID
  * events and the API access methods. */
 bool rpc_get_activity_state_adapter(const void *params_cjson,
                                     void *result_cjson, void *ctx)
@@ -1623,7 +1623,7 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
     bool is_hidrpc_reliable = false;
     uint32_t rpc_access_epoch = 0;
     bool rpc_cloud_authority = false;
-    bool rpc_through_tailscale = false;
+    bool rpc_remote = false;
     bool local_session = false;
     uint32_t rpc_input_generation = 0;
     uint32_t hid_input_generation = 0;
@@ -1649,8 +1649,7 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
         rpc_input_generation = ctx->active_peer_generation;
         rpc_access_epoch = ctx->local_access_epoch;
         rpc_cloud_authority = ctx->active_peer_role == WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED;
-        /* The peer of the current session, so the flag is that session's. */
-        rpc_through_tailscale = !rpc_cloud_authority && ctx->session_through_tailscale;
+        rpc_remote = rpc_cloud_authority || ctx->session_through_vpn;
         input_session_id = ctx->active_peer_session;
     }
     if ((is_rpc || is_hidrpc) &&
@@ -1780,7 +1779,7 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
         control_context.note_local_activity = rpc_cloud_authority ?
                                                   peer_note_kvm_only_activity :
                                                   peer_note_local_and_kvm_activity;
-        control_context.session_through_tailscale = rpc_through_tailscale;
+        control_context.session_remote = rpc_remote;
         control_context.request_reboot = rpc_request_reboot;
         control_context.request_reboot_ctx = &reboot_request;
         control_context.api_access = rpc_api_access_context(hid_input_generation);
@@ -1913,8 +1912,8 @@ static jetkvm_keyboard_macro_run_result_t api_run_keyboard_macro(
 }
 
 jetkvm_control_result_t webrtc_api_rpc_dispatch(
-    const uint8_t *input, size_t size, bool through_tailscale, bool is_admin,
-    char *output, size_t capacity, size_t *written, api_rpc_effects_t *effects)
+    const uint8_t *input, size_t size, bool is_admin, char *output,
+    size_t capacity, size_t *written, api_rpc_effects_t *effects)
 {
     transport_ctx_t *ctx = webrtc_transport_context();
     rpc_context_storage_t storage;
@@ -1923,7 +1922,7 @@ jetkvm_control_result_t webrtc_api_rpc_dispatch(
     context.get_activity_state_json = rpc_get_activity_state_adapter;
     context.activity_state_ctx =
         is_admin ? WEBRTC_AUDIT_CTX_ADMIN : WEBRTC_AUDIT_CTX_RESTRICTED;
-    context.session_through_tailscale = through_tailscale;
+    context.session_remote = false;
     context.request_reboot = api_request_reboot;
     context.request_reboot_ctx = effects;
     context.hidrpc = (jetkvm_hidrpc_context_t) {
@@ -1969,6 +1968,17 @@ esp_err_t webrtc_transport_send_rpc_notification(const uint8_t *data,
     portEXIT_CRITICAL(&ctx->lock);
     notify_peer_task(ctx);
     return ESP_OK;
+}
+
+bool webrtc_transport_rpc_session_remote(void)
+{
+    transport_ctx_t *ctx = webrtc_transport_context();
+    portENTER_CRITICAL(&ctx->lock);
+    bool remote = rpc_event_session_current_locked(ctx) &&
+        (ctx->active_peer_role == WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED ||
+         ctx->session_through_vpn);
+    portEXIT_CRITICAL(&ctx->lock);
+    return remote;
 }
 
 void drain_pending_rpc_notifications(transport_ctx_t *ctx)

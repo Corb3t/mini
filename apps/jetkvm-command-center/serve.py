@@ -65,7 +65,7 @@ _OWN_READ_METHODS = {
     "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
     "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
     "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
-    "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+    "getLocalAccess", "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
     "listStorageFiles", "getStorageMount", "screenshot", "display_card",
 }
 
@@ -625,6 +625,7 @@ CATEGORY_RPC_READS: dict[str, tuple[str, ...]] = {
         "getTailscaleStatus",
         "getTailscaleConfig",
         "getTailscaleControlURL",
+        "getLocalAccess",
         "getTailscaleOnlyAccess",
     ),
     "mqtt": (
@@ -721,6 +722,7 @@ ALLOWED_RPC_WRITE_METHODS: set[str] = {
     "setWifiAccessPoint",
     "setTailscaleConfig",
     "setTailscaleControlURL",
+    "setLocalAccess",
     "setTailscaleOnlyAccess",
     "logoutTailscale",
     "setMqttSettings",
@@ -1348,9 +1350,13 @@ class JetKVMDeviceSession:
                     ok_dbg, dbg_val, _ = self._call_rpc_unlocked("getUsbDebuggingState", token)
                     if ok_dbg and isinstance(dbg_val, dict):
                         self._usb_debugging = bool(dbg_val.get("active", dbg_val.get("enabled", False)))
-                    ok_ts, ts_val, _ = self._call_rpc_unlocked("getTailscaleOnlyAccess", token)
-                    if ok_ts and isinstance(ts_val, dict):
-                        self._tailscale_only = bool(ts_val.get("enabled", False))
+                    ok_la, la_val, _ = self._call_rpc_unlocked("getLocalAccess", token)
+                    if ok_la and isinstance(la_val, dict) and isinstance(la_val.get("enabled"), bool):
+                        self._tailscale_only = not la_val["enabled"]
+                    else:
+                        ok_ts, ts_val, _ = self._call_rpc_unlocked("getTailscaleOnlyAccess", token)
+                        if ok_ts and isinstance(ts_val, dict):
+                            self._tailscale_only = bool(ts_val.get("enabled", False))
                     ok_os, os_val, _ = self._call_rpc_unlocked("getOsServicesSettings", token)
                     if ok_os and isinstance(os_val, dict):
                         self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
@@ -1895,6 +1901,8 @@ class JetKVMDeviceSession:
             self._jiggler_enabled = val
         elif method == "getKeyboardLayout" and isinstance(val, str):
             self._keyboard_layout = val
+        elif method == "getLocalAccess" and isinstance(val, dict) and isinstance(val.get("enabled"), bool):
+            self._tailscale_only = not val["enabled"]
         elif method == "getTailscaleOnlyAccess" and isinstance(val, dict):
             self._tailscale_only = bool(val.get("enabled", False))
         elif method == "getWakeOnLanDevices" and isinstance(val, list):
@@ -4471,7 +4479,8 @@ def run_self_test() -> None:
                     "getDisplayRotation": {"rotation": "270"},
                     "getBacklightSettings": {"max_brightness": 35, "dim_after": 0, "off_after": 0},
                     "getUsbDebuggingState": {"active": False},
-                    "getTailscaleOnlyAccess": {"enabled": True},
+                    "getLocalAccess": {"enabled": False, "remoteSession": True},
+            "getTailscaleOnlyAccess": {"enabled": True},
                     "getOsServicesSettings": {"video_enabled": False, "capture_display": "1"},
                     "getVirtualMediaState": {"filename": None},
                     "listStorageFiles": {"files": [{"filename": "macos-recovery.img", "size": 104857600}]},

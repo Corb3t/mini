@@ -114,10 +114,9 @@ static bool deck_hold_eligible(void) { return false; }
 static void deck_hold_strip_show(bool holding) { (void)holding; }
 static void deck_hold_act(void) {}
 static bool deck_tap_act(int side) { (void)side; return false; }
-/* Advanced > Tailscale Only, which is on the page while its setting is on. */
-static bool s_tailscale_only;
-static lv_obj_t tailscale_btn;
-static lv_obj_t *jetkvm_screen_tailscale_only_entry(void) { return &tailscale_btn; }
+static bool s_local_access;
+static lv_obj_t local_access_btn;
+static lv_obj_t *jetkvm_screen_local_access_entry(void) { return &local_access_btn; }
 static lv_obj_t *jetkvm_screen_regulatory_list(void) { return NULL; }
 static lv_obj_t *hold_accept;
 static unsigned selection, item_count;
@@ -192,13 +191,11 @@ int main(void)
     assert(item_count == 3 && items[0] == &reboot_btn && items[1] == &reset_btn &&
            items[2] == &usb_btn);
 
-    /* While Tailscale Only is on the page, it comes first and the entry
-     * stays last. */
-    s_tailscale_only = true;
+    s_local_access = true;
     list_items(&advanced_screen);
-    assert(item_count == 4 && items[0] == &tailscale_btn && items[1] == &reboot_btn &&
+    assert(item_count == 4 && items[0] == &local_access_btn && items[1] == &reboot_btn &&
            items[2] == &reset_btn && items[3] == &usb_btn);
-    s_tailscale_only = false;
+    s_local_access = false;
     list_items(&advanced_screen);
     assert(item_count == 3 && items[2] == &usb_btn);
 

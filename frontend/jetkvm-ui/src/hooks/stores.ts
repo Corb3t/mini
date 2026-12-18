@@ -863,14 +863,14 @@ export type Capability =
   | "local_loopback" // web UI can be limited to the loopback interface
   | "log_level" // default log level can be changed
   | "tailscale" // Tailscale client
+  | "wireguard" // WireGuard client
   | "os_services" // USB link to the OS Services sender on the remote host (clipboard, file drop, shell)
   | "display_buttons" // side buttons wake the local display
   | "usb_debugging" // the USB debugging switch (the Mini's USB Serial/JTAG port)
   | "extra_hostnames" // other host names the web server answers to (getExtraHostnames)
   | "storage_download" // device downloads an image from a URL into its storage
   | "display_schedule" // the local display dims or turns off between two times of day
-  | "display_deck"
-  | "tailscale_only"; // web server can answer on the Tailscale address only (getTailscaleOnlyAccess)
+  | "display_deck";
 
 export const useDeviceStore = create<DeviceState>(set => ({
   appVersion: null,
@@ -977,11 +977,9 @@ export interface TailscaleStatus {
   loggedIn?: boolean;
 }
 
-// "Web interface through Tailscale only": the stored setting, and whether
-// this session came through Tailscale and so may turn it on.
-export interface TailscaleOnlyAccess {
+export interface LocalAccess {
   enabled: boolean;
-  throughTailscale: boolean;
+  remoteSession: boolean;
 }
 
 export interface NetworkState {
