@@ -76,13 +76,18 @@ async function postWebAction(type, payload = {}) {
   if (!hasWebBackend()) return null
   const op = webOpMap[type]
   const targetId = type === 'liveAddManual' ? '__manual__' : (payload.id || '')
+  const ccToken = typeof document !== 'undefined'
+    ? (document.querySelector('meta[name="cc-action-token"]')?.getAttribute('content') || '')
+    : ''
   try {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Idempotency-Key': nextIdempotencyKey(type)
+    }
+    if (ccToken) headers['X-Command-Center-Token'] = ccToken
     const resp = await fetch('./api/action', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': nextIdempotencyKey(type)
-      },
+      headers,
       body: JSON.stringify({ type, ...payload })
     })
     if (!resp.ok) {
@@ -434,13 +439,14 @@ export function loadLiveDeviceCategory(deviceId, category) {
   return postWebAction('liveLoadCategory', payload)
 }
 
-export function callLiveDeviceRpc(deviceId, method, params = null, label = '', refreshCategory = '') {
+export function callLiveDeviceRpc(deviceId, method, params = null, label = '', refreshCategory = '', reqId = '') {
   const payload = {
     id: deviceId,
     method: String(method || ''),
     params: params && typeof params === 'object' ? params : null,
     label: String(label || ''),
-    refreshCategory: String(refreshCategory || '')
+    refreshCategory: String(refreshCategory || ''),
+    reqId: String(reqId || '')
   }
   if (postNative('liveCallRpc', payload)) return Promise.resolve(null)
   return postWebAction('liveCallRpc', payload)

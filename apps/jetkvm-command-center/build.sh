@@ -168,21 +168,13 @@ case "${1:-}" in
   --window)
     stop_installed_app
     shift
-    target_bundle="$HOME/Applications/JetKVM Command Center.app"
-    if [ ! -d "$target_bundle" ]; then
-      target_bundle="$PWD/$app"
-    fi
-    open -n "$target_bundle" --args --window "$@"
-    echo "Launched JetKVM Command Center via LaunchServices (window + menu bar, Live Tailscale mode)."
+    open -n "$PWD/$app" --args --window "$@"
+    echo "Launched JetKVM Command Center from .build/ (window + menu bar, Live Tailscale mode)."
     ;;
   --run)
     stop_installed_app
-    target_bundle="$HOME/Applications/JetKVM Command Center.app"
-    if [ ! -d "$target_bundle" ]; then
-      target_bundle="$PWD/$app"
-    fi
-    open "$target_bundle"
-    echo "Launched JetKVM Command Center in the macOS menu bar (Live Tailscale mode)."
+    open "$PWD/$app"
+    echo "Launched JetKVM Command Center from .build/ in the macOS menu bar (Live Tailscale mode)."
     ;;
   --install)
     stop_installed_app

@@ -154,13 +154,17 @@ export function readonlyOsDisplayMismatch(d) {
 export const online = d => !!d && d.fault !== 'Offline'
 export function connected(d) {
   if (!online(d)) return false
-  if (d.isLive) return Array.isArray(d.liveAgents) && d.liveAgents.length > 0
+  if (d.isLive) {
+    if (d.activityFresh === false) return false
+    return Array.isArray(d.liveAgents) && d.liveAgents.length > 0
+  }
   return !!(d.agent && !d.expired && !d.paused)
 }
 // getVideoState.streaming reflects encoder wake state (triggered by /api/screenshot), whereas viewerConnected reflects an active WebRTC peer.
 export function personViewers(d) {
   if (!online(d)) return 0
   if (d.isLive) {
+    if (d.activityFresh === false) return d.localWebRTCOpen ? 1 : 0
     return d.viewerConnected || d.webUIControlActive || d.localWebRTCOpen ? 1 : 0
   }
   return Math.max(0, Number(d?.viewers) || 0)

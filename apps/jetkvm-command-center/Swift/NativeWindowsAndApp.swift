@@ -297,6 +297,7 @@ enum VerificationGate {
             throw GateError.didNotLoad
         }
 
+        var snapshotCount = 0
         func captureWebView(_ wv: WKWebView, _ key: String) async throws {
             let shot = try await wv.takeSnapshot(configuration: nil)
             guard let raw = shot.tiffRepresentation,
@@ -305,6 +306,7 @@ enum VerificationGate {
                 throw GateError.snapshotEncodingFailed(key)
             }
             try png.write(to: outDir.appendingPathComponent("\(key).png"))
+            snapshotCount += 1
             print("Snapshot OK · \(key)")
         }
 
@@ -588,7 +590,7 @@ enum VerificationGate {
         try await captureWebView(detachedController.webView, "detail-detached-window")
 
         withExtendedLifetime((window, detachedWin)) {}
-        print("ALL NATIVE + WEBKIT + LIVE PROJECTION + MOTION CHECKS PASSED (31 snapshots)")
+        print("ALL NATIVE + WEBKIT + LIVE PROJECTION + MOTION CHECKS PASSED (\(snapshotCount) snapshots)")
     }
 
     static func runLiveProbe() async throws {

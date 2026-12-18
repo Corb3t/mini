@@ -28,7 +28,7 @@ export function render(node, { rows, d, pendingOps, opErrors }, go) {
         ${x.id === d.id && html`<span class="bezel" aria-hidden="true"></span>`}
         <span class="identity">
           <span class="identity-text">
-            <span class="name"><span class="sr">Select </span><${Indicator} d=${x} /><span>${x.name}</span>${connected(x) && icon('mcp', 14)}</span>
+            <span class="name"><span class="sr">Select </span><${Indicator} d=${x} /><span class="name-label">${x.name}</span>${connected(x) && icon('mcp', 14)}</span>
             <span class="machine"><${Hardware} d=${x} /><span class="platform">${platform(x)}</span></span>
           </span>
         </span>

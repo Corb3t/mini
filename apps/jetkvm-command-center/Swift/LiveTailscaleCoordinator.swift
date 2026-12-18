@@ -1702,12 +1702,23 @@ final class LiveFleetCoordinator: ObservableObject {
         return json
     }
 
-    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String) async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, nil, "Device not found") }
+    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String, reqId: String = "") async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
+        let makeErrJSON: (String) -> String? = { msg in
+            let obj: [String: Any] = [
+                "reqId": reqId,
+                "id": deviceId,
+                "method": method,
+                "ok": false,
+                "result": NSNull(),
+                "error": msg
+            ]
+            return (try? JSONSerialization.data(withJSONObject: obj)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (makeErrJSON("Device not found"), nil, "Device not found") }
         let token: String
         switch await requireToken(for: dev) {
         case .success(let t): token = t
-        case .failure(let err): return (nil, nil, err.message)
+        case .failure(let err): return (makeErrJSON(err.message), nil, err.message)
         }
         _ = bumpEpoch(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
@@ -1719,6 +1730,7 @@ final class LiveFleetCoordinator: ObservableObject {
             _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
         }
         let replyObj: [String: Any] = [
+            "reqId": reqId,
             "id": deviceId,
             "method": method,
             "ok": res.ok,
@@ -2058,6 +2070,7 @@ final class LiveFleetCoordinator: ObservableObject {
             for await out in group {
                 guard let snap = out.snapshot else { continue }
                 guard (mutationEpoch[out.id] ?? 0) == out.epoch else { continue }
+                guard devices.contains(where: { $0.id == out.id }) else { continue }
 
                 if out.hadFreshShot {
                     summary.refreshedShots += 1
@@ -2113,6 +2126,7 @@ final class LiveFleetCoordinator: ObservableObject {
             }
         }
         for dev in devices {
+            let devEpoch = mutationEpoch[dev.id] ?? 0
             var snap = pollSnapshots[dev.id] ?? LiveDevicePollSnapshot()
             snap.rttHistory = rttHistoryByDevice[dev.id] ?? snap.rttHistory
             snap.mcpHistory = mcpHistoryByDevice[dev.id] ?? snap.mcpHistory
@@ -2140,7 +2154,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     pushedThisTick = true
                     if out.ok && !out.deferred {
                         lastBackgroundWidgetPushAt[dev.id] = Date()
-                        if needsActivate {
+                        if needsActivate && (mutationEpoch[dev.id] ?? 0) == devEpoch && devices.contains(where: { $0.id == dev.id }) {
                             snap.deskCard = freshCard
                             pollSnapshots[dev.id] = snap
                             pendingDisplayActivation.remove(dev.id)
@@ -2176,7 +2190,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     pushedThisTick = true
                     if out.ok && !out.deferred {
                         lastBackgroundWidgetPushAt[dev.id] = Date()
-                        if needsActivate {
+                        if needsActivate && (mutationEpoch[dev.id] ?? 0) == devEpoch && devices.contains(where: { $0.id == dev.id }) {
                             snap.deskCard = freshCard
                             pollSnapshots[dev.id] = snap
                             pendingDisplayActivation.remove(dev.id)
@@ -2413,13 +2427,21 @@ final class LiveFleetCoordinator: ObservableObject {
     private func loadPersistedConfig() {
         let ud = UserDefaults.standard
         let legacyUD = UserDefaults(suiteName: "com.corbet.jetkvm.commandcenter")
-        if let data = ud.data(forKey: overridesDefaultsKey) ?? legacyUD?.data(forKey: overridesDefaultsKey),
+        let stdOverrides = ud.data(forKey: overridesDefaultsKey)
+        if let data = stdOverrides ?? legacyUD?.data(forKey: overridesDefaultsKey),
            let decoded = try? JSONDecoder().decode([String: LiveDeviceOverride].self, from: data) {
             overrides = decoded
+            if stdOverrides == nil {
+                ud.set(data, forKey: overridesDefaultsKey)
+            }
         }
-        if let data = ud.data(forKey: manualDefaultsKey) ?? legacyUD?.data(forKey: manualDefaultsKey),
+        let stdManual = ud.data(forKey: manualDefaultsKey)
+        if let data = stdManual ?? legacyUD?.data(forKey: manualDefaultsKey),
            let decoded = try? JSONDecoder().decode([ManualLiveDeviceEntry].self, from: data) {
             manualEntries = decoded
+            if stdManual == nil {
+                ud.set(data, forKey: manualDefaultsKey)
+            }
         }
         let fileURL = Self.sharedConfigFileURL
         if let fileData = try? Data(contentsOf: fileURL),

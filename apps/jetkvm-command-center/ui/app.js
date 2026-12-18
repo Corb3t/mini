@@ -81,7 +81,8 @@ const globalPaused = signal(false)
 const deviceSettingsState = signal(null)
 const deviceSettingsBusy = signal(false)
 const settingsReturnNode = signal('devices')
-let pendingRpcResolve = null
+const pendingRpcResolvers = new Map()
+let rpcReqSeq = 0
 
 const isLiveRoute = computed(() => route.value.data === 'live')
 const activeSource = computed(() => (isLiveRoute.value ? liveSource.value : demoSource.value))
@@ -249,14 +250,23 @@ window.__receiveHostCapabilities = caps => {
 
 window.__receiveDeviceSettings = payload => {
   if (!payload) return
+  const curId = selected.peek()?.id
+  if (payload.id && curId && payload.id !== curId) return
   deviceSettingsState.value = { ...payload, stamp: Date.now() }
   deviceSettingsBusy.value = false
 }
 
 window.__receiveRpcResult = payload => {
-  if (pendingRpcResolve) {
-    const fn = pendingRpcResolve
-    pendingRpcResolve = null
+  const reqId = payload?.reqId
+  if (reqId && pendingRpcResolvers.has(reqId)) {
+    const fn = pendingRpcResolvers.get(reqId)
+    pendingRpcResolvers.delete(reqId)
+    fn(payload)
+    return
+  }
+  if (!reqId && pendingRpcResolvers.size === 1) {
+    const [onlyKey, fn] = pendingRpcResolvers.entries().next().value
+    pendingRpcResolvers.delete(onlyKey)
     fn(payload)
   }
 }
@@ -998,11 +1008,12 @@ async function invokeDeviceRpc(d, method, params, label, refreshCategory) {
     if (label) addAudit('person', 'Operator', d.name, label)
     if (hasNativeHost()) {
       return new Promise(resolve => {
-        pendingRpcResolve = resolve
-        callLiveDeviceRpc(d.id, method, params, label, refreshCategory)
+        const reqId = 'rpc-' + (++rpcReqSeq)
+        pendingRpcResolvers.set(reqId, resolve)
+        callLiveDeviceRpc(d.id, method, params, label, refreshCategory, reqId)
         setTimeout(() => {
-          if (pendingRpcResolve === resolve) {
-            pendingRpcResolve = null
+          if (pendingRpcResolvers.get(reqId) === resolve) {
+            pendingRpcResolvers.delete(reqId)
             resolve(null)
           }
         }, 12000)
@@ -1240,7 +1251,7 @@ function App() {
             `}
           </div>
           <button data-point="online" class="network" onClick=${() => go('network')}>
-            ${icon('tails', 16)}Tailscale<span>·</span>${netSub}${!nativeHost && !liveMode ? html`<span>·</span><span>Demo</span>` : ''} ${icon('right', 11)}
+            ${icon('tails', 16)}<span>Tailscale</span><span>·</span><span class="net-sub">${netSub}</span>${!nativeHost && !liveMode ? html`<span>·</span><span class="net-demo">Demo</span>` : ''} ${icon('right', 11)}
           </button>
         </div>
         <div class="spacer"></div>

@@ -29,6 +29,8 @@ def build(native: bool, out_path: Path) -> None:
         "script-src 'self' 'unsafe-inline' data:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'",
         "script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'",
     )
+    if "connect-src 'none'" not in doc:
+        raise RuntimeError("Expected CSP connect-src 'none' after rewrite in index.html")
     raw_css = (UI / "style.css").read_text()
     if native:
         if "url(./assets/summit.webp)" not in raw_css:

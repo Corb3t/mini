@@ -1,7 +1,7 @@
 *{box-sizing:border-box}
 :root{
   color-scheme:light dark;
-  --accent:light-dark(#0058b8,#70b5ff);
+  --accent:light-dark(#0058b8,#82c0ff);
   --tint:light-dark(#007aff1c,#429fff40);
   --ring:light-dark(#007aff,#48a5ff);
   --ink:light-dark(#17181c,#fafafd);
@@ -107,7 +107,9 @@ p{color:var(--muted);line-height:1.45;margin:11px 0}
 .title-line{gap:8px;flex-wrap:wrap}
 .status-pill{font-size:11.5px;font-weight:600;padding:2px 8px;min-height:24px;border-radius:999px;background:var(--tint);color:light-dark(#004fa8,#9bcaff);gap:4px;flex:none}
 .status-pill.alert{background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn)}
-.network{font-size:12px;font-weight:500;gap:5px;margin:2px 0 -2px;padding:0 4px;max-width:100%;overflow:hidden;color:var(--muted);min-height:22px;font-variant-numeric:tabular-nums}
+.network{font-size:12px;font-weight:500;gap:5px;margin:2px 0 -2px;padding:0 4px;max-width:100%;overflow:hidden;justify-content:flex-start;color:var(--muted);min-height:22px;font-variant-numeric:tabular-nums}
+.network>span,.network>.symbol{flex:none}
+.network .net-sub{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .network .symbol:first-child{color:var(--ink)}
 .icon{width:30px;height:30px;flex:none;border-radius:50%}
 .refresh,.back,.layout-btn,.bar .icon{background-color:var(--track)}
@@ -447,12 +449,12 @@ pre.term-err{color:#ffb4a8}
 }
 .hardware{width:45px;flex:none;object-fit:contain;aspect-ratio:160/124}
 .identity{display:flex;align-items:center;height:20px;min-width:0;padding:0 26px 0 3px}
-.identity-text{display:flex;align-items:center;min-width:0;gap:10px;white-space:nowrap}
+.identity-text{display:flex;align-items:center;min-width:0;max-width:100%;flex:1 1 auto;gap:10px;white-space:nowrap;overflow:hidden}
 .identity .machine{display:flex;align-items:center;gap:4px;flex:none}
 .identity .hardware{width:19px}
 .identity .platform{font-size:11.5px}
-.identity .name{font-size:13px;font-weight:600;letter-spacing:-.2px;min-width:0}
-.identity .name>span:nth-child(2){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.identity .name{font-size:13px;font-weight:600;letter-spacing:-.2px;min-width:0;flex:0 1 auto;overflow:hidden}
+.identity .name-label,.identity .name>span:nth-child(3){min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .identity .light{height:7px;width:7px}
 .platform{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);font-weight:460;letter-spacing:-.1px}
 .platform svg{color:light-dark(#cf500a,#ff8049);flex:none}
@@ -631,9 +633,10 @@ footer .playback{margin-right:5px;color:var(--muted)}
   :root[data-shell="web"]:not([data-layout="compact"]) .target>span:last-child{width:100%;text-align:left}
   :root[data-shell="web"]:not([data-layout="compact"]) .actions{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
   :root[data-shell="web"]:not([data-layout="compact"]) .actions button{flex-direction:column;gap:3px;height:54px;font-size:12px;padding:6px 4px}
-  :root[data-shell="web"]:not([data-layout="compact"]) footer{padding:6px 8px calc(8px + env(safe-area-inset-bottom)) 12px;gap:3px}
-  :root[data-shell="web"]:not([data-layout="compact"]) footer .foot-link{font-size:12.5px;gap:4px;margin:0;padding:3px 4px}
-  :root[data-shell="web"]:not([data-layout="compact"]) footer .playback{padding:0 5px;margin-right:0}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer{padding:6px 8px calc(8px + env(safe-area-inset-bottom)) 10px;gap:2px;min-width:0;max-width:100%;overflow:hidden}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer .foot-link{font-size:12px;gap:4px;margin:0;padding:3px 4px;min-width:0;flex:0 1 auto;overflow:hidden}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer .foot-link .active{min-width:0;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  :root[data-shell="web"]:not([data-layout="compact"]) footer .playback{padding:0 4px;margin-right:0;font-size:11.5px;gap:3px;flex:none}
   :root[data-shell="web"]:not([data-layout="compact"]) .playback .light{display:none}
   :root[data-shell="web"]:not([data-layout="compact"]) dialog.material{margin:auto 0 0 0;width:100vw;max-width:100vw;max-height:90dvh;border-radius:20px 20px 0 0}
   :root[data-shell="web"]:not([data-layout="compact"]) .sheet-core{padding:14px 15px calc(16px + env(safe-area-inset-bottom))}
