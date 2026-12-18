@@ -112,21 +112,23 @@ final class DetachedWindowManager {
 
         let subController = CommandCenterWebController(
             initialHash: hash,
-            frameSize: CGSize(width: 720, height: 500),
+            frameSize: CGSize(width: 960, height: 640),
             enableLiveBinding: true
         )
         subController.fleetMode = fleetMode
         subController.appearance = appearance
 
         let view = CommandCenterWebSurface(controller: subController)
-            .frame(width: 720, height: 500)
+            .frame(minWidth: 620, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
             .background(.regularMaterial)
             .preferredColorScheme(appearance.colorScheme)
 
         let vc = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: vc)
+        win.setContentSize(NSSize(width: 960, height: 640))
+        win.minSize = NSSize(width: 620, height: 460)
         win.title = "\(name) · \(model) (\(host))"
-        win.styleMask = [.titled, .closable, .miniaturizable]
+        win.styleMask = NSWindow.StyleMask([.titled, .closable, .miniaturizable, .resizable])
         win.center()
         win.isReleasedWhenClosed = false
 
@@ -139,6 +141,21 @@ final class DetachedWindowManager {
 
         win.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func syncTitles(devices: [LiveDeviceUIModel]) {
+        let byId = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+        for (id, entry) in entries {
+            if let dev = byId[id] {
+                let offlineTag = dev.fault == "Offline" ? " · Offline" : ""
+                let desired = "\(dev.name) · \(dev.model) (\(dev.host))\(offlineTag)"
+                if entry.window.title != desired {
+                    entry.window.title = desired
+                }
+            } else if !entry.window.title.contains("Unavailable") {
+                entry.window.title = "\(entry.window.title) · Unavailable"
+            }
+        }
     }
 }
 
@@ -389,23 +406,22 @@ enum VerificationGate {
             ("document.querySelector('.device-info').click(); true", "Transport failover ladder", "dialog", true, "detail-hardware"),
             ("document.querySelector('[aria-label=Close]').click(); true", "Alexandria", ".device-info", false, "detail-grid"),
             ("document.querySelector('.titlebar .segment button:last-child').click(); true", "Unraid OS", ".target", false, "detail-switch"),
-            ("document.querySelector('.large-pick').click(); true", "Host & KVM", "dialog", true, "detail-unraid"),
+            ("document.querySelector('.large-pick').click(); true", "Alexandria", ".op-console", false, "detail-unraid"),
+            ("document.querySelector('.op-more-btn').click(); setTimeout(() => [...document.querySelectorAll('.op-more-menu button')].find(b => b.textContent.includes('Paired'))?.click(), 40); true", "Paired host & display", "dialog", true, "detail-paired-sheet"),
             ("document.querySelector('dialog .interactive-lcd').click(); true", "LCD p2/3", "dialog", true, "detail-lcd-page2"),
-            ("document.querySelector('dialog .playback').click(); true", "Play demo", "dialog", true, "detail-paused"),
-            ("document.querySelector('dialog .playback').click(); true", "Live demo", "dialog", true, "detail-resumed"),
-            ("document.querySelector('[aria-label=Close]').click(); true", "Alexandria", ".device-info", false, "detail-switch-pair"),
+            ("document.querySelector('[aria-label=Close]').click(); document.querySelector('.back').click(); true", "Alexandria", ".device-info", false, "detail-switch-pair"),
             ("document.querySelector('.titlebar .segment button:first-child').click(); true", "Mac mini", ".identity", false, "detail-devices"),
             ("document.querySelector('[data-unit=mini]').click(); true", "Mac mini", ".target", false, "detail-select-mini"),
             ("document.querySelector('.target .lcd-pill').click(); true", "Push to Mini", "dialog", true, "detail-widget-studio"),
             ("document.querySelector('.widget-push-btn').click(); document.querySelector('[aria-label=Close]').click(); true", "Screen widget", ".target", false, "detail-widget-pushed"),
-            ("document.querySelector('.actions .primary').click(); true", "Codex · screenshot", ".mcp-banner", false, "detail-console-mcp-ring"),
+            ("document.querySelector('.actions .primary').click(); true", "Mac mini", ".op-console", false, "detail-console-mcp-ring"),
             ("document.querySelector('.back').click(); true", "Mac mini", ".identity", false, "detail-back-devices"),
             ("document.querySelector('[data-unit=win]').click(); true", "Windows PC", ".target", false, "detail-windows"),
-            ("document.querySelectorAll('.enlarge')[2].click(); true", "Host & KVM", "dialog", true, "detail-paired-full"),
-            ("document.querySelector('[aria-label=Close]').click(); true", "Windows PC", ".device-info", false, "detail-paired-grid"),
-            ("document.querySelector('.actions .primary').click(); true", "Windows PC", ".console", false, "detail-paired-console"),
-            ("document.querySelectorAll('.console-actions button')[2].click(); true", "Type clipboard via USB HID", "dialog", true, "detail-shortcuts-hid"),
-            ("document.querySelector('[aria-label=Close]').click(); document.querySelectorAll('.console-actions button')[3].click(); true", "Save changes", "dialog", true, "detail-settings-media"),
+            ("document.querySelectorAll('.enlarge')[2].click(); true", "Windows PC", ".op-console", false, "detail-paired-full"),
+            ("document.querySelector('.back').click(); true", "Windows PC", ".device-info", false, "detail-paired-grid"),
+            ("document.querySelector('.actions .primary').click(); true", "Windows PC", ".op-console", false, "detail-paired-console"),
+            ("document.querySelector('.console-shortcuts-btn').click(); true", "Type clipboard via USB HID", "dialog", true, "detail-shortcuts-hid"),
+            ("document.querySelector('[aria-label=Close]').click(); setTimeout(() => { document.querySelector('.op-more-btn')?.click(); setTimeout(() => [...document.querySelectorAll('.op-more-menu button')].find(b => b.textContent.includes('Device settings'))?.click(), 40); }, 40); true", "Save changes", "dialog", true, "detail-settings-media"),
             ("document.querySelector('[aria-label=Close]').click(); window.jumpTo('settings'); true", "General & Updates", ".settings-workspace", false, "detail-full-device-settings"),
             ("window.jumpTo('devices'); document.querySelector('.network').click(); true", "Simulated tailnet", "dialog", true, "detail-network"),
             ("document.querySelector('[aria-label=Close]').click(); window.setScenario('edge'); window.jumpTo('agents'); true", "Activity log", ".page", false, "detail-agents-edge"),
@@ -431,16 +447,23 @@ enum VerificationGate {
             """
             guard try await controller.webView.evaluateJavaScript(verifyJS) as? Bool == true else {
                 let diag = try? await controller.webView.evaluateJavaScript(
-                    "JSON.stringify([document.querySelector('\(step.selector)')?.textContent?.slice(0,120), document.querySelector('dialog')?.scrollHeight, document.querySelector('dialog')?.clientHeight])"
+                    "JSON.stringify([document.querySelector('\(step.selector)')?.textContent?.slice(0,120), document.querySelector('dialog')?.scrollHeight, document.querySelector('dialog')?.clientHeight, document.querySelector('dialog')?.scrollWidth, document.querySelector('dialog')?.clientWidth, [...document.images].filter(i => i.naturalWidth === 0).map(i => i.src?.slice(0,40))])"
                 ) as? String
                 throw GateError.assertionFailed("\(step.key) failed: \(diag ?? "nil")")
             }
             if step.key.contains("console") {
-                let consoleFits = try await controller.webView.evaluateJavaScript(
-                    "!document.querySelector('.page.console') || document.querySelector('.page.console').scrollHeight <= document.querySelector('.page.console').clientHeight + 2"
-                ) as? Bool ?? false
+                let consoleFits = try await controller.webView.evaluateJavaScript("""
+                (() => {
+                    const c = document.querySelector('.page.op-console');
+                    if (!c) return true;
+                    const stage = c.querySelector('.op-stage-shell');
+                    const host = stage?.getBoundingClientRect();
+                    const overlays = stage ? stage.querySelectorAll('.viewer-overlay,.stamp,.mcp-ring').length : 0;
+                    return c.scrollHeight <= c.clientHeight + 2 && host && host.width >= 580 && host.height >= 325 && overlays === 0;
+                })()
+                """) as? Bool ?? false
                 guard consoleFits else {
-                    throw GateError.assertionFailed("\(step.key): console actions overflowed vertically")
+                    throw GateError.assertionFailed("\(step.key): operating console geometry or screen protection check failed")
                 }
             }
             try await captureWebView(controller.webView, step.key)
@@ -582,12 +605,52 @@ enum VerificationGate {
         }
         try await Task.sleep(for: .milliseconds(250))
         let detachedOK = try await detachedController.webView.evaluateJavaScript(
-            "!!document.querySelector('.detached-console') && !document.querySelector('footer') && !document.querySelector('.back') && !!document.querySelector('.quick-macro-bar') && !!document.querySelector('.mcp-banner')"
+            "!!document.querySelector('.detached-console') && !document.querySelector('footer') && !document.querySelector('.back') && !!document.querySelector('.op-stage-shell') && document.querySelectorAll('.op-stage-shell .viewer-overlay,.op-stage-shell .stamp').length === 0 && !!document.querySelector('.op-viewers')"
         ) as? Bool ?? false
         guard detachedOK else {
             throw GateError.assertionFailed("detail-detached-window: missing dedicated detached console chrome")
         }
         try await captureWebView(detachedController.webView, "detail-detached-window")
+
+        let armJS = """
+        (() => {
+          window.__wkRec = [];
+          window.__setSimulatedTransport((msg) => new Promise(resolve => {
+            window.__wkRec.push(msg.id + ':' + msg.op + ':' + (msg.text || msg.keys || ''));
+            setTimeout(() => resolve({ ok: true, message: '' }), 45);
+          }));
+          const btn = document.querySelector('.op-control-btn');
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()
+        """
+        guard try await detachedController.webView.evaluateJavaScript(armJS) as? Bool == true else {
+            throw GateError.assertionFailed("wk-audit: failed to click .op-control-btn")
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        let dispatchJS = """
+        (() => {
+          const stage = document.querySelector('.op-stage-shell');
+          if (!stage || stage.dataset.capturing !== 'true') return false;
+          for (const key of ['x', 'y', 'z', 'Enter']) {
+            stage.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+          }
+          return true;
+        })()
+        """
+        guard try await detachedController.webView.evaluateJavaScript(dispatchJS) as? Bool == true else {
+            throw GateError.assertionFailed("wk-audit: stage did not enter capturing state")
+        }
+        try await Task.sleep(for: .milliseconds(360))
+        let auditOrderOK = try await detachedController.webView.evaluateJavaScript(
+            "JSON.stringify(window.__wkRec) === JSON.stringify(['mini:typeHid:x','mini:typeHid:y','mini:typeHid:z','mini:shortcut:enter']) && !document.querySelector('.op-status-bar').textContent.includes('\"x\"')"
+        ) as? Bool ?? false
+        guard auditOrderOK else {
+            let diag = try? await detachedController.webView.evaluateJavaScript("JSON.stringify(window.__wkRec)") as? String
+            throw GateError.assertionFailed("wk-audit: serialized FIFO order mismatch: \(diag ?? "nil")")
+        }
+        print("WebKit FIFO input serialization check OK")
 
         withExtendedLifetime((window, detachedWin)) {}
         print("ALL NATIVE + WEBKIT + LIVE PROJECTION + MOTION CHECKS PASSED (\(snapshotCount) snapshots)")

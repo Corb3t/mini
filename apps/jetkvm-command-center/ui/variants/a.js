@@ -23,7 +23,7 @@ export function render(node, { rows, d, pendingOps, opErrors }, go) {
             return
           }
           go('select', x.id)
-        }} onDblClick=${() => go(x.isLive && (!x.tokenConfigured || isAuthFault(x)) ? 'settings' : 'preview', x.id)}>
+        }} onDblClick=${() => go(x.isLive && (!x.tokenConfigured || isAuthFault(x)) ? 'settings' : 'console', x.id)}>
         <${Snapshot} d=${x} onCycleLcd=${(x.isLive || x.model === 'JetKVM Mini') ? id => go('lcd', id) : null} lcdHint=${x.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect JetKVM physical display (V)'} />
         ${x.id === d.id && html`<span class="bezel" aria-hidden="true"></span>`}
         <span class="identity">
@@ -33,7 +33,7 @@ export function render(node, { rows, d, pendingOps, opErrors }, go) {
           </span>
         </span>
       </button>
-      <button class="enlarge" title=${'Preview ' + x.name + ' (Space)'} aria-label=${'Preview ' + x.name} onClick=${() => go('preview', x.id)}>${icon('expand', 15)}</button>
+      <button class="enlarge" title=${'Open ' + x.name + ' KVM console'} aria-label=${'Open ' + x.name + ' KVM console'} onClick=${() => go('console', x.id)}>${icon('expand', 15)}</button>
     </div>`
     })}
   </div>

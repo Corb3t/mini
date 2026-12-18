@@ -18,7 +18,7 @@ export function render(node, { rows, d, query, pendingOps, opErrors }, go) {
         const vSum = viewerSummaryText(x)
         return html`<button key=${x.id} class="row" data-unit=${x.id} aria-pressed=${x.id === d.id}
           title=${vSum ? x.name + ' · ' + vSum : x.name}
-          onClick=${() => go('select', x.id)} onDblClick=${() => go('preview', x.id)}>
+          onClick=${() => go('select', x.id)} onDblClick=${() => go('console', x.id)}>
           ${x.id === d.id && html`<span class="row-highlight" aria-hidden="true"></span>`}
           <${Hardware} d=${x} /><${Indicator} d=${x} /> <strong>${x.name}</strong>
           ${eyes.length > 0 && html`<span class="row-eyes" aria-hidden="true">${eyes.slice(0, 2).map(item => html`<${EyeBadge} key=${item.key} kind=${item.kind} size=${16} />`)}</span>`}
@@ -29,8 +29,8 @@ export function render(node, { rows, d, query, pendingOps, opErrors }, go) {
     </div></section>
     <div data-point="snapshot" class="film">
     ${found.length
-      ? html`<button class="large-pick" title=${'Preview ' + d.name + ' (Space)'} onClick=${() => go('preview')}>
-          <span class="sr">${'Preview ' + d.name + ' · '}</span>
+      ? html`<button class="large-pick" title=${'Open ' + d.name + ' KVM console (Space)'} onClick=${() => go('console')}>
+          <span class="sr">${'Open ' + d.name + ' KVM console · '}</span>
           <${Snapshot} d=${d} tag=${false} onCycleLcd=${d.isLive ? id => go('lcd', id) : null} /><span class="stamp">${caption(d)} ${icon('expand', 14)}</span>
         </button>`
       : html`<p>Choose a matching device for a snapshot.</p>`}

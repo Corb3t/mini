@@ -18,6 +18,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     private var liveListenerId: UUID?
     private var visListenerId: UUID?
     private var lastSentImageStampByDevice: [String: Double] = [:]
+    private var inputQueueChain: Task<Void, Never>?
     private var didLoad = false
 
     init(initialHash: String? = nil, frameSize: CGSize = CGSize(width: 620, height: 478), enableLiveBinding: Bool = true) {
@@ -74,6 +75,8 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             visListenerId = nil
         }
         lastSentImageStampByDevice.removeAll()
+        inputQueueChain?.cancel()
+        inputQueueChain = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "jetkvmHost")
         webView.navigationDelegate = nil
         webView.stopLoading()
@@ -313,25 +316,34 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                   let id = body["id"] as? String,
                   let label = body["label"] as? String,
                   let keys = body["keys"] as? String else { return }
-            Task {
+            let reqId = body["reqId"] as? String ?? ""
+            let quiet = body["quiet"] as? Bool ?? false
+            enqueueSerializedInput { [weak self] in
+                guard let self else { return }
                 let res = await LiveFleetCoordinator.shared.performShortcut(deviceId: id, label: label, keys: keys)
-                sendOpDone(id: id, op: "shortcut", ok: res.ok, message: res.message)
+                self.finishInputAction(reqId: reqId, id: id, op: "shortcut", ok: res.ok, message: res.message, quiet: quiet)
             }
 
         case "liveReleaseKeys":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
-            Task {
+            let reqId = body["reqId"] as? String ?? ""
+            let quiet = body["quiet"] as? Bool ?? false
+            enqueueSerializedInput { [weak self] in
+                guard let self else { return }
                 let res = await LiveFleetCoordinator.shared.performReleaseKeys(deviceId: id)
-                sendOpDone(id: id, op: "releaseKeys", ok: res.ok, message: res.message)
+                self.finishInputAction(reqId: reqId, id: id, op: "releaseKeys", ok: res.ok, message: res.message, quiet: quiet)
             }
 
         case "liveTypeHid":
             guard enableLiveBinding,
                   let id = body["id"] as? String,
                   let text = body["text"] as? String else { return }
-            Task {
+            let reqId = body["reqId"] as? String ?? ""
+            let quiet = body["quiet"] as? Bool ?? false
+            enqueueSerializedInput { [weak self] in
+                guard let self else { return }
                 let res = await LiveFleetCoordinator.shared.performTypeText(deviceId: id, text: text)
-                sendOpDone(id: id, op: "typeHid", ok: res.ok, message: res.message)
+                self.finishInputAction(reqId: reqId, id: id, op: "typeHid", ok: res.ok, message: res.message, quiet: quiet)
             }
 
         case "liveWake":
@@ -505,8 +517,25 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     var ok: Bool
                     var dataURL: String?
                     var error: String?
+                    var x: Int
+                    var y: Int
+                    var width: Int
+                    var height: Int
+                    var sourceWidth: Int?
+                    var sourceHeight: Int?
                 }
-                let payload = RegionReply(id: id, ok: res.ok, dataURL: res.ok ? res.dataURLOrError : nil, error: res.ok ? nil : res.dataURLOrError)
+                let payload = RegionReply(
+                    id: id,
+                    ok: res.ok,
+                    dataURL: res.ok ? res.dataURLOrError : nil,
+                    error: res.ok ? nil : res.dataURLOrError,
+                    x: x,
+                    y: y,
+                    width: w,
+                    height: h,
+                    sourceWidth: maxW,
+                    sourceHeight: maxH
+                )
                 if let json = jsJSON(payload) {
                     _ = try? await webView.evaluateJavaScript("window.__receiveRegionZoom?.(\(json));")
                 }
@@ -518,9 +547,12 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let y = (body["y"] as? NSNumber)?.intValue ?? 0
             let right = body["right"] as? Bool ?? false
             let doubleClick = body["double"] as? Bool ?? false
-            Task {
+            let reqId = body["reqId"] as? String ?? ""
+            let quiet = body["quiet"] as? Bool ?? false
+            enqueueSerializedInput { [weak self] in
+                guard let self else { return }
                 let res = await LiveFleetCoordinator.shared.performRemoteClick(deviceId: id, x: x, y: y, rightClick: right, doubleClick: doubleClick)
-                sendOpDone(id: id, op: "click", ok: res.ok, message: res.message)
+                self.finishInputAction(reqId: reqId, id: id, op: "click", ok: res.ok, message: res.message, quiet: quiet)
             }
 
         case "setLaunchAtLogin":
@@ -564,24 +596,32 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
 
         case "liveRemoteDrag":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
-            let x1 = (body["x1"] as? NSNumber)?.intValue ?? 0
-            let y1 = (body["y1"] as? NSNumber)?.intValue ?? 0
-            let x2 = (body["x2"] as? NSNumber)?.intValue ?? 0
-            let y2 = (body["y2"] as? NSNumber)?.intValue ?? 0
-            Task {
-                let note = await LiveFleetCoordinator.shared.performRemoteDrag(deviceId: id, x1: x1, y1: y1, x2: x2, y2: y2)
-                if !note.isEmpty { sendLiveNotice(note) }
+            let x1 = (body["from_x"] as? NSNumber)?.intValue ?? (body["x1"] as? NSNumber)?.intValue ?? 0
+            let y1 = (body["from_y"] as? NSNumber)?.intValue ?? (body["y1"] as? NSNumber)?.intValue ?? 0
+            let x2 = (body["to_x"] as? NSNumber)?.intValue ?? (body["x2"] as? NSNumber)?.intValue ?? 0
+            let y2 = (body["to_y"] as? NSNumber)?.intValue ?? (body["y2"] as? NSNumber)?.intValue ?? 0
+            let reqId = body["reqId"] as? String ?? ""
+            let quiet = body["quiet"] as? Bool ?? true
+            enqueueSerializedInput { [weak self] in
+                guard let self else { return }
+                let res = await LiveFleetCoordinator.shared.performRemoteDrag(deviceId: id, x1: x1, y1: y1, x2: x2, y2: y2)
+                self.finishInputAction(reqId: reqId, id: id, op: "drag", ok: res.ok, message: res.message, quiet: quiet)
             }
 
         case "liveRemoteScroll":
             guard enableLiveBinding, let id = body["id"] as? String else { return }
             let x = (body["x"] as? NSNumber)?.intValue ?? 0
             let y = (body["y"] as? NSNumber)?.intValue ?? 0
+            let direction = body["direction"] as? String
+            let amount = (body["amount"] as? NSNumber)?.intValue
             let dx = (body["dx"] as? NSNumber)?.intValue ?? 0
             let dy = (body["dy"] as? NSNumber)?.intValue ?? 0
-            Task {
-                let note = await LiveFleetCoordinator.shared.performRemoteScroll(deviceId: id, x: x, y: y, dx: dx, dy: dy)
-                if !note.isEmpty { sendLiveNotice(note) }
+            let reqId = body["reqId"] as? String ?? ""
+            let quiet = body["quiet"] as? Bool ?? true
+            enqueueSerializedInput { [weak self] in
+                guard let self else { return }
+                let res = await LiveFleetCoordinator.shared.performRemoteScroll(deviceId: id, x: x, y: y, direction: direction, amount: amount, dx: dx, dy: dy)
+                self.finishInputAction(reqId: reqId, id: id, op: "scroll", ok: res.ok, message: res.message, quiet: quiet)
             }
 
         case "liveLoadCategory":
@@ -681,6 +721,37 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     func sendLiveNotice(_ message: String) {
         guard didLoad, let json = jsJSON(message) else { return }
         webView.evaluateJavaScript("window.__receiveLiveNotice?.(\(json));", completionHandler: nil)
+    }
+
+    private func enqueueSerializedInput(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = inputQueueChain
+        inputQueueChain = Task { @MainActor in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+    }
+
+    private func finishInputAction(reqId: String, id: String, op: String, ok: Bool, message: String, quiet: Bool) {
+        if !reqId.isEmpty {
+            sendInputAck(reqId: reqId, id: id, op: op, ok: ok, message: message)
+        }
+        if !quiet || !ok {
+            sendOpDone(id: id, op: op, ok: ok, message: ok && quiet ? "" : message)
+        }
+    }
+
+    func sendInputAck(reqId: String, id: String, op: String, ok: Bool, message: String) {
+        guard didLoad else { return }
+        struct InputAck: Encodable {
+            var reqId: String
+            var id: String
+            var op: String
+            var ok: Bool
+            var message: String
+        }
+        guard let json = jsJSON(InputAck(reqId: reqId, id: id, op: op, ok: ok, message: message)) else { return }
+        webView.evaluateJavaScript("window.__receiveInputAck?.(\(json));", completionHandler: nil)
     }
 
     func sendOpDone(id: String, op: String, ok: Bool, message: String) {

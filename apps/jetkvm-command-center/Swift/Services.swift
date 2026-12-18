@@ -271,6 +271,30 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid screenshot region query"])
         }
 
+        let dragArgs = JetKVMDeviceSession.buildDragArguments(x1: -4, y1: 10, x2: 1400, y2: 900, boundWidth: 1280, boundHeight: 720)
+        guard (dragArgs["from_x"] as? Int) == 0,
+              (dragArgs["from_y"] as? Int) == 10,
+              (dragArgs["to_x"] as? Int) == 1279,
+              (dragArgs["to_y"] as? Int) == 719,
+              dragArgs["x1"] == nil else {
+            throw NSError(domain: "SelfTest", code: 20, userInfo: [NSLocalizedDescriptionKey: "Invalid MCP drag argument schema"])
+        }
+
+        let scrollDown = JetKVMDeviceSession.buildScrollArguments(x: 1300, y: 800, direction: "down", amount: 99, dx: 0, dy: 0, boundWidth: 1280, boundHeight: 720)
+        let scrollLeft = JetKVMDeviceSession.buildScrollArguments(x: 50, y: 60, direction: nil, amount: nil, dx: -4, dy: 0, boundWidth: 1280, boundHeight: 720)
+        guard let scrollDown,
+              (scrollDown["x"] as? Int) == 1279,
+              (scrollDown["y"] as? Int) == 719,
+              (scrollDown["direction"] as? String) == "down",
+              (scrollDown["amount"] as? Int) == 30,
+              scrollDown["dx"] == nil,
+              scrollDown["dy"] == nil,
+              let scrollLeft,
+              (scrollLeft["direction"] as? String) == "left",
+              (scrollLeft["amount"] as? Int) == 4 else {
+            throw NSError(domain: "SelfTest", code: 21, userInfo: [NSLocalizedDescriptionKey: "Invalid MCP scroll argument schema"])
+        }
+
         let sampleCard = DeskCardWidget(
             title: "Alexandria Array",
             tag: "LIVE",

@@ -28,13 +28,15 @@ export function Indicator({ d }) {
   return html`<span class=${'light ' + (!online(d) ? 'down' : (!available(d) || d.webUIControlActive) ? 'caution' : '')} title=${status(d)}><span class="sr">${status(d)}</span></span>`
 }
 
-function HostFrame({ d, tag, showAgentRing }) {
+export function HostFrame({ d, tag = true, showAgentRing = false, protectedScreen = false }) {
   const eyes = activeViewerEyes(d)
   const hasMcp = connected(d)
   const hasPerson = personViewers(d) > 0
   const hasControl = eyes.some(x => x.isControl)
-  const ringCls =
-    (hasControl ? ' control-ring' : hasMcp ? ' mcp-ring' : hasPerson ? ' viewer-ring' : '')
+  const ringCls = protectedScreen
+    ? ''
+    : (hasControl ? ' control-ring' : hasMcp ? ' mcp-ring' : hasPerson ? ' viewer-ring' : '')
+  const stopDrag = e => e.preventDefault()
 
   if (d.isLive) {
     const needsToken = !d.tokenConfigured || d.fault === 'Needs token'
@@ -45,7 +47,7 @@ function HostFrame({ d, tag, showAgentRing }) {
       ${d.waking
         ? html`<span class="no-image">${icon('bolt', 25)}Negotiating HDMI EDID…</span>`
         : d.liveImage
-        ? html`<img class="host-shot" src=${d.liveImage} width=${d.screenshotWidth || 1280} height=${d.screenshotHeight || 720} alt=${platform(d) + ' live screen of ' + d.name} draggable="false" />`
+        ? html`<img class="host-shot" src=${d.liveImage} width=${d.screenshotWidth || 1280} height=${d.screenshotHeight || 720} alt=${platform(d) + ' live screen of ' + d.name} draggable="false" onDragStart=${stopDrag} />`
         : d.isCheckingInitial
         ? html`<span class="no-image">${icon('clock', 23)}Connecting…</span>`
         : !online(d)
@@ -61,9 +63,9 @@ function HostFrame({ d, tag, showAgentRing }) {
         : osDisp
         ? html`<span class="no-image">${icon('monitor', 24)}${d.osServicesCaptureDisplay ? 'Display ' + d.osServicesCaptureDisplay + ' → ' + osDisp : 'Display ' + osDisp + ' ready'}</span>`
         : html`<span class="no-image">${icon('monitor', 25)}No HDMI signal</span>`}
-      <${ViewerOverlay} d=${d} detailed=${showAgentRing} />
-      ${d.fault && d.liveImage && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault} · Last frame</span>`}
-      ${tag && d.liveImage && html`<span class="stamp">${stale ? 'Last · ' + age(d) : age(d)}</span>`}
+      ${!protectedScreen && html`<${ViewerOverlay} d=${d} detailed=${showAgentRing} />`}
+      ${!protectedScreen && d.fault && d.liveImage && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault} · Last frame</span>`}
+      ${!protectedScreen && tag && d.liveImage && html`<span class="stamp">${stale ? 'Last · ' + age(d) : age(d)}</span>`}
     </span>`
   }
 
@@ -73,12 +75,12 @@ function HostFrame({ d, tag, showAgentRing }) {
       ? html`<span class="no-image">${icon('bolt', 25)}Negotiating HDMI EDID…</span>`
       : d.age == null
       ? html`<span class="no-image">${icon('monitor', 27)}No HDMI signal</span>`
-      : html`<img class="host-shot" src=${demoScreen} width="1280" height="720" alt=${platform(d) + ' screen of ' + d.name} draggable="false" />`}
+      : html`<img class="host-shot" src=${demoScreen} width="1280" height="720" alt=${platform(d) + ' screen of ' + d.name} draggable="false" onDragStart=${stopDrag} />`}
     <${Feed} d=${d} lcd=${false} />
-    <${ViewerOverlay} d=${d} detailed=${showAgentRing} />
+    ${!protectedScreen && html`<${ViewerOverlay} d=${d} detailed=${showAgentRing} />`}
     ${d.locked && html`<span class="locked">${icon('monitor', 26)}Locked</span>`}
-    ${d.fault && d.age != null && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault}</span>`}
-    ${tag && d.age != null && (!live.value || d.fault || captureIds.value.includes(d.id)) && html`<span class="stamp">${age(d)}</span>`}
+    ${!protectedScreen && d.fault && d.age != null && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault}</span>`}
+    ${!protectedScreen && tag && d.age != null && (!live.value || d.fault || captureIds.value.includes(d.id)) && html`<span class="stamp">${age(d)}</span>`}
   </span>`
 }
 

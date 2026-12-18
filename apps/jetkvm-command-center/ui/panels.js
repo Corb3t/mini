@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from 'preact/hooks'
 import { useSignal } from '@preact/signals'
 import { icon } from './icons.js'
 import { EyeBadge } from './eyes.js'
-import { Indicator, Snapshot, Actions } from './views.js'
+import { Indicator, Snapshot, HostFrame, Actions } from './views.js'
 import { Display } from './displays.js'
 import { MAC_FACE_META, isMacFaceLayout } from './mac_faces.js'
 import { BAMBU_FACE_META, UNRAID_FACE_META, isBambuFaceLayout, isUnraidFaceLayout } from './homelab_faces.js'
@@ -27,12 +27,13 @@ import {
   suggestedOsDisplay,
   shouldDisableLegacyOsVideo,
   isStaleLiveFrame,
+  directInputBlockReason,
   hasHeldHidKeys,
   extractTokenInput,
   formatUptime,
   formatAuditAge
 } from './data/model.js'
-import { Playback, caption } from './feeds.js'
+import { Playback, caption, live } from './feeds.js'
 import { previewMotion, zoomMotion } from './motion.js'
 import { Hardware, Portrait, Platform } from './hardware.js'
 import { route, nav } from './route.js'
@@ -56,44 +57,28 @@ import {
   launchLiveSSH,
   requestLiveRefresh,
   requestLiveRegionZoom,
-  sendLiveRemoteClick,
-  sendLiveRemoteDrag,
-  sendLiveRemoteScroll,
   setNativeLaunchAtLogin,
   setNativeDemoScenariosVisible
 } from './bridge.js'
-
-function mapBrowserKeyToWire(e) {
-  const mods = []
-  if (e.ctrlKey) mods.push('ctrl')
-  if (e.altKey) mods.push('alt')
-  if (e.shiftKey && (e.key.length > 1 || e.ctrlKey || e.altKey || e.metaKey)) mods.push('shift')
-  if (e.metaKey) mods.push('cmd')
-  const special = {
-    Enter: 'enter',
-    Escape: 'esc',
-    Tab: 'tab',
-    Backspace: 'backspace',
-    Delete: 'del',
-    ' ': 'space',
-    ArrowUp: 'up',
-    ArrowDown: 'down',
-    ArrowLeft: 'left',
-    ArrowRight: 'right',
-    Home: 'home',
-    End: 'end',
-    PageUp: 'pageup',
-    PageDown: 'pagedown'
-  }
-  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null
-  if (special[e.key]) return [...mods, special[e.key]].join('+')
-  if (/^F([1-9]|1[0-2])$/.test(e.key)) return [...mods, e.key.toLowerCase()].join('+')
-  if (e.key.length === 1) {
-    if (mods.length) return [...mods, e.key.toLowerCase()].join('+')
-    return { text: e.key }
-  }
-  return null
-}
+import {
+  queueDepth,
+  inputError,
+  isActivelyCapturing,
+  isLocalReleaseChord,
+  armCapture,
+  syncStageFocus,
+  releaseCapture,
+  clearInputError,
+  mapBrowserKeyToWire,
+  enqueueInput,
+  computeRenderedImageBox,
+  beginPointerDown,
+  updatePointerMove,
+  finishPointerUp,
+  cancelPendingPointerGesture,
+  triggerRightClick,
+  triggerWheelScroll
+} from './input_controller.js'
 
 const commands = {
   mac: [
@@ -133,39 +118,85 @@ const commands = {
   ]
 }
 
-function computeRenderedImageBox(img) {
-  const rect = img.getBoundingClientRect()
-  if (!rect.width || !rect.height || !img.naturalWidth || !img.naturalHeight) return null
-  const imgRatio = img.naturalWidth / img.naturalHeight
-  const boxRatio = rect.width / rect.height
-  if (imgRatio > boxRatio) {
-    const drawH = rect.width / imgRatio
-    return {
-      left: rect.left,
-      top: rect.top + (rect.height - drawH) / 2,
-      width: rect.width,
-      height: drawH
-    }
-  }
-  const drawW = rect.height * imgRatio
-  return {
-    left: rect.left + (rect.width - drawW) / 2,
-    top: rect.top,
-    width: drawW,
-    height: rect.height
-  }
-}
-
-export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, go }) {
-  const interactive = useSignal(false)
-  const lastInput = useSignal('')
+export function Console({
+  d,
+  missingHost = null,
+  detached = false,
+  privacyBlur = false,
+  loading = false,
+  notice = '',
+  regionZoom = null,
+  pendingOps = {},
+  opErrors = {},
+  go
+}) {
+  const zoom = useSignal(false)
+  const moreOpen = useSignal(false)
   const stageRef = useRef(null)
-  const dragStart = useRef(null)
-  const lastWheelAt = useRef(0)
+  const zoomViewportRef = useRef(null)
+  const moreBtnRef = useRef(null)
+  const moreMenuRef = useRef(null)
+
+  useLayoutEffect(() => {
+    zoom.value = false
+    moreOpen.value = false
+  }, [d?.id])
+
+  useLayoutEffect(() => {
+    if (!moreOpen.value) return
+    const onPointerDown = e => {
+      if (moreMenuRef.current?.contains(e.target) || moreBtnRef.current?.contains(e.target)) return
+      moreOpen.value = false
+    }
+    const onKeyDown = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        moreOpen.value = false
+        moreBtnRef.current?.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [moreOpen.value])
+
+  const guardOpts = { livePlaying: live.value, privacyBlur }
+  const blockReason = d ? directInputBlockReason(d, guardOpts) : null
+  const isCapturing = d ? isActivelyCapturing(d.id) : false
+
+  useLayoutEffect(() => {
+    if (isCapturing && blockReason) {
+      releaseCapture(blockReason.code)
+    }
+  }, [isCapturing, blockReason?.code])
+
+  if (!d) {
+    const lostName = missingHost?.name || 'Selected host'
+    return html`<section class=${'page console op-console unavailable-console' + (detached ? ' detached-console' : '')}>
+      <header class="op-header">
+        ${!detached && html`<button type="button" class="icon back" title="Back to devices" aria-label="Back to devices" onClick=${() => go('devices')}>${icon('left')}</button>`}
+        <div class="op-host-btn unavailable-title">
+          <span class="light down" aria-hidden="true"></span>
+          <span class="op-host-name">${lostName}</span>
+        </div>
+        <span class="spacer"></span>
+      </header>
+      <div class="op-stage-shell unavailable-stage" data-point="snapshot">
+        <div class="unavailable-card">
+          ${icon('warn', 28)}
+          <h2>${lostName} is no longer available</h2>
+          <p>Input capture was stopped and unsent keystrokes were cancelled so nothing can reach another computer.</p>
+          ${!detached && html`<button type="button" class="primary" onClick=${() => go('devices')}>Back to devices</button>`}
+        </div>
+      </div>
+    </section>`
+  }
+
   const prefs = readClientViewPrefs(d.id)
-  const totalPages = d.isLive && d.model === 'JetKVM Mini' ? 4 : 3
-  const pageNum = ((d.lcdPage || 0) % totalPages) + 1
-  const quickMacros = (commands[d.screen] || []).slice(0, 4)
   const usbDetached = isUsbDetached(d)
   const osDisp = suggestedOsDisplay(d)
   const disableLegacyOs = shouldDisableLegacyOsVideo(d)
@@ -175,193 +206,287 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
     ? online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && !d.webUIControlActive
     : (available(d) || d.fault === 'No HDMI') && !controlled(d)
   const resDisplay = d.isLive ? (d.resolutionLabel || '') : (d.age != null ? d.qualityLabel : '')
-  const skuTag = d.sku === 'jetkvm-mini-wireless' ? 'Wi-Fi' : d.sku === 'jetkvm-mini-ethernet' ? 'Ethernet' : ''
   const warnText = warning(d)
   const opErr = opErrors[d.id]
+  const activeInputErr = inputError.value?.deviceId === d.id ? inputError.value.message : ''
   const mountedCount = (d.media || []).filter(m => m.mounted).length
   const hasFilter = prefs.videoBrightness !== 100 || prefs.videoContrast !== 100 || prefs.videoSaturation !== 100
   const stageStyle = hasFilter
     ? '--host-filter:brightness(' + prefs.videoBrightness + '%) contrast(' + prefs.videoContrast + '%) saturate(' + prefs.videoSaturation + '%)'
     : ''
+  const viewerEyes = activeViewerEyes(d)
+  const viewerSummary = viewerSummaryText(d)
+  const hasRegionTile = !!(
+    zoom.value &&
+    d.isLive &&
+    regionZoom &&
+    regionZoom.id === d.id &&
+    regionZoom.dataURL &&
+    regionZoom.sourceWidth > 0 &&
+    regionZoom.sourceHeight > 0
+  )
 
-  const resolveHostCoords = e => {
-    const img = stageRef.current?.querySelector('.host-frame img.host-shot')
-    if (!img) return null
-    const box = computeRenderedImageBox(img) || img.getBoundingClientRect()
-    if (e.clientX < box.left || e.clientX > box.left + box.width || e.clientY < box.top || e.clientY > box.top + box.height) return null
-    const w = img.naturalWidth || 1280
-    const h = img.naturalHeight || 720
-    return {
-      x: Math.round(((e.clientX - box.left) / box.width) * w),
-      y: Math.round(((e.clientY - box.top) / box.height) * h)
+  const toggleStageZoom = () => {
+    const next = !zoom.value
+    zoom.value = next
+    if (!next) {
+      go('clearRegionZoom')
+      if (zoomViewportRef.current) {
+        zoomViewportRef.current.scrollLeft = 0
+        zoomViewportRef.current.scrollTop = 0
+      }
+      return
     }
+    requestAnimationFrame(() => {
+      const vp = zoomViewportRef.current
+      if (vp) {
+        vp.scrollLeft = Math.max(0, Math.round((vp.scrollWidth - vp.clientWidth) / 2))
+        vp.scrollTop = Math.max(0, Math.round((vp.scrollHeight - vp.clientHeight) / 2))
+      }
+      if (d.isLive && d.liveImage) {
+        const img = stageRef.current?.querySelector('.host-frame img.host-shot')
+        if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const natW = img.naturalWidth
+          const natH = img.naturalHeight
+          const cropW = Math.min(natW, Math.max(32, Math.min(480, Math.round(natW * 0.45))))
+          const cropH = Math.min(natH, Math.max(32, Math.min(270, Math.round(natH * 0.45))))
+          const rx = Math.max(0, Math.round((natW - cropW) / 2))
+          const ry = Math.max(0, Math.round((natH - cropH) / 2))
+          requestLiveRegionZoom(d.id, rx, ry, cropW, cropH, natW, natH)
+        }
+      }
+    })
   }
 
+  const startQuickControl = () => {
+    if (blockReason) return
+    armCapture(d, stageRef.current, guardOpts)
+  }
+
+  const stopQuickControl = () => {
+    releaseCapture('manual')
+    requestAnimationFrame(() => {
+      document.querySelector('.op-control-btn')?.focus({ preventScroll: true })
+    })
+  }
+
+  const getHostImg = () => stageRef.current?.querySelector('.host-frame img.host-shot') || null
+
   const onStagePointerDown = e => {
-    if (!interactive.value || !canSendHid) return
-    const pt = resolveHostCoords(e)
-    if (!pt) return
-    dragStart.current = { ...pt, button: e.button }
-    stageRef.current?.focus({ preventScroll: true })
+    if (blockReason) return
+    if (!isCapturing) {
+      armCapture(d, stageRef.current, guardOpts)
+      return
+    }
+    beginPointerDown(d.id, getHostImg(), e)
+  }
+
+  const onStagePointerMove = e => {
+    if (!isCapturing || blockReason) return
+    updatePointerMove(d.id, e)
   }
 
   const onStagePointerUp = e => {
-    if (!interactive.value || !canSendHid || !dragStart.current) return
-    const start = dragStart.current
-    dragStart.current = null
-    const end = resolveHostCoords(e)
-    if (!end) return
-    const dist = Math.hypot(end.x - start.x, end.y - start.y)
-    if (dist >= 14 && start.button === 0) {
-      lastInput.value = 'Drag (' + start.x + ',' + start.y + ') → (' + end.x + ',' + end.y + ')'
-      if (d.isLive) sendLiveRemoteDrag(d.id, start.x, start.y, end.x, end.y)
-      else go('simInput', lastInput.value)
-    }
+    if (!isCapturing || blockReason) return
+    finishPointerUp(d.id, getHostImg(), e)
   }
 
-  const onStageClick = e => {
-    if (!interactive.value) return go('preview')
-    if (!canSendHid) return
-    const pt = resolveHostCoords(e)
-    if (!pt) return
-    e.preventDefault()
-    e.stopPropagation()
-    const isRight = e.type === 'contextmenu' || e.button === 2
-    const isDouble = e.detail === 2
-    lastInput.value = (isRight ? 'Right-click' : isDouble ? 'Double-click' : 'Click') + ' (' + pt.x + ', ' + pt.y + ')'
-    if (d.isLive) sendLiveRemoteClick(d.id, pt.x, pt.y, isRight, isDouble)
-    else go('simInput', lastInput.value)
+  const onStageContextMenu = e => {
+    if (!isCapturing || blockReason) return
+    triggerRightClick(d.id, getHostImg(), e)
   }
 
   const onStageWheel = e => {
-    if (!interactive.value || !canSendHid) return
-    const pt = resolveHostCoords(e)
-    if (!pt) return
-    e.preventDefault()
-    const now = performance.now()
-    if (prefs.scrollThrottling > 0 && now - lastWheelAt.current < prefs.scrollThrottling) return
-    lastWheelAt.current = now
-    const mult = prefs.invertScroll ? -1 : 1
-    const dy = Math.round(Math.sign(e.deltaY) * mult * -3)
-    const dx = Math.round(Math.sign(e.deltaX) * mult * 3)
-    if (!dx && !dy) return
-    lastInput.value = 'Scroll (' + dy + ')'
-    if (d.isLive) sendLiveRemoteScroll(d.id, pt.x, pt.y, dx, dy)
+    if (!isCapturing || blockReason) return
+    triggerWheelScroll(d.id, getHostImg(), e, prefs)
   }
 
   const onStageKeyDown = e => {
-    if (!interactive.value || !canSendHid) return
+    if (isLocalReleaseChord(e)) {
+      e.preventDefault()
+      e.stopPropagation()
+      stopQuickControl()
+      return
+    }
+    if (!isCapturing || blockReason) return
     const mapped = mapBrowserKeyToWire(e)
     if (!mapped) return
     e.preventDefault()
     e.stopPropagation()
-    if (typeof mapped === 'object' && mapped.text) {
-      lastInput.value = 'Type "' + mapped.text + '"'
-      go('typeHid', mapped.text)
-    } else {
-      lastInput.value = 'Key ' + mapped
-      go('send', d.isLive ? { label: mapped, keys: mapped } : mapped)
-    }
+    enqueueInput(d.id, mapped)
   }
 
-  return html`<section class=${'page console scroll' + (detached ? ' detached-console' : '')}>
-    ${!detached && html`<div class="row console-toolbar">
-      <button class="device-info" data-point="target" onClick=${() => go('info')}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('info', 15)}</button>
+  const renderRecoveryButton = () => {
+    if (!blockReason || !blockReason.actionLabel || !blockReason.action) return null
+    const primaryAction = ['wakeHost', 'enable1080p60', 'useOsDisplay', 'useHdmi'].includes(blockReason.action)
+    const runRecovery = () => {
+      switch (blockReason.action) {
+        case 'toggleBlur': return go('toggleBlur')
+        case 'resumePoll': return go('resumePoll')
+        case 'refreshOne': return go('refreshOne')
+        case 'wakeHost': return go('wakeHost', d.id)
+        case 'enable1080p60': return go('enable1080p60', d.id)
+        case 'useOsDisplay': return go('setOsDisplay', { id: d.id, displayId: blockReason.displayId, enabled: true })
+        case 'useHdmi': return go('setOsDisplay', { id: d.id, displayId: '', enabled: false })
+        case 'take': return go('take', d.id)
+        case 'settings': return go('settings', d.id)
+        case 'keys': return go('keys', d.id)
+        case 'unlock': return go('unlock', d.id)
+        default: return go(blockReason.action, d.id)
+      }
+    }
+    return html`<button type="button" class=${(primaryAction ? 'primary' : 'control') + ' compact-btn op-recover-btn'}
+      disabled=${(blockReason.action === 'refreshOne' && loading) || (blockReason.action === 'wakeHost' && (d.waking || busyOp('wake') || d.webUIControlActive))}
+      onClick=${runRecovery}>${blockReason.actionLabel}</button>`
+  }
+
+  const statusText = activeInputErr || opErr
+    ? (activeInputErr || opErr)
+    : blockReason
+    ? blockReason.message
+    : isCapturing
+    ? ('Controlling · ⌃⌥Esc to release' + (queueDepth.value > 0 ? ' · Sending (' + queueDepth.value + ')' : ''))
+    : notice
+    ? notice
+    : warnText
+    ? warnText
+    : d.isLive
+    ? ('Snapshot · 4.5s poll · ' + age(d) + (resDisplay ? ' · ' + resDisplay : ''))
+    : ('Simulated feed · ' + (live.value ? 'Live demo' : 'Paused') + (resDisplay ? ' · ' + resDisplay : ''))
+
+  const statusIsWarn = !!(activeInputErr || opErr || blockReason || warnText)
+
+  const closeMenuAnd = fn => {
+    moreOpen.value = false
+    fn()
+  }
+
+  return html`<section class=${'page console op-console' + (detached ? ' detached-console' : '')}>
+    <header class="op-header">
+      ${!detached && html`<button type="button" class="icon back" title="Back to devices" aria-label="Back to devices" onClick=${() => { releaseCapture('back'); go('devices') }}>${icon('left')}</button>`}
+      <button type="button" class="op-host-btn" data-point="target" title=${d.name + ' · ' + platform(d)} onClick=${() => go('info')}>
+        <${Hardware} d=${d} />
+        <${Indicator} d=${d} />
+        <span class="op-host-name">${d.name}</span>
+        ${icon('info', 14)}
+      </button>
+      ${viewerEyes.length > 0 && html`
+        <div class="op-viewers" role="group" title=${viewerSummary} aria-label=${viewerSummary}>
+          <span class="row-eyes" aria-hidden="true">${viewerEyes.slice(0, 2).map(item => html`<${EyeBadge} key=${item.key} kind=${item.kind} size=${18} />`)}</span>
+          ${controlled(d) && html`<button type="button" class="control compact-btn op-take-btn" onClick=${() => go('take', d.id)}>Take control</button>`}
+        </div>
+      `}
       <span class="spacer"></span>
-      <div class="console-head-tools">
-        ${canSendHid && html`
-          <button type="button" class=${'control compact-btn ' + (interactive.value ? 'active-pill' : '')}
-            aria-pressed=${interactive.value}
-            title="Capture mouse clicks, drags, wheel scroll, and keyboard input directly in Command Center"
-            onClick=${() => {
-              interactive.value = !interactive.value
-              if (interactive.value) requestAnimationFrame(() => stageRef.current?.focus({ preventScroll: true }))
-            }}>
-            ${icon('pointer', 13)} ${interactive.value ? 'Interactive On' : 'Interact'}
-          </button>
-        `}
-        ${d.isLive && hasLiveTransport() && html`
-          <button class="control compact-btn" title="Open live interactive WebRTC stream window" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 13)} Stream</button>
-        `}
-        ${hasLiveTransport() && html`<button class="subtle" title="Open detached paired preview window" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 14)} Window</button>`}
-        <button class="icon" title="Previous device" aria-label="Previous device" onClick=${() => go('prev')}>${icon('left')}</button>
-        <button class="icon" title="Next device" aria-label="Next device" onClick=${() => go('next')}>${icon('right')}</button>
+      ${isCapturing
+        ? html`<button type="button" class="op-control-btn op-release-btn" aria-pressed="true"
+            title="Release keyboard and pointer capture (⌃⌥Esc or Ctrl+])"
+            onClick=${stopQuickControl}>Controlling · Release</button>`
+        : !blockReason && d.isLive && hasLiveTransport() && html`<button type="button" class="op-control-btn control compact-btn" aria-pressed="false"
+            title="Capture mouse and keyboard directly in this view"
+            onClick=${startQuickControl}>${icon('pointer', 13)} Quick control</button>`}
+      ${!detached && hasLiveTransport() && html`
+        <button type="button" class="icon op-icon-btn" title="Pop out resizable KVM window" aria-label="Pop out resizable KVM window" onClick=${() => openDetachedKVMWindow(d, route.value)}>${icon('launch', 15)}</button>
+      `}
+      <button type="button" class=${'icon op-icon-btn ' + (loading ? 'busy' : '')} title="Refresh snapshot (R)" aria-label="Refresh snapshot" disabled=${loading} onClick=${() => go('refreshOne')}>${icon('refresh', 15)}</button>
+    </header>
+
+    <div class="op-stage-wrap">
+      <div
+        ref=${stageRef}
+        role="application"
+        tabIndex="0"
+        data-point="snapshot"
+        data-capturing=${isCapturing ? 'true' : 'false'}
+        data-device-id=${d.id}
+        style=${stageStyle}
+        class=${'op-stage-shell' + (isCapturing ? ' is-capturing' : '') + (prefs.hideCursor && isCapturing ? ' hide-local-cursor' : '') + (prefs.videoScaling === 'actual' ? ' actual-scale' : '')}
+        onFocus=${() => syncStageFocus(d.id, true)}
+        onBlur=${() => syncStageFocus(d.id, false)}
+        onPointerDown=${onStagePointerDown}
+        onPointerMove=${onStagePointerMove}
+        onPointerUp=${onStagePointerUp}
+        onPointerCancel=${cancelPendingPointerGesture}
+        onContextMenu=${onStageContextMenu}
+        onWheel=${onStageWheel}
+        onKeyDown=${onStageKeyDown}>
+        <span class="sr">${d.name} remote desktop${isCapturing ? ' (capturing input)' : ''}</span>
+        <div ref=${zoomViewportRef} class=${'op-zoom-viewport' + (zoom.value ? ' is-zoomed' : '')}>
+          <div class=${'op-zoom-canvas' + (zoom.value ? ' is-zoomed' : '')}>
+            <${HostFrame} d=${d} tag=${false} protectedScreen=${true} />
+            ${hasRegionTile && html`
+              <img
+                class="region-crop-tile"
+                src=${regionZoom.dataURL}
+                alt=""
+                draggable="false"
+                style=${'left:' + ((regionZoom.x / regionZoom.sourceWidth) * 100) + '%;top:' + ((regionZoom.y / regionZoom.sourceHeight) * 100) + '%;width:' + ((regionZoom.width / regionZoom.sourceWidth) * 100) + '%;height:' + ((regionZoom.height / regionZoom.sourceHeight) * 100) + '%'} />
+            `}
+          </div>
+        </div>
       </div>
-    </div>`}
-    <div ref=${stageRef}
-      role=${interactive.value ? 'application' : 'button'}
-      tabIndex="0"
-      aria-label=${interactive.value ? undefined : null}
-      style=${stageStyle}
-      class=${'large-pick' + (interactive.value ? ' interactive-stage' : '') + (prefs.hideCursor && interactive.value ? ' hide-local-cursor' : '') + (prefs.videoScaling === 'actual' ? ' actual-scale' : '')}
-      data-point="snapshot"
-      title=${interactive.value ? 'Interactive KVM active: click, drag, scroll, or type directly on host' : 'Enlarge snapshot'}
-      onPointerDown=${onStagePointerDown}
-      onPointerUp=${onStagePointerUp}
-      onClick=${onStageClick}
-      onContextMenu=${interactive.value ? onStageClick : null}
-      onWheel=${interactive.value ? onStageWheel : null}
-      onKeyDown=${interactive.value ? onStageKeyDown : (e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go('preview') } })}>
-      <span class="sr">${interactive.value ? 'Interactive KVM screen for ' + d.name + ' · ' : 'Enlarge ' + d.name + ' snapshot · '}</span>
-      <${Snapshot} d=${d} tag=${false} showAgentRing=${true} onCycleLcd=${id => go('cycleLcd', id)} />
-      <span class="stamp">${interactive.value ? 'Interactive' : icon('expand', 15)}</span>
     </div>
-    <div class="row caption console-meta">
-      ${detached && html`<button class="device-info compact-device-info" data-point="target" onClick=${() => go('info')}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('info', 14)}</button><span>·</span>`}
-      <${Platform} d=${d} />
-      <span>· ${caption(d)}${skuTag ? ' · ' + skuTag : ''}</span>
-      <div class="console-pills">
-        <button class="subtle lcd-pill" onClick=${() => go('cycleLcd', d.id)} title="Cycle physical JetKVM display page">LCD p${pageNum}/${totalPages}</button>
-        <button class=${'subtle lcd-pill ' + (d.deskCard ? 'active-pill' : '')} onClick=${() => go('lcd', d.id)} title=${d.model === 'JetKVM Mini' ? 'Configure, preview & push Mini physical screen widget (V)' : 'Inspect live physical JetKVM display (V)'}>${d.model === 'JetKVM Mini' ? 'Screen widget' : 'Display'}</button>
-        <button class="subtle lcd-pill" onClick=${() => go('openSettingsTab', { id: d.id, tab: 'media' })} title="Manage Virtual Media & TF card">${mountedCount ? 'Media (Mounted)' : 'Media'}</button>
-        ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
-          <button class=${'subtle lcd-pill ' + (d.jigglerEnabled ? 'active-pill' : '')} disabled=${busyOp('jiggler')} title="Toggle USB Mouse Jiggler to prevent host sleep"
-            onClick=${() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled })}>${busyOp('jiggler') ? 'Saving…' : d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}</button>
-        `}
-        ${hasHeldHidKeys(d) && liveCtrl && html`
-          <button class="subtle lcd-pill warn-pill" disabled=${busyOp('releaseKeys')} title="Held USB HID keys detected — release all keys"
-            onClick=${() => go('releaseKeys', d.id)}>Release keys</button>
-        `}
-      </div>
-      ${prefs.showPressedKeys && lastInput.value && html`<span class="caption">· ${lastInput.value}</span>`}
+
+    <div class="op-status-bar" role="status" aria-live="polite" data-point="access">
+      <span class=${'op-status-text' + (statusIsWarn ? ' is-warn' : isCapturing ? ' is-capturing' : '')} title=${statusText}>
+        ${statusIsWarn && icon('warn', 13)}
+        <span>${statusText}</span>
+      </span>
       <span class="spacer"></span>
-      ${resDisplay && html`<span class="console-res">${resDisplay}</span>`}
+      ${(activeInputErr || opErr)
+        ? html`<button type="button" class="subtle compact-btn op-recover-btn" onClick=${() => { clearInputError(d.id); go('clearOpError', d.id) }}>Dismiss</button>`
+        : renderRecoveryButton()}
+      <button type="button" class=${'subtle compact-btn op-zoom-btn ' + (zoom.value ? 'active-pill' : '')} aria-pressed=${zoom.value}
+        title="Toggle 2× zoom on host screen only"
+        onClick=${toggleStageZoom}>${icon('zoom', 13)} 2×</button>
     </div>
-    ${opErr
-      ? html`<div class="row warning">${icon('warn')}<span>${opErr}</span><span class="spacer"></span><button class="subtle compact-btn" onClick=${() => go('clearOpError', d.id)}>Dismiss</button></div>`
-      : warnText && html`<p class="warning">${icon('warn')}${warnText}</p>`}
-    <div class="row" data-point="access">
-      ${activeViewerEyes(d).length > 0
-        ? html`<span class="row-eyes" aria-hidden="true">${activeViewerEyes(d).slice(0, 2).map(item => html`<${EyeBadge} key=${item.key} kind=${item.kind} size=${19} />`)}</span>`
-        : icon('mcp', 19)}
-      ${d.isLive
-        ? html`<span>${d.tokenConfigured
-            ? (d.tokenSource || 'Local Vault') + ' · ' + (d.tokenRole || 'Checking…') +
-              (personViewers(d) > 0 ? ' · ' + personViewers(d) + ' viewing' : '') +
-              (d.liveAgents?.length ? ' · ' + d.liveAgents[0].agent + (d.liveAgents[0].model ? ' (' + d.liveAgents[0].model + ')' : '') : d.lastAgentName ? ' · Last: ' + d.lastAgentName : '') +
-              (d.osServicesConnected ? ' · OS Svc ' + (d.osServicesVersion || '') : '')
-            : 'No API token saved'}</span>
-            <span class="spacer"></span>
-            ${d.fault === '1080p60 refused' && d.tokenRole === 'Admin' && html`<button class="primary compact-btn" disabled=${busyOp('force1080p60')} onClick=${() => go('enable1080p60', d.id)}>Allow 1080p60</button>`}
-            ${disableLegacyOs && d.tokenRole === 'Admin' && html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: '', enabled: false })}>Use HDMI</button>`}
-            ${osDisp && html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: osDisp, enabled: true })}>Use Display ${osDisp}</button>`}
-            ${d.isLive && detached && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>Live WebRTC</button>`}
-            <button class="subtle" onClick=${() => go('agents')}>MCP ${icon('right', 12)}</button>`
-        : html`<span>${viewerSummaryText(d) || 'No active viewer or MCP session'}</span>
-            <span class="spacer"></span>
-            ${controlled(d)
-              ? html`<button class="control compact-btn" onClick=${() => go('take', d.id)}>Take control</button>`
-              : !detached && html`<button class="subtle" onClick=${() => go('agents')}>Activity ${icon('right', 12)}</button>`}`}
-    </div>
-    ${detached && canSendHid && html`<div class="row quick-macro-bar">
-      <span class="caption">USB HID:</span>
-      ${quickMacros.map(([act, , wire]) => html`<button key=${act} class="control compact-btn" disabled=${busyOp('shortcut')} onClick=${() => go('send', { label: act, keys: wire })}>${act}</button>`)}
-    </div>`}
-    <div class="actions console-actions">
-      <button class="primary" onClick=${() => go('preview')}>${icon('expand')}${detached ? 'Zoom 2×' : 'Expand'}</button>
-      <button disabled=${!d.ssh && !d.guestTerminalReady} onClick=${() => go('ssh')}>${icon('terminal')}SSH</button>
-      <button disabled=${!(canSendHid || d.guestClipboardReady || (d.isLive && usbDetached && liveCtrl))} onClick=${() => go('keys')}>${icon('keys')}${d.isLive && usbDetached ? 'LAN WOL' : 'Shortcuts'}</button>
-      <button onClick=${() => go('settings')}>${icon('sliders')}Settings</button>
+
+    <div class="op-actions">
+      ${d.isLive && hasLiveTransport()
+        ? html`<button type="button" class="primary op-primary-btn" title="Open continuous low-latency WebRTC video session" onClick=${() => openLiveWebRTCWindow(d)}>${icon('monitor', 14)} Live session</button>`
+        : html`<button type="button" class="primary op-primary-btn op-control-btn" disabled=${!!blockReason && !isCapturing}
+            onClick=${isCapturing ? stopQuickControl : startQuickControl}>${icon('pointer', 14)} ${isCapturing ? 'Release' : 'Quick control'}</button>`}
+      <button type="button" class="control console-shortcuts-btn" disabled=${!(canSendHid || d.guestClipboardReady || (d.isLive && usbDetached && liveCtrl))} onClick=${() => go('keys')}>
+        ${icon('keys', 14)} ${d.isLive && usbDetached ? 'LAN WOL' : 'Shortcuts'}
+      </button>
+      <button type="button" class=${'control op-release-keys-btn ' + (hasHeldHidKeys(d) ? 'warn-pill' : '')}
+        disabled=${busyOp('releaseKeys') || (d.isLive && (!liveCtrl || usbDetached || d.webUIControlActive))}
+        title="Release all held USB HID keys and modifiers"
+        onClick=${() => go('releaseKeys', d.id)}>
+        ${icon('hand', 14)} ${busyOp('releaseKeys') ? 'Releasing…' : 'Release keys'}
+      </button>
+      <button type="button" class=${'control op-lcd-btn ' + (d.deskCard ? 'active-pill' : '')}
+        title=${d.model === 'JetKVM Mini' ? 'Inspect and configure Mini physical LCD (V)' : 'Inspect physical JetKVM display (V)'}
+        onClick=${() => go('lcd', d.id)}>
+        ${icon('face', 14)} ${d.model === 'JetKVM Mini' ? 'Mini LCD' : 'KVM LCD'}
+      </button>
+      <div class="op-more-wrap">
+        <button ref=${moreBtnRef} type="button" class="control op-more-btn" aria-haspopup="menu" aria-expanded=${moreOpen.value}
+          onClick=${() => { moreOpen.value = !moreOpen.value }}>
+          More ${icon('down', 13)}
+        </button>
+        ${moreOpen.value && html`
+          <div ref=${moreMenuRef} class="op-more-menu material" role="menu" aria-label="Device tools">
+            ${!detached && hasLiveTransport() && html`
+              <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => openDetachedKVMWindow(d, route.value))}>${icon('launch', 14)} Pop out window</button>
+            `}
+            <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('paired', d.id))}>${icon('both', 14)} Paired host + LCD view</button>
+            <button type="button" role="menuitem" disabled=${!d.ssh && !d.guestTerminalReady} onClick=${() => closeMenuAnd(() => go('ssh', d.id))}>${icon('terminal', 14)} SSH & USB shell</button>
+            <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('openSettingsTab', { id: d.id, tab: 'media' }))}>${icon('disc', 14)} ${mountedCount ? 'Virtual media (Mounted)' : 'Virtual media'}</button>
+            ${d.isLive && online(d) && d.tokenConfigured && !isAuthFault(d) && liveCtrl && !usbDetached && html`
+              <button type="button" role="menuitem" disabled=${busyOp('jiggler')} onClick=${() => closeMenuAnd(() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled }))}>
+                ${icon('pointer', 14)} ${d.jigglerEnabled ? 'Disable mouse jiggler' : 'Enable mouse jiggler'}
+              </button>
+            `}
+            <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('toggleBlur'))}>${icon(privacyBlur ? 'eye' : 'eyeOff', 14)} ${privacyBlur ? 'Turn off privacy blur' : 'Turn on privacy blur'}</button>
+            <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('togglePoll'))}>${icon(live.value ? 'pause' : 'play', 14)} ${live.value ? 'Pause snapshot polling' : 'Resume snapshot polling'}</button>
+            ${!detached && html`
+              <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('agents'))}>${icon('mcp', 14)} API & MCP activity</button>
+            `}
+            <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('info', d.id))}>${icon('info', 14)} Device details</button>
+            <button type="button" role="menuitem" onClick=${() => closeMenuAnd(() => go('settings', d.id))}>${icon('sliders', 14)} Device settings</button>
+          </div>
+        `}
+      </div>
     </div>
   </section>`
 }
@@ -1012,7 +1137,17 @@ export function Sheet({
       for (const t of demoTypeTimers.current) clearTimeout(t)
       demoTypeTimers.current = []
       el.close()
-      if (before?.isConnected) before.focus({ preventScroll: true })
+      if (before && before.isConnected && !before.disabled && before !== document.body && before !== document.documentElement) {
+        before.focus({ preventScroll: true })
+      } else {
+        const fallback =
+          document.querySelector('.op-control-btn:not(:disabled)') ||
+          document.querySelector('.op-more-btn:not(:disabled)') ||
+          document.querySelector('.back:not(:disabled)') ||
+          document.querySelector('[data-unit][aria-pressed="true"]') ||
+          document.querySelector('.popover button:not(:disabled)')
+        fallback?.focus({ preventScroll: true })
+      }
     }
   }, [])
 
@@ -1031,6 +1166,7 @@ export function Sheet({
     info: 'Device details',
     lcd: d?.model === 'JetKVM Mini' ? 'Mini screen widget' : 'JetKVM physical display',
     add: isLiveMode ? 'Add a Tailscale KVM' : 'Add a demo KVM',
+    paired: 'Paired host & display',
     preview: 'Host & KVM'
   }
 
@@ -1170,10 +1306,10 @@ export function Sheet({
   return html`<dialog ref=${dialog} class=${'material ' + panel + (privacyBlur ? ' privacy-blur' : '')} aria-label=${title} onCancel=${e => { e.preventDefault(); done() }} onClick=${e => { if (e.target === dialog.current) done() }}>
     <div class="sheet-core">
       <div class="bar compact-bar">
-        ${d && ['settings', 'preview', 'keys', 'ssh', 'lcd'].includes(panel) && html`<${Hardware} d=${d} />`}
+        ${d && ['settings', 'preview', 'paired', 'keys', 'ssh', 'lcd'].includes(panel) && html`<${Hardware} d=${d} />`}
         <div>
           <h2>${title}</h2>
-          ${d && ['info', 'settings', 'preview', 'keys', 'ssh', 'lcd'].includes(panel) && html`<div class="caption">${d.name} · ${platform(d)}${d.isLive ? ' · ' + d.host : ''}</div>`}
+          ${d && ['info', 'settings', 'preview', 'paired', 'keys', 'ssh', 'lcd'].includes(panel) && html`<div class="caption">${d.name} · ${platform(d)}${d.isLive ? ' · ' + d.host : ''}</div>`}
         </div>
         <span class="spacer"></span>
         ${panel === 'lcd' && rows.length > 1 && html`
@@ -1229,6 +1365,17 @@ export function Sheet({
             </div>
           </div>
         </div>`)}
+
+      ${panel === 'paired' && d && html`
+        <div class="paired-preview-box">
+          <${Snapshot} d=${d} tag=${false} showAgentRing=${false} onCycleLcd=${id => go('cycleLcd', id)} />
+        </div>
+        <div class="row sheet-footer">
+          <span class="caption">${d.model} · LCD p${((d.lcdPage || 0) % totalLcdPages) + 1}/${totalLcdPages}</span>
+          <span class="spacer"></span>
+          <button type="button" class="control compact-btn" onClick=${() => go('cycleLcd', d.id)}>Next LCD page</button>
+          <button type="button" class="primary compact-btn" onClick=${() => go('lcd', d.id)}>${d.model === 'JetKVM Mini' ? 'Widget Studio' : 'Display details'}</button>
+        </div>`}
 
       ${panel === 'preview' && d && html`
         <div class="zoom-stage">

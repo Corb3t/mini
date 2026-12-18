@@ -50,13 +50,26 @@ jobs:
     width: popover
     start: "?v=a&data=ideal&node=console&id=win"
     steps:
-      - tap: ".console-actions button:nth-child(3)"
+      - tap: ".console-shortcuts-btn"
     budget:
       taps: 1
       scrolls: 0
     done:
       - visible: "dialog.keys"
       - text: "Type clipboard via USB HID"
+  - id: operate-focused-console
+    says: Open a KVM from the paired grid into the full-width protected operating console
+    width: popover
+    start: "?v=a&data=ideal&node=devices"
+    steps:
+      - tap: "[data-unit=mini]"
+      - tap: ".actions .primary"
+    budget:
+      taps: 2
+      scrolls: 0
+    done:
+      - visible: ".op-console"
+      - eval: "(() => { const s = document.querySelector('.op-stage-shell'); const r = s?.getBoundingClientRect(); return !!r && r.width >= 580 && r.height >= 325 && s.querySelectorAll('.viewer-overlay,.stamp').length === 0 })()"
   - id: review-mcp-activity
     says: Check active MCP sessions and filter the activity log
     width: popover

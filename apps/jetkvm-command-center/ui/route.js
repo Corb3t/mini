@@ -72,11 +72,18 @@ const parse = () => {
 }
 
 export const route = signal(parse())
+const initialDetachedId = route.peek().detached === '1' ? route.peek().id : ''
 
 export function nav(parts) {
-  const next = { ...route.peek(), ...parts }
-  if (next.detached === '1') next.node = 'console'
-  else if (!choices('node', next.v).includes(next.node)) next.node = 'devices'
+  const prev = route.peek()
+  const next = { ...prev, ...parts }
+  if (prev.detached === '1' || next.detached === '1') {
+    next.detached = '1'
+    next.node = 'console'
+    if (initialDetachedId) next.id = initialDetachedId
+  } else if (!choices('node', next.v).includes(next.node)) {
+    next.node = 'devices'
+  }
   if (!SETTINGS_TABS.includes(next.tab)) next.tab = 'general'
   if (parts.data && parts.data !== route.peek().data && !parts.id) next.id = ''
   if (parts.layout && ['compact', 'wide'].includes(parts.layout) && !hasNativeHost()) {
