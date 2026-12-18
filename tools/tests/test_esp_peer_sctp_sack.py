@@ -118,6 +118,8 @@ typedef struct {
     struct {
         bool reliable_transport;
         int role;
+        int (*on_message)(uint32_t ppid, uint16_t stream_id, uint8_t *data, int size, void *ctx);
+        void *ctx;
     } cfg;
     uint16_t remote_port;
     uint32_t peer_tag;
@@ -206,6 +208,24 @@ static sctp_stream_t *jetkvm_sctp_get_stream(sctp_t *s, uint16_t id)
     s->streams[0].stream_id = id;
     s->stream_num = 1;
     return &s->streams[0];
+}
+
+static bool buf_mngr_try_advance_empty(buf_mngr_t *m, uint32_t tsn)
+{
+    (void)m;
+    assert(tsn < 64U);
+    for (uint32_t t = tsn; t < 64U; ++t) {
+        if (held_tsn[t]) return false;
+    }
+    held_tsn[tsn] = true;
+    return true;
+}
+
+static int test_on_message(uint32_t ppid, uint16_t stream_id, uint8_t *data, int size, void *ctx)
+{
+    (void)ppid; (void)stream_id; (void)data; (void)size; (void)ctx;
+    ++delivered_frames;
+    return 0;
 }
 
 static int buf_mngr_add_reliable(buf_mngr_t *m, bool rel, bool end, uint32_t tsn,
@@ -346,6 +366,7 @@ static void reset_env(sctp_t *s)
     memset(s, 0, sizeof(*s));
     memset(held_tsn, 0, sizeof(held_tsn));
     s->state = SCTP_STATE_CONNECTED;
+    s->cfg.on_message = test_on_message;
     s->recv_buf_mngr = &dummy_buf_mngr;
     s->send_buf_mngr = &dummy_buf_mngr;
     s->acked_tsn = 0;
