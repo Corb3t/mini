@@ -56,9 +56,7 @@ import {
   openLiveWebRTCWindow,
   launchLiveSSH,
   requestLiveRefresh,
-  requestLiveRegionZoom,
-  setNativeLaunchAtLogin,
-  setNativeDemoScenariosVisible
+  requestLiveRegionZoom
 } from './bridge.js'
 import {
   queueDepth,
@@ -1562,24 +1560,12 @@ export function Sheet({
           <span class="spacer"></span>
           <input type="checkbox" style="width:auto;margin:0" checked=${privacyBlur} onChange=${() => go('toggleBlur')} />
         </label>
-        ${hasNativeHost() && html`
-          <label class="row form-row compact-form-row">Launch at login
-            <span class="spacer"></span>
-            <input type="checkbox" style="width:auto;margin:0" checked=${launchAtLogin} onChange=${e => setNativeLaunchAtLogin(e.currentTarget.checked)} />
-          </label>
-          <label class="row form-row compact-form-row">Offline demo scenarios
-            <span class="spacer"></span>
-            <input type="checkbox" style="width:auto;margin:0" checked=${demoVisible || !isLiveMode} onChange=${e => setNativeDemoScenariosVisible(e.currentTarget.checked)} />
-          </label>
-        `}
-        ${(!hasNativeHost() || demoVisible || !isLiveMode) && html`
-          <${Picker} label="Active source" value=${route.value.data} items=${[
-            ...(hasLiveTransport() ? [['live', 'Live Tailscale Network']] : []),
-            ['ideal', 'Demo · Online'],
-            ['edge', 'Demo · Degraded'],
-            ['empty', 'Demo · Empty']
-          ]} onPick=${data => go('scenario', data)} />
-        `}
+        <${Picker} label="Active source" value=${route.value.data} items=${[
+          ...(hasLiveTransport() ? [['live', 'Live Tailscale Network']] : []),
+          ['ideal', 'Demo · Online'],
+          ['edge', 'Demo · Degraded'],
+          ['empty', 'Demo · Empty']
+        ]} onPick=${data => go('scenario', data)} />
         <button class="row key-row compact-key-row" onClick=${() => go('network')}>${icon('tails')} Tailscale devices <span class="spacer"></span>${icon('right', 14)}</button>
         <button class="row key-row compact-key-row" onClick=${() => go('add')}>${icon('plus')} ${isLiveMode ? 'Add a Tailscale KVM…' : 'Add a demo KVM…'}</button>
         <p class="quiet compact-p">${isLiveMode ? 'Live mode active. API tokens stay in 1Password or Local Vault (0600); screenshot polling pauses when closed or covered.' : 'Demo mode active (simulated fleet).'}</p>

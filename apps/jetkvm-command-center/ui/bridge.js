@@ -571,12 +571,8 @@ export function manageLiveLocalAuth(deviceId, op, fields = {}) {
   return postWebAction('liveLocalAuth', payload)
 }
 
-export function setNativeLaunchAtLogin(enabled) {
-  return postNative('setLaunchAtLogin', { enabled: !!enabled })
-}
-
-export function setNativeDemoScenariosVisible(enabled) {
-  return postNative('setDemoScenariosVisible', { enabled: !!enabled })
+export function openNativeSettings() {
+  return postNative('openSettings', {})
 }
 
 export function pushLiveDisplayCard(deviceId, mode, faceId, card, recipe = null) {

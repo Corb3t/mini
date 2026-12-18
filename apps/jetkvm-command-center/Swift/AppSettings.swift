@@ -8,8 +8,8 @@ final class CommandCenterMenu: NSObject, ObservableObject {
 
         var height: CGFloat {
             switch self {
-            case .general: return 350
-            case .sources: return 192
+            case .general: return 446
+            case .sources: return 224
             case .shortcuts: return 404
             case .updates: return 266
             }
@@ -191,6 +191,26 @@ struct NativePreferencesView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            Section("Device View") {
+                Picker("Default view", selection: Binding(
+                    get: { controller.deviceView },
+                    set: { view in
+                        controller.setDeviceView(view)
+                        menu.companion?.setDeviceView(view)
+                    }
+                )) {
+                    Text("Snapshot Grid").tag("a")
+                    Text("Quick Switch").tag("b")
+                }
+                .pickerStyle(.segmented)
+                Toggle("Privacy blur host screens", isOn: Binding(
+                    get: { controller.privacyBlur },
+                    set: { enabled in
+                        controller.setPrivacyBlur(enabled)
+                        menu.companion?.setPrivacyBlur(enabled)
+                    }
+                ))
+            }
             Section {
                 Toggle("Launch at login", isOn: Binding(
                     get: { controller.launchAtLogin },
@@ -243,6 +263,15 @@ struct NativePreferencesView: View {
                 }
             } else {
                 LabeledContent("Active source", value: "Live Tailscale network")
+            }
+            if !controller.fleetMode.isLive {
+                HStack {
+                    Spacer()
+                    Button("Reset Demo Fleet") {
+                        controller.resetDemoFleet()
+                        menu.companion?.resetDemoFleet()
+                    }
+                }
             }
         } header: {
             Text("Device Source")
