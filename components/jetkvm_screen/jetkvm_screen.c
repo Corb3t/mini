@@ -1737,9 +1737,11 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
     if (obj == NULL || snap == NULL) {
         return false;
     }
-    uint8_t active_v = snap->active_slot < snap->count ?
-                           snap->order[snap->active_slot] :
-                           JETKVM_DECK_VIEW_OVERVIEW;
+    uint8_t active_v = snap->active_view < JETKVM_DECK_VIEW_COUNT ?
+                           snap->active_view :
+                           (snap->active_slot < snap->count ?
+                                snap->order[snap->active_slot] :
+                                JETKVM_DECK_VIEW_OVERVIEW);
     if (!cJSON_AddNumberToObject(obj, "revision", (double)snap->revision) ||
         !cJSON_AddBoolToObject(obj, "customized", snap->customized) ||
         !cJSON_AddNumberToObject(obj, "activeSlot", (double)snap->active_slot) ||
@@ -1771,7 +1773,8 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
         cJSON *s = cJSON_CreateString("bambu");
         if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
     }
-    return cJSON_AddStringToObject(opts, "portBar",
+    return cJSON_AddBoolToObject(opts, "autoSwitch", snap->auto_switch) != NULL &&
+           cJSON_AddStringToObject(opts, "portBar",
                                    jetkvm_deck_port_bar_mode_name(snap->port_bar_mode)) != NULL &&
            cJSON_AddNumberToObject(opts, "autoCycleSec", (double)snap->auto_cycle_sec) != NULL &&
            cJSON_AddStringToObject(opts, "traceScale",
@@ -1877,6 +1880,16 @@ static const char *deck_rpc_set_json(const void *params_cjson, void *result_cjso
         if (!cJSON_IsObject(opts_it)) {
             *invalid_params = true;
             return "options must be a JSON object";
+        }
+        const cJSON *asw = cJSON_GetObjectItemCaseSensitive(opts_it, "autoSwitch");
+        if (asw != NULL) {
+            if (!cJSON_IsBool(asw)) {
+                *invalid_params = true;
+                return "options.autoSwitch must be a boolean";
+            }
+            upd.has_auto_switch = true;
+            upd.auto_switch = cJSON_IsTrue(asw);
+            touched = true;
         }
         const cJSON *pb = cJSON_GetObjectItemCaseSensitive(opts_it, "portBar");
         if (pb != NULL) {

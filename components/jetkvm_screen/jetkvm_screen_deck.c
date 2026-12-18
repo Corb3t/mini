@@ -23,6 +23,7 @@
 
 #define DECK_TOAST_DURATION_MS 1600ULL
 #define DECK_CHECKLIST_TOTAL (JETKVM_DECK_VIEW_COUNT + 1U)
+#define DECK_OPTIONS_TOTAL 5U
 #define DECK_VISIBLE_ROWS 4U
 #define DECK_STRIP_CLEAR 34
 #define DECK_EDGE_PAD 8
@@ -118,8 +119,20 @@ static uint64_t s_nvs_due_ms;
 static uint64_t s_last_nvs_save_ms;
 static bool s_remote_view_dirty;
 static bool s_kvm_busy;
+static uint8_t s_transient_view = JETKVM_DECK_VIEW_INVALID;
+static uint64_t s_last_manual_ms;
 
 static jetkvm_deck_ui_mode_t s_ui_mode = JETKVM_DECK_UI_CLOSED;
+
+static inline jetkvm_deck_ui_mode_t deck_ui_mode_load(void)
+{
+    return (jetkvm_deck_ui_mode_t)__atomic_load_n(&s_ui_mode, __ATOMIC_ACQUIRE);
+}
+
+static inline void deck_ui_mode_store(jetkvm_deck_ui_mode_t mode)
+{
+    __atomic_store_n(&s_ui_mode, mode, __ATOMIC_RELEASE);
+}
 static uint8_t s_ui_cursor;
 static uint8_t s_checklist_items[DECK_CHECKLIST_TOTAL];
 static uint64_t s_ui_last_input_ms;
@@ -177,7 +190,8 @@ bool jetkvm_deck_nvs_validate(const jetkvm_screen_deck_nvs_t *rec)
         !valid_auto_cycle(rec->auto_cycle_sec) ||
         rec->port_bar_mode >= JETKVM_DECK_PORT_BAR_MODE_COUNT ||
         rec->contrast_mode >= JETKVM_DECK_CONTRAST_MODE_COUNT ||
-        rec->trace_scale_mode >= JETKVM_DECK_TRACE_SCALE_MODE_COUNT) {
+        rec->trace_scale_mode >= JETKVM_DECK_TRACE_SCALE_MODE_COUNT ||
+        rec->auto_switch_off > 1U) {
         return false;
     }
     uint32_t expected_crc = jetkvm_deck_crc32(
@@ -384,9 +398,11 @@ bool jetkvm_deck_trace_scale_mode_parse(const char *name, uint8_t *out)
 static void deck_seed_default_locked(jetkvm_deck_family_t fam, uint8_t preferred_view, bool keep_revision)
 {
     uint32_t rev = keep_revision ? s_deck.deck_revision : 0U;
+    uint8_t keep_auto_off = keep_revision ? s_deck.auto_switch_off : 0U;
     memset(&s_deck, 0, sizeof(s_deck));
     s_deck.deck_revision = rev;
     s_deck.customized = 0U;
+    s_deck.auto_switch_off = keep_auto_off;
     s_deck.port_bar_mode = JETKVM_DECK_PORT_BAR_ALWAYS;
     s_deck.contrast_mode = JETKVM_DECK_CONTRAST_STANDARD;
     s_deck.trace_scale_mode = JETKVM_DECK_TRACE_SCALE_60S;
@@ -442,7 +458,9 @@ void jetkvm_screen_deck_reset_memory(void)
     s_nvs_due_ms = 0U;
     s_last_nvs_save_ms = 0U;
     s_remote_view_dirty = false;
-    s_ui_mode = JETKVM_DECK_UI_CLOSED;
+    s_transient_view = JETKVM_DECK_VIEW_INVALID;
+    s_last_manual_ms = 0U;
+    deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
     s_ui_cursor = 0U;
     s_toast_until_ms = 0U;
     deck_seed_default_locked(JETKVM_DECK_FAMILY_NONE, JETKVM_DECK_VIEW_OVERVIEW, false);
@@ -570,6 +588,23 @@ static uint8_t compute_family_mask_locked(void)
     return fmask;
 }
 
+static uint8_t effective_active_view_locked(void)
+{
+    if (s_transient_view < JETKVM_DECK_VIEW_COUNT) {
+        return s_transient_view;
+    }
+    return s_deck.active_slot < s_deck.count ?
+               s_deck.order[s_deck.active_slot] :
+               JETKVM_DECK_VIEW_OVERVIEW;
+}
+
+static void note_manual_select_locked(uint64_t now_ms)
+{
+    uint64_t ts = now_ms > 0U ? now_ms : deck_now_ms_default();
+    s_last_manual_ms = ts > 0U ? ts : 1ULL;
+    s_transient_view = JETKVM_DECK_VIEW_INVALID;
+}
+
 static void fill_snapshot_locked(jetkvm_screen_deck_snapshot_t *out)
 {
     if (out == NULL) {
@@ -579,7 +614,9 @@ static void fill_snapshot_locked(jetkvm_screen_deck_snapshot_t *out)
     memset(out, 0, sizeof(*out));
     out->revision = s_deck.deck_revision;
     out->customized = s_deck.customized != 0U;
+    out->auto_switch = s_deck.auto_switch_off == 0U;
     out->active_slot = s_deck.active_slot;
+    out->active_view = effective_active_view_locked();
     out->count = s_deck.count;
     memcpy(out->order, s_deck.order, s_deck.count);
     out->enabled_mask = s_deck.enabled_mask;
@@ -588,6 +625,17 @@ static void fill_snapshot_locked(jetkvm_screen_deck_snapshot_t *out)
     out->port_bar_mode = s_deck.port_bar_mode;
     out->contrast_mode = s_deck.contrast_mode;
     out->trace_scale_mode = s_deck.trace_scale_mode;
+    if (s_last_manual_ms == 0U) {
+        out->manual_age_sec = UINT32_MAX;
+    } else {
+        uint64_t now_ms = deck_now_ms_default();
+        uint64_t diff_ms = now_ms >= s_last_manual_ms ?
+                               (now_ms - s_last_manual_ms) :
+                               0ULL;
+        out->manual_age_sec = diff_ms / 1000ULL > (uint64_t)(UINT32_MAX - 1U) ?
+                                  (UINT32_MAX - 1U) :
+                                  (uint32_t)(diff_ms / 1000ULL);
+    }
 }
 
 void jetkvm_screen_deck_get_snapshot(jetkvm_screen_deck_snapshot_t *out)
@@ -676,6 +724,8 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
     }
 
     if (upd->reset_defaults) {
+        s_deck.auto_switch_off = 0U;
+        note_manual_select_locked(0U);
         jetkvm_deck_family_t fam = preferred_live_family_locked();
         uint8_t pref = JETKVM_DECK_VIEW_OVERVIEW;
         if (fam != JETKVM_DECK_FAMILY_NONE) {
@@ -688,6 +738,7 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
     } else {
         uint8_t prev_active = s_deck.order[s_deck.active_slot];
         if (upd->has_views) {
+            note_manual_select_locked(0U);
             s_deck.count = upd->count;
             s_deck.enabled_mask = 0U;
             for (uint8_t i = 0U; i < upd->count; ++i) {
@@ -699,6 +750,7 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
             s_deck.customized = 1U;
         }
         if (upd->has_active_view) {
+            note_manual_select_locked(0U);
             int slot = find_slot_locked(upd->active_view);
             if (slot < 0) {
                 if (s_deck.count >= JETKVM_DECK_MAX_VIEWS) {
@@ -711,6 +763,13 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
                 s_deck.customized = 1U;
             }
             s_deck.active_slot = (uint8_t)slot;
+        }
+        if (upd->has_auto_switch) {
+            s_deck.auto_switch_off = upd->auto_switch ? 0U : 1U;
+            if (!upd->auto_switch) {
+                s_transient_view = JETKVM_DECK_VIEW_INVALID;
+            }
+            s_deck.customized = 1U;
         }
         if (upd->has_auto_cycle_sec) {
             s_deck.auto_cycle_sec = upd->auto_cycle_sec;
@@ -759,7 +818,7 @@ uint8_t jetkvm_screen_deck_active_view(void)
 {
     deck_lock();
     deck_ensure_init_locked();
-    uint8_t v = s_deck.order[s_deck.active_slot];
+    uint8_t v = effective_active_view_locked();
     deck_unlock();
     return v;
 }
@@ -771,12 +830,33 @@ uint8_t jetkvm_screen_deck_cycle_next(void)
     deck_hide_toast();
     deck_lock();
     deck_ensure_init_locked();
-    if (s_deck.count > 1U) {
+    bool had_transient = (s_transient_view != JETKVM_DECK_VIEW_INVALID);
+    note_manual_select_locked(0U);
+    if (!had_transient && s_deck.count > 1U) {
         s_deck.active_slot = (uint8_t)((s_deck.active_slot + 1U) % s_deck.count);
+        jetkvm_deck_nvs_seal(&s_deck);
         if (s_deck.customized != 0U) {
-            jetkvm_deck_nvs_seal(&s_deck);
             deck_schedule_nvs_save_locked(deck_now_ms_default());
         }
+    }
+    uint8_t next_v = s_deck.order[s_deck.active_slot];
+    deck_unlock();
+    notify_active_view(next_v, true);
+    return next_v;
+}
+
+uint8_t jetkvm_screen_deck_auto_advance(void)
+{
+    deck_lock();
+    deck_ensure_init_locked();
+    if (s_transient_view != JETKVM_DECK_VIEW_INVALID) {
+        uint8_t cur = s_transient_view;
+        deck_unlock();
+        return cur;
+    }
+    if (s_deck.count > 1U) {
+        s_deck.active_slot = (uint8_t)((s_deck.active_slot + 1U) % s_deck.count);
+        jetkvm_deck_nvs_seal(&s_deck);
     }
     uint8_t next_v = s_deck.order[s_deck.active_slot];
     deck_unlock();
@@ -791,9 +871,11 @@ void jetkvm_screen_deck_select_builtin_view(uint8_t builtin_mode)
     }
     deck_lock();
     deck_ensure_init_locked();
+    s_transient_view = JETKVM_DECK_VIEW_INVALID;
     int slot = find_slot_locked(builtin_mode);
-    if (slot >= 0) {
+    if (slot >= 0 && s_deck.active_slot != (uint8_t)slot) {
         s_deck.active_slot = (uint8_t)slot;
+        jetkvm_deck_nvs_seal(&s_deck);
     }
     deck_unlock();
 }
@@ -810,7 +892,8 @@ void jetkvm_screen_deck_note_family_live(jetkvm_deck_family_t family)
 
 bool jetkvm_screen_deck_on_remote_native(uint8_t native_layout,
                                          bool activate,
-                                         bool force_activate)
+                                         bool force_activate,
+                                         bool auto_switch)
 {
     uint8_t view_id = jetkvm_deck_view_from_native_layout(native_layout);
     if (view_id == JETKVM_DECK_VIEW_INVALID) {
@@ -824,16 +907,50 @@ bool jetkvm_screen_deck_on_remote_native(uint8_t native_layout,
     deck_ensure_init_locked();
     s_live_family_mask |= family_bit(fam);
 
+    if (activate && auto_switch) {
+        if (s_deck.auto_switch_off == 0U &&
+            deck_ui_mode_load() == JETKVM_DECK_UI_CLOSED) {
+            uint8_t prev_eff = effective_active_view_locked();
+            if (s_deck.customized == 0U &&
+                s_seeded_family == JETKVM_DECK_FAMILY_NONE) {
+                s_transient_view = JETKVM_DECK_VIEW_INVALID;
+                deck_seed_default_locked(fam, view_id, true);
+                s_remote_view_dirty = true;
+                switched = true;
+            } else {
+                int slot = find_slot_locked(view_id);
+                if (slot >= 0) {
+                    s_transient_view = JETKVM_DECK_VIEW_INVALID;
+                    if (prev_eff != view_id ||
+                        s_deck.active_slot != (uint8_t)slot) {
+                        s_deck.active_slot = (uint8_t)slot;
+                        jetkvm_deck_nvs_seal(&s_deck);
+                        s_remote_view_dirty = true;
+                        switched = (prev_eff != view_id);
+                    }
+                } else if (s_transient_view != view_id) {
+                    s_transient_view = view_id;
+                    s_remote_view_dirty = true;
+                    switched = true;
+                }
+            }
+        }
+        deck_unlock();
+        return switched;
+    }
+
     if (s_deck.customized == 0U) {
         if (!activate && s_seeded_family == JETKVM_DECK_FAMILY_NONE) {
             uint8_t prev = s_deck.order[s_deck.active_slot];
             deck_seed_default_locked(fam, prev, true);
         } else if (s_seeded_family == JETKVM_DECK_FAMILY_NONE ||
                    (activate && fam != s_seeded_family)) {
+            s_transient_view = JETKVM_DECK_VIEW_INVALID;
             deck_seed_default_locked(fam, view_id, true);
             s_remote_view_dirty = true;
             switched = true;
         } else if (activate) {
+            s_transient_view = JETKVM_DECK_VIEW_INVALID;
             int slot = find_slot_locked(view_id);
             if (slot >= 0 && s_deck.active_slot != (uint8_t)slot) {
                 s_deck.active_slot = (uint8_t)slot;
@@ -843,6 +960,7 @@ bool jetkvm_screen_deck_on_remote_native(uint8_t native_layout,
             }
         }
     } else if (activate && force_activate) {
+        s_transient_view = JETKVM_DECK_VIEW_INVALID;
         int slot = find_slot_locked(view_id);
         if (slot < 0 && s_deck.count < JETKVM_DECK_MAX_VIEWS) {
             slot = (int)s_deck.count;
@@ -868,13 +986,39 @@ bool jetkvm_screen_deck_on_remote_native(uint8_t native_layout,
     return switched;
 }
 
-bool jetkvm_screen_deck_on_remote_desk_card(bool activate, bool force_activate)
+bool jetkvm_screen_deck_on_remote_desk_card(bool activate,
+                                            bool force_activate,
+                                            bool auto_switch)
 {
     bool switched = false;
     bool save_now = false;
     deck_lock();
     deck_ensure_init_locked();
+    if (activate && auto_switch) {
+        if (s_deck.auto_switch_off == 0U &&
+            deck_ui_mode_load() == JETKVM_DECK_UI_CLOSED) {
+            uint8_t prev_eff = effective_active_view_locked();
+            int slot = find_slot_locked(JETKVM_DECK_VIEW_DESK_CARD);
+            if (slot >= 0) {
+                s_transient_view = JETKVM_DECK_VIEW_INVALID;
+                if (prev_eff != JETKVM_DECK_VIEW_DESK_CARD ||
+                    s_deck.active_slot != (uint8_t)slot) {
+                    s_deck.active_slot = (uint8_t)slot;
+                    jetkvm_deck_nvs_seal(&s_deck);
+                    s_remote_view_dirty = true;
+                    switched = (prev_eff != JETKVM_DECK_VIEW_DESK_CARD);
+                }
+            } else if (s_transient_view != JETKVM_DECK_VIEW_DESK_CARD) {
+                s_transient_view = JETKVM_DECK_VIEW_DESK_CARD;
+                s_remote_view_dirty = true;
+                switched = true;
+            }
+        }
+        deck_unlock();
+        return switched;
+    }
     if (activate && (s_deck.customized == 0U || force_activate)) {
+        s_transient_view = JETKVM_DECK_VIEW_INVALID;
         int slot = find_slot_locked(JETKVM_DECK_VIEW_DESK_CARD);
         if (slot < 0 && s_deck.count < JETKVM_DECK_MAX_VIEWS) {
             slot = (int)s_deck.count;
@@ -955,17 +1099,17 @@ static void build_checklist_order_locked(void)
 
 jetkvm_deck_ui_mode_t jetkvm_screen_deck_ui_mode(void)
 {
-    return s_ui_mode;
+    return deck_ui_mode_load();
 }
 
 bool jetkvm_screen_deck_ui_open(void)
 {
-    return s_ui_mode != JETKVM_DECK_UI_CLOSED;
+    return deck_ui_mode_load() != JETKVM_DECK_UI_CLOSED;
 }
 
 bool jetkvm_screen_deck_overlay_visible(void)
 {
-    return s_ui_mode != JETKVM_DECK_UI_CLOSED || s_toast_until_ms > 0U;
+    return deck_ui_mode_load() != JETKVM_DECK_UI_CLOSED || s_toast_until_ms > 0U;
 }
 
 uint8_t jetkvm_screen_deck_ui_cursor(void)
@@ -975,7 +1119,7 @@ uint8_t jetkvm_screen_deck_ui_cursor(void)
 
 void jetkvm_screen_deck_close(void)
 {
-    s_ui_mode = JETKVM_DECK_UI_CLOSED;
+    deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
     s_ui_cursor = 0U;
     deck_hide_toast();
     deck_ui_refresh();
@@ -993,14 +1137,18 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
 {
     s_ui_last_input_ms = now_ms;
     deck_hide_toast();
-    if (s_ui_mode == JETKVM_DECK_UI_CLOSED) {
-        s_ui_mode = JETKVM_DECK_UI_QUICK;
+    jetkvm_deck_ui_mode_t mode = deck_ui_mode_load();
+    if (mode == JETKVM_DECK_UI_CLOSED) {
+        deck_lock();
+        note_manual_select_locked(now_ms);
+        deck_unlock();
+        deck_ui_mode_store(JETKVM_DECK_UI_QUICK);
         s_ui_cursor = 0U;
         deck_ui_refresh();
         return true;
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_QUICK) {
+    if (mode == JETKVM_DECK_UI_QUICK) {
         if (s_ui_cursor == 0U) {
             uint8_t new_active = 0U;
             uint8_t left_count = 0U;
@@ -1031,7 +1179,7 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
                 deck_ui_refresh();
                 return true;
             }
-            s_ui_mode = JETKVM_DECK_UI_CLOSED;
+            deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
             s_ui_cursor = 0U;
             notify_active_view(new_active, true);
             char msg[32];
@@ -1051,12 +1199,12 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
                 deck_ui_refresh();
                 return true;
             }
-            s_ui_mode = JETKVM_DECK_UI_REORDER;
+            deck_ui_mode_store(JETKVM_DECK_UI_REORDER);
             deck_ui_refresh();
             return true;
         }
         if (s_ui_cursor == 2U) {
-            s_ui_mode = JETKVM_DECK_UI_OPTIONS;
+            deck_ui_mode_store(JETKVM_DECK_UI_OPTIONS);
             s_ui_cursor = 0U;
             deck_ui_refresh();
             return true;
@@ -1065,19 +1213,19 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
         deck_ensure_init_locked();
         build_checklist_order_locked();
         deck_unlock();
-        s_ui_mode = JETKVM_DECK_UI_ALL_VIEWS;
+        deck_ui_mode_store(JETKVM_DECK_UI_ALL_VIEWS);
         s_ui_cursor = 0U;
         deck_ui_refresh();
         return true;
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_REORDER) {
+    if (mode == JETKVM_DECK_UI_REORDER) {
         uint8_t slot = 0U, cnt = 1U;
         deck_lock();
         slot = s_deck.active_slot;
         cnt = s_deck.count;
         deck_unlock();
-        s_ui_mode = JETKVM_DECK_UI_CLOSED;
+        deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
         s_ui_cursor = 0U;
         char msg[32];
         (void)snprintf(msg, sizeof(msg), "Saved slot %u/%u", (unsigned)(slot + 1U), (unsigned)cnt);
@@ -1086,7 +1234,7 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
         return true;
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_OPTIONS) {
+    if (mode == JETKVM_DECK_UI_OPTIONS) {
         uint8_t cur_v = 0U;
         deck_lock();
         deck_ensure_init_locked();
@@ -1096,25 +1244,32 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
             s_deck.auto_cycle_sec = next_auto_cycle_value(s_deck.auto_cycle_sec);
         } else if (s_ui_cursor == 2U) {
             s_deck.trace_scale_mode = (uint8_t)((s_deck.trace_scale_mode + 1U) % JETKVM_DECK_TRACE_SCALE_MODE_COUNT);
-        } else {
+        } else if (s_ui_cursor == 3U) {
             s_deck.contrast_mode = (uint8_t)((s_deck.contrast_mode + 1U) % JETKVM_DECK_CONTRAST_MODE_COUNT);
+        } else {
+            s_deck.auto_switch_off = s_deck.auto_switch_off == 0U ? 1U : 0U;
+            if (s_deck.auto_switch_off != 0U) {
+                s_transient_view = JETKVM_DECK_VIEW_INVALID;
+            }
         }
         s_deck.customized = 1U;
         s_deck.deck_revision++;
         jetkvm_deck_nvs_seal(&s_deck);
         deck_schedule_nvs_save_locked(now_ms);
-        cur_v = s_deck.order[s_deck.active_slot];
+        cur_v = effective_active_view_locked();
         deck_unlock();
         notify_active_view(cur_v, true);
         deck_ui_refresh();
         return true;
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_ALL_VIEWS) {
+    if (mode == JETKVM_DECK_UI_ALL_VIEWS) {
         uint8_t target = s_checklist_items[s_ui_cursor % DECK_CHECKLIST_TOTAL];
         if (target >= JETKVM_DECK_VIEW_COUNT) {
             uint8_t new_active = 0U;
             deck_lock();
+            s_deck.auto_switch_off = 0U;
+            note_manual_select_locked(now_ms);
             jetkvm_deck_family_t fam = preferred_live_family_locked();
             uint8_t pref = JETKVM_DECK_VIEW_OVERVIEW;
             if (fam != JETKVM_DECK_FAMILY_NONE) {
@@ -1128,7 +1283,7 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
             deck_schedule_nvs_save_locked(now_ms);
             new_active = s_deck.order[s_deck.active_slot];
             deck_unlock();
-            s_ui_mode = JETKVM_DECK_UI_CLOSED;
+            deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
             s_ui_cursor = 0U;
             notify_active_view(new_active, true);
             deck_show_toast("Default deck restored", now_ms);
@@ -1191,22 +1346,28 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
 
 bool jetkvm_screen_deck_tap_bottom(uint64_t now_ms)
 {
-    if (s_ui_mode == JETKVM_DECK_UI_CLOSED) {
+    jetkvm_deck_ui_mode_t mode = deck_ui_mode_load();
+    if (mode == JETKVM_DECK_UI_CLOSED) {
         return false;
     }
     s_ui_last_input_ms = now_ms;
     deck_hide_toast();
-    if (s_ui_mode == JETKVM_DECK_UI_QUICK || s_ui_mode == JETKVM_DECK_UI_OPTIONS) {
+    if (mode == JETKVM_DECK_UI_QUICK) {
         s_ui_cursor = (uint8_t)((s_ui_cursor + 1U) % DECK_VISIBLE_ROWS);
         deck_ui_refresh();
         return true;
     }
-    if (s_ui_mode == JETKVM_DECK_UI_ALL_VIEWS) {
+    if (mode == JETKVM_DECK_UI_OPTIONS) {
+        s_ui_cursor = (uint8_t)((s_ui_cursor + 1U) % DECK_OPTIONS_TOTAL);
+        deck_ui_refresh();
+        return true;
+    }
+    if (mode == JETKVM_DECK_UI_ALL_VIEWS) {
         s_ui_cursor = (uint8_t)((s_ui_cursor + 1U) % DECK_CHECKLIST_TOTAL);
         deck_ui_refresh();
         return true;
     }
-    if (s_ui_mode == JETKVM_DECK_UI_REORDER) {
+    if (mode == JETKVM_DECK_UI_REORDER) {
         deck_lock();
         deck_ensure_init_locked();
         if (s_deck.count > 1U) {
@@ -1237,30 +1398,31 @@ bool jetkvm_screen_deck_tap_bottom(uint64_t now_ms)
 
 bool jetkvm_screen_deck_tap_top(uint64_t now_ms)
 {
-    if (s_ui_mode == JETKVM_DECK_UI_CLOSED) {
+    jetkvm_deck_ui_mode_t mode = deck_ui_mode_load();
+    if (mode == JETKVM_DECK_UI_CLOSED) {
         return false;
     }
     s_ui_last_input_ms = now_ms;
     deck_hide_toast();
-    if (s_ui_mode == JETKVM_DECK_UI_OPTIONS) {
-        s_ui_mode = JETKVM_DECK_UI_QUICK;
+    if (mode == JETKVM_DECK_UI_OPTIONS) {
+        deck_ui_mode_store(JETKVM_DECK_UI_QUICK);
         s_ui_cursor = 2U;
         deck_ui_refresh();
         return true;
     }
-    if (s_ui_mode == JETKVM_DECK_UI_ALL_VIEWS) {
-        s_ui_mode = JETKVM_DECK_UI_QUICK;
+    if (mode == JETKVM_DECK_UI_ALL_VIEWS) {
+        deck_ui_mode_store(JETKVM_DECK_UI_QUICK);
         s_ui_cursor = 3U;
         deck_ui_refresh();
         return true;
     }
-    if (s_ui_mode == JETKVM_DECK_UI_REORDER) {
+    if (mode == JETKVM_DECK_UI_REORDER) {
         uint8_t slot = 0U, cnt = 1U;
         deck_lock();
         slot = s_deck.active_slot;
         cnt = s_deck.count;
         deck_unlock();
-        s_ui_mode = JETKVM_DECK_UI_CLOSED;
+        deck_ui_mode_store(JETKVM_DECK_UI_CLOSED);
         s_ui_cursor = 0U;
         char msg[32];
         (void)snprintf(msg, sizeof(msg), "Saved slot %u/%u", (unsigned)(slot + 1U), (unsigned)cnt);
@@ -1280,19 +1442,19 @@ void jetkvm_screen_deck_tick(uint64_t now_ms)
     if (s_remote_view_dirty) {
         s_remote_view_dirty = false;
         remote_dirty = true;
-        active_v = s_deck.order[s_deck.active_slot];
+        active_v = effective_active_view_locked();
     }
     deck_unlock();
 
     bool busy = __atomic_load_n(&s_kvm_busy, __ATOMIC_ACQUIRE);
     if (remote_dirty) {
         notify_active_view(active_v, !busy);
-        if (s_ui_mode != JETKVM_DECK_UI_CLOSED) {
+        if (deck_ui_mode_load() != JETKVM_DECK_UI_CLOSED) {
             deck_ui_refresh();
         }
     }
 
-    if (s_ui_mode != JETKVM_DECK_UI_CLOSED && s_ui_last_input_ms > 0U &&
+    if (deck_ui_mode_load() != JETKVM_DECK_UI_CLOSED && s_ui_last_input_ms > 0U &&
         now_ms > s_ui_last_input_ms &&
         (now_ms - s_ui_last_input_ms) >= JETKVM_DECK_IDLE_CLOSE_MS) {
         jetkvm_screen_deck_close();
@@ -1541,7 +1703,8 @@ static void deck_ui_refresh(void)
         lv_obj_set_size(s_toast_box, box.w - 16, 26);
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_CLOSED) {
+    jetkvm_deck_ui_mode_t mode = deck_ui_mode_load();
+    if (mode == JETKVM_DECK_UI_CLOSED) {
         lv_obj_add_flag(s_modal_card, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_reorder_frame, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -1551,7 +1714,7 @@ static void deck_ui_refresh(void)
     jetkvm_screen_deck_get_snapshot(&snap);
     uint8_t active_v = snap.order[snap.active_slot];
 
-    if (s_ui_mode == JETKVM_DECK_UI_REORDER) {
+    if (mode == JETKVM_DECK_UI_REORDER) {
         lv_obj_add_flag(s_modal_card, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_reorder_frame, LV_OBJ_FLAG_HIDDEN);
         char top_buf[48];
@@ -1567,7 +1730,7 @@ static void deck_ui_refresh(void)
     lv_obj_remove_flag(s_modal_card, LV_OBJ_FLAG_HIDDEN);
 
     char badge[20];
-    if (s_ui_mode == JETKVM_DECK_UI_QUICK) {
+    if (mode == JETKVM_DECK_UI_QUICK) {
         lv_label_set_text(s_hdr_title, jetkvm_deck_view_label(active_v));
         (void)snprintf(badge, sizeof(badge), "%u/%u",
                        (unsigned)(snap.active_slot + 1U), (unsigned)snap.count);
@@ -1597,9 +1760,11 @@ static void deck_ui_refresh(void)
         return;
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_OPTIONS) {
+    if (mode == JETKVM_DECK_UI_OPTIONS) {
         lv_label_set_text(s_hdr_title, "View Options");
-        lv_label_set_text(s_hdr_badge, "Hold");
+        (void)snprintf(badge, sizeof(badge), "%u/%u",
+                       (unsigned)(s_ui_cursor + 1U), (unsigned)DECK_OPTIONS_TOTAL);
+        lv_label_set_text(s_hdr_badge, badge);
 
         const char *pb = snap.port_bar_mode == JETKVM_DECK_PORT_BAR_AUTO ? "Auto" :
                          snap.port_bar_mode == JETKVM_DECK_PORT_BAR_HIDDEN ? "Off" : "Always";
@@ -1612,26 +1777,30 @@ static void deck_ui_refresh(void)
         const char *sc = snap.trace_scale_mode == JETKVM_DECK_TRACE_SCALE_PEAK ? "Peak" : "60s";
         const char *ct = snap.contrast_mode == JETKVM_DECK_CONTRAST_HIGH ? "High" :
                          snap.contrast_mode == JETKVM_DECK_CONTRAST_NIGHT ? "Night" : "Std";
+        const char *asw = snap.auto_switch ? "On" : "Off";
 
-        lv_label_set_text(s_row_left[0], "Port Bar");
-        lv_label_set_text(s_row_right[0], pb);
-        style_row(0, s_ui_cursor == 0U, false, 0x38bdf8U);
-
-        lv_label_set_text(s_row_left[1], "Auto-Cycle");
-        lv_label_set_text(s_row_right[1], cyc);
-        style_row(1, s_ui_cursor == 1U, false, 0x38bdf8U);
-
-        lv_label_set_text(s_row_left[2], "Trace Scale");
-        lv_label_set_text(s_row_right[2], sc);
-        style_row(2, s_ui_cursor == 2U, false, 0x38bdf8U);
-
-        lv_label_set_text(s_row_left[3], "Contrast");
-        lv_label_set_text(s_row_right[3], ct);
-        style_row(3, s_ui_cursor == 3U, false, 0x38bdf8U);
+        const char *opt_left[DECK_OPTIONS_TOTAL] = {
+            "Port Bar", "Auto-Cycle", "Trace Scale", "Contrast", "Auto-Switch"
+        };
+        const char *opt_right[DECK_OPTIONS_TOTAL] = { pb, cyc, sc, ct, asw };
+        unsigned start = 0U;
+        if (s_ui_cursor >= DECK_VISIBLE_ROWS) {
+            start = (unsigned)(s_ui_cursor - (DECK_VISIBLE_ROWS - 1U));
+        }
+        if (start + DECK_VISIBLE_ROWS > DECK_OPTIONS_TOTAL) {
+            start = DECK_OPTIONS_TOTAL - DECK_VISIBLE_ROWS;
+        }
+        for (size_t r = 0U; r < DECK_VISIBLE_ROWS; ++r) {
+            unsigned idx = start + (unsigned)r;
+            uint32_t rcol = (idx == 4U) ? (snap.auto_switch ? 0x4ade80U : 0x64748bU) : 0x38bdf8U;
+            lv_label_set_text(s_row_left[r], opt_left[idx]);
+            lv_label_set_text(s_row_right[r], opt_right[idx]);
+            style_row(r, idx == (unsigned)s_ui_cursor, idx == 4U && !snap.auto_switch, rcol);
+        }
         return;
     }
 
-    if (s_ui_mode == JETKVM_DECK_UI_ALL_VIEWS) {
+    if (mode == JETKVM_DECK_UI_ALL_VIEWS) {
         lv_label_set_text(s_hdr_title, "All Views");
         (void)snprintf(badge, sizeof(badge), "%u/%u",
                        (unsigned)(s_ui_cursor + 1U), (unsigned)DECK_CHECKLIST_TOTAL);

@@ -221,8 +221,8 @@ void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card)
     s_desk_updated_sec = desk_now_sec() - (int64_t)card->age_sec;
     desk_unlock();
 
-    bool switched = jetkvm_screen_deck_on_remote_desk_card(card->activate,
-                                                           card->force_activate);
+    bool switched = jetkvm_screen_deck_on_remote_desk_card(
+        card->activate, card->force_activate, card->auto_switch);
     if (switched) {
         __atomic_store_n(&s_public_fullbleed, false, __ATOMIC_RELEASE);
 #ifdef ESP_PLATFORM
@@ -239,7 +239,8 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
     }
     if (telemetry->layout == JETKVM_MAC_FACE_NONE) {
         bool switched = jetkvm_screen_deck_on_remote_desk_card(
-            telemetry->activate, telemetry->force_activate);
+            telemetry->activate, telemetry->force_activate,
+            telemetry->auto_switch);
         uint8_t active_v = jetkvm_screen_deck_active_view();
         __atomic_store_n(&s_public_fullbleed,
                          jetkvm_deck_view_to_native_layout(active_v) != 0U,
@@ -264,7 +265,8 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
     desk_unlock();
 
     bool switched = jetkvm_screen_deck_on_remote_native(
-        telemetry->layout, telemetry->activate, telemetry->force_activate);
+        telemetry->layout, telemetry->activate, telemetry->force_activate,
+        telemetry->auto_switch);
     uint8_t active_v = jetkvm_screen_deck_active_view();
     uint8_t active_native = jetkvm_deck_view_to_native_layout(active_v);
     __atomic_store_n(&s_public_fullbleed, active_native != 0U, __ATOMIC_RELEASE);
@@ -1725,7 +1727,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                 } else if ((now_s - s_last_auto_cycle_sec) >=
                            (int64_t)deck_snap.auto_cycle_sec) {
                     s_last_auto_cycle_sec = now_s;
-                    (void)jetkvm_screen_deck_cycle_next();
+                    (void)jetkvm_screen_deck_auto_advance();
                     fullbleed_now = local_fullbleed_active();
                 }
             } else {

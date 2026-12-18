@@ -309,6 +309,7 @@ typedef struct {
     uint32_t age_sec;
     bool activate;
     bool force_activate;
+    bool auto_switch;
 } jetkvm_screen_desk_card_t;
 
 void jetkvm_screen_set_desk_card(const jetkvm_screen_desk_card_t *card);

@@ -5,6 +5,7 @@ export type DeckAutoCycleSec = 0 | 10 | 30 | 60;
 export type DeckFamilyId = "builtin" | "mac" | "bambu" | "unraid";
 
 export interface DisplayDeckOptions {
+  autoSwitch: boolean;
   portBar: DeckPortBarMode;
   autoCycleSec: DeckAutoCycleSec;
   traceScale: DeckTraceScaleMode;
@@ -16,6 +17,7 @@ export interface DisplayDeck {
   customized: boolean;
   activeSlot: number;
   activeView: string;
+  transientView?: string;
   views: string[];
   enabledFamilies: string[];
   options: DisplayDeckOptions;
@@ -120,8 +122,20 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
   }
   const candidateActive = canonicalDeckSlug(raw.activeView ?? views[0]);
   const activeIdx = views.indexOf(candidateActive);
-  const activeSlot = activeIdx >= 0 ? activeIdx : 0;
+  const fallbackSlot =
+    Number.isInteger(raw.activeSlot) && raw.activeSlot >= 0 && raw.activeSlot < views.length
+      ? raw.activeSlot
+      : 0;
+  const activeSlot = activeIdx >= 0 ? activeIdx : fallbackSlot;
   const activeView = views[activeSlot];
+  const explicitTransient = raw.transientView ? canonicalDeckSlug(raw.transientView) : "";
+  const transientView =
+    activeIdx < 0 && CATALOG_BY_SLUG.has(candidateActive)
+      ? candidateActive
+      : explicitTransient && !views.includes(explicitTransient) && CATALOG_BY_SLUG.has(explicitTransient)
+        ? explicitTransient
+        : undefined;
+  const autoSwitch = raw.options?.autoSwitch !== false;
   const ac = raw.options?.autoCycleSec;
   const autoCycleSec: DeckAutoCycleSec =
     ac === 10 || ac === 30 || ac === 60 ? ac : 0;
@@ -139,9 +153,10 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
     customized: Boolean(raw.customized),
     activeSlot,
     activeView,
+    ...(transientView ? { transientView } : {}),
     views,
     enabledFamilies: computeEnabledFamilies(views),
-    options: { portBar, autoCycleSec, traceScale, contrast },
+    options: { autoSwitch, portBar, autoCycleSec, traceScale, contrast },
   };
 }
 
@@ -152,7 +167,7 @@ export function deckSelectActive(deck: DisplayDeck, slug: string): DisplayDeck {
     ? [...deck.views]
     : [...deck.views, canonical];
   const activeSlot = views.indexOf(canonical);
-  return {
+  const next: DisplayDeck = {
     ...deck,
     customized: deck.customized || views.length !== deck.views.length,
     activeSlot,
@@ -160,6 +175,8 @@ export function deckSelectActive(deck: DisplayDeck, slug: string): DisplayDeck {
     views,
     enabledFamilies: computeEnabledFamilies(views),
   };
+  delete next.transientView;
+  return next;
 }
 
 export function deckMoveView(deck: DisplayDeck, index: number, delta: -1 | 1): DisplayDeck {
@@ -217,11 +234,15 @@ export function deckSetOptions(
   patch: Partial<DisplayDeckOptions>,
 ): DisplayDeck {
   const options: DisplayDeckOptions = { ...deck.options, ...patch };
-  return {
+  const next: DisplayDeck = {
     ...deck,
     customized: true,
     options,
   };
+  if (patch.autoSwitch === false) {
+    delete next.transientView;
+  }
+  return next;
 }
 
 export function hiddenViewsByFamily(
