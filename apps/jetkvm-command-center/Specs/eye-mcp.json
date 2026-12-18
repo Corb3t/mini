@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#A855F7", "#D8B4FE", "#1B1B26"],
+  "prompt": "Macro front-facing studio product photograph of a compact circular bead-blasted steel and matte graphite cybernetic monocular eye lens with two glowing violet-amethyst concentric iris rings inside dark optical glass and a sharp specular catchlight, bold clean round silhouette centered with generous margin on a plain pure white seamless backdrop, even studio lighting, no text, no letters, no logos, no wires",
+  "name": "eye-mcp",
+  "out": "apps/jetkvm-command-center/Art"
+}

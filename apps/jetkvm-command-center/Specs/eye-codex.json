@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#10B981", "#6EE7B7", "#1E242B"],
+  "prompt": "Macro front-facing studio product photograph of a precision hexagonal-bezel dark gunmetal aluminum robotic sensor eye framing a dark optical glass lens with six luminous emerald-jade mechanical aperture blades forming a glowing hexagonal iris ring around a dark pupil core and crisp catchlight, bold clean hexagon silhouette centered with generous margin on a plain pure white seamless backdrop, even studio lighting, no text, no letters, no logos, no wires",
+  "name": "eye-codex",
+  "out": "apps/jetkvm-command-center/Art"
+}

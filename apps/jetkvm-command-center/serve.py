@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import math
 import mimetypes
@@ -17,6 +18,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -784,6 +786,12 @@ class JetKVMDeviceSession:
         self._media: list[dict] = []
         self._uptime_seconds: int | None = None
         self._reset_reason: str | None = None
+        self._viewer_connected = False
+        self._viewer_source: str | None = None
+        self._viewer_peer: str | None = None
+        self._viewer_connected_ms: int | None = None
+        self._activity_fresh = False
+        self._activity_confirmed_at: float | None = None
         self._live_agents: list[dict] = []
         self._last_agent_name: str | None = None
         self._last_model_name: str | None = None
@@ -797,12 +805,14 @@ class JetKVMDeviceSession:
         self._supports_activity_state: bool | None = None
         self._last_meta_refresh = 0.0
         self._widget_busy_until = 0.0
+        self._last_no_signal_wake_at = 0.0
 
     def invalidate_static_cache(self) -> None:
         with self._lock:
             self._token_digest = None
             self._role = None
             self._last_meta_refresh = 0.0
+            self._last_no_signal_wake_at = 0.0
 
     def _reset_cache_unlocked(self, digest: str) -> None:
         self._token_digest = digest
@@ -836,6 +846,12 @@ class JetKVMDeviceSession:
         self._media = []
         self._uptime_seconds = None
         self._reset_reason = None
+        self._viewer_connected = False
+        self._viewer_source = None
+        self._viewer_peer = None
+        self._viewer_connected_ms = None
+        self._activity_fresh = False
+        self._activity_confirmed_at = None
         self._live_agents = []
         self._last_agent_name = None
         self._last_model_name = None
@@ -924,9 +940,6 @@ class JetKVMDeviceSession:
             if status == 200 and ("image/jpeg" in ctype or (len(raw) > 4 and raw[0] == 0xFF and raw[1] == 0xD8)):
                 b64 = base64.b64encode(raw).decode("ascii")
                 return True, f"data:image/jpeg;base64,{b64}", None
-            if status == 503 and attempts > 0:
-                time.sleep(0.35)
-                continue
             rpc_code = None
             msg = f"HTTP {status}"
             if raw:
@@ -938,6 +951,14 @@ class JetKVMDeviceSession:
                         msg = str(err_obj.get("data") or err_obj.get("message") or msg)
                 except Exception:
                     pass
+            lower_msg = msg.lower()
+            retryable_503 = (
+                "retry-after" in {k.lower() for k in headers}
+                or any(tok in lower_msg for tok in ("busy", "wait", "place", "switching", "connects"))
+            )
+            if status == 503 and attempts > 0 and retryable_503:
+                time.sleep(0.35)
+                continue
             return False, "", {"httpStatus": status, "rpcCode": rpc_code, "message": msg}
         return False, "", {"httpStatus": 503, "rpcCode": None, "message": "Busy"}
 
@@ -1097,6 +1118,20 @@ class JetKVMDeviceSession:
                 ok_act, act_val, act_err = self._call_rpc_unlocked("getActivityState", token, {"lite": True})
                 if ok_act and isinstance(act_val, dict):
                     self._supports_activity_state = True
+                    v_obj = act_val.get("viewer")
+                    if isinstance(v_obj, dict):
+                        self._viewer_connected = bool(v_obj.get("connected", False))
+                        v_src = str(v_obj.get("source") or "").strip()
+                        self._viewer_source = v_src or None
+                        v_peer = str(v_obj.get("peer") or "").strip()
+                        self._viewer_peer = v_peer or None
+                        v_ms = v_obj.get("connectedMs")
+                        self._viewer_connected_ms = int(v_ms) if isinstance(v_ms, (int, float)) and v_ms > 0 else None
+                    else:
+                        self._viewer_connected = False
+                        self._viewer_source = None
+                        self._viewer_peer = None
+                        self._viewer_connected_ms = None
                     la = act_val.get("lastAgent")
                     if isinstance(la, str) and la:
                         if _is_internal_daemon_agent(la):
@@ -1141,9 +1176,88 @@ class JetKVMDeviceSession:
                             }
                         )
                     self._live_agents = parsed_agents
-                elif act_err and act_err.get("rpcCode") == -32601:
-                    self._supports_activity_state = False
+                    self._activity_fresh = True
+                    self._activity_confirmed_at = time.time()
+                else:
+                    if act_err and act_err.get("rpcCode") == -32601:
+                        self._supports_activity_state = False
+                    self._activity_fresh = False
+                    self._viewer_connected = False
+                    self._viewer_source = None
+                    self._viewer_peer = None
+                    self._viewer_connected_ms = None
                     self._live_agents = []
+
+            skip_wake_shot = (not force_metadata) and ((time.monotonic() - self._last_no_signal_wake_at) < 22.0)
+            shot_ok = False
+            shot_err = None
+            if include_screenshot and not skip_wake_shot:
+                t0 = time.monotonic()
+                ok, data_url, err = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
+                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
+                if ok:
+                    self._last_no_signal_wake_at = 0.0
+                    snap["screenshotDataURL"] = data_url
+                    snap["screenshotCapturedAt"] = time.time()
+                    shot_ok = True
+                else:
+                    shot_err = err
+                    if err and err.get("httpStatus") == 503 and "no picture" in str(err.get("message") or "").lower():
+                        self._last_no_signal_wake_at = time.monotonic()
+                    if err and err.get("httpStatus") in (0, 401, 403):
+                        self._apply_error(err, snap)
+                        return self._attach_cached_unlocked(snap)
+
+            t1 = time.monotonic()
+            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
+            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
+            if not ok_vid:
+                if not shot_ok and vid_err:
+                    self._apply_error(vid_err, snap)
+                    return self._attach_cached_unlocked(snap)
+            elif isinstance(vid_val, dict):
+                ready = bool(vid_val.get("ready", False))
+                snap["videoReady"] = ready or shot_ok
+                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
+                w = int(vid_val.get("width") or 0)
+                h = int(vid_val.get("height") or 0)
+                if w > 0 and h > 0:
+                    snap["resolutionLabel"] = f"{w} × {h}"
+                fps_val = vid_val.get("fps")
+                if isinstance(fps_val, (int, float)) and fps_val > 0:
+                    snap["fps"] = int(round(fps_val))
+                guest = vid_val.get("guestClipboard")
+                if isinstance(guest, dict):
+                    g_os = guest.get("os")
+                    if isinstance(g_os, str) and g_os != "unknown":
+                        snap["guestOS"] = g_os
+                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
+                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
+                os_obj = vid_val.get("osServices")
+                if isinstance(os_obj, dict):
+                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
+                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
+                    sender = os_obj.get("sender")
+                    if isinstance(sender, dict):
+                        snap["osServicesVersion"] = sender.get("version")
+                        displays = sender.get("displays")
+                        if isinstance(displays, list):
+                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
+                if not ready and not shot_ok:
+                    snap["fault"] = "No HDMI"
+
+            if include_screenshot and not shot_ok and (snap.get("videoReady") or snap.get("osServicesVideoActive")):
+                ok_retry, retry_url, _ = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
+                if ok_retry:
+                    self._last_no_signal_wake_at = 0.0
+                    snap["screenshotDataURL"] = retry_url
+                    snap["screenshotCapturedAt"] = time.time()
+                    snap["fault"] = None
+                    shot_err = None
+                    shot_ok = True
+
+            if not shot_ok and shot_err and not (snap.get("videoReady") and shot_err.get("httpStatus") == 503):
+                self._apply_error(shot_err, snap)
 
             now = time.monotonic()
             if force_metadata or self._role is None or (now - self._last_meta_refresh) > 15.0:
@@ -1248,63 +1362,6 @@ class JetKVMDeviceSession:
                 self._media = self._fetch_storage_media_unlocked(token)
                 self._last_meta_refresh = now
 
-            shot_ok = False
-            shot_err = None
-            if include_screenshot:
-                t0 = time.monotonic()
-                ok, data_url, err = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
-                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
-                if ok:
-                    snap["screenshotDataURL"] = data_url
-                    snap["screenshotCapturedAt"] = time.time()
-                    shot_ok = True
-                else:
-                    shot_err = err
-                    if err and err.get("httpStatus") in (0, 401, 403):
-                        self._apply_error(err, snap)
-                        return self._attach_cached_unlocked(snap)
-
-            t1 = time.monotonic()
-            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
-            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
-            if not ok_vid:
-                if not shot_ok and vid_err:
-                    self._apply_error(vid_err, snap)
-                    return self._attach_cached_unlocked(snap)
-            elif isinstance(vid_val, dict):
-                ready = bool(vid_val.get("ready", False))
-                snap["videoReady"] = ready or shot_ok
-                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
-                w = int(vid_val.get("width") or 0)
-                h = int(vid_val.get("height") or 0)
-                if w > 0 and h > 0:
-                    snap["resolutionLabel"] = f"{w} × {h}"
-                fps_val = vid_val.get("fps")
-                if isinstance(fps_val, (int, float)) and fps_val > 0:
-                    snap["fps"] = int(round(fps_val))
-                guest = vid_val.get("guestClipboard")
-                if isinstance(guest, dict):
-                    g_os = guest.get("os")
-                    if isinstance(g_os, str) and g_os != "unknown":
-                        snap["guestOS"] = g_os
-                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
-                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
-                os_obj = vid_val.get("osServices")
-                if isinstance(os_obj, dict):
-                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
-                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
-                    sender = os_obj.get("sender")
-                    if isinstance(sender, dict):
-                        snap["osServicesVersion"] = sender.get("version")
-                        displays = sender.get("displays")
-                        if isinstance(displays, list):
-                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
-                if not ready and not shot_ok:
-                    snap["fault"] = "No HDMI"
-
-            if not shot_ok and shot_err:
-                self._apply_error(shot_err, snap)
-
             return self._attach_cached_unlocked(snap)
 
     def _attach_cached_unlocked(self, snap: dict) -> dict:
@@ -1338,6 +1395,14 @@ class JetKVMDeviceSession:
         snap["media"] = list(self._media)
         snap["uptimeSeconds"] = self._uptime_seconds
         snap["resetReason"] = self._reset_reason
+        snap["viewerConnected"] = self._viewer_connected
+        snap["viewerSource"] = self._viewer_source
+        snap["viewerPeer"] = self._viewer_peer
+        snap["viewerConnectedMs"] = self._viewer_connected_ms
+        snap["activityFresh"] = self._activity_fresh
+        snap["activityConfirmedAtMs"] = (
+            int(self._activity_confirmed_at * 1000) if self._activity_confirmed_at else None
+        )
         snap["liveAgents"] = list(self._live_agents)
         snap["lastAgentName"] = self._last_agent_name
         snap["lastModelName"] = self._last_model_name
@@ -1377,6 +1442,7 @@ class JetKVMDeviceSession:
             else:
                 ok, _, err = self._call_rpc_unlocked("unmountImage", token)
             self._last_meta_refresh = 0.0
+            self._last_no_signal_wake_at = 0.0
             if ok:
                 return {"ok": True, "message": ("Mounted " if mount else "Ejected ") + filename, "shot": None}
             return {"ok": False, "message": str((err or {}).get("message") or "Media action failed"), "shot": None}
@@ -1587,15 +1653,17 @@ class JetKVMDeviceSession:
     def set_os_services_video(self, display_id: str | None, enabled: bool, token: str) -> dict:
         with self._lock:
             settings: dict[str, object] = {"video_enabled": bool(enabled)}
-            if display_id:
+            if enabled and display_id is not None:
                 settings["capture_display"] = display_id
             self._last_meta_refresh = 0.0
+            self._last_no_signal_wake_at = 0.0
             ok, _, err = self._call_rpc_unlocked("setOsServicesSettings", token, {"settings": settings})
             if ok:
                 self._os_video_enabled_setting = bool(enabled)
-                if display_id:
+                if enabled and display_id is not None:
                     self._os_capture_display = display_id
-                msg = f"OS Services capture set to Display {display_id or 'default'}" if enabled else "Switched video source to physical HDMI"
+                label = f"Display {display_id}" if display_id else "Automatic"
+                msg = f"OS Services capture set to {label}" if enabled else "Switched video source to physical HDMI"
                 return {"ok": True, "message": msg, "shot": None}
             return {"ok": False, "message": str((err or {}).get("message") or "OS Services update failed"), "shot": None}
 
@@ -1861,6 +1929,7 @@ class JetKVMDeviceSession:
             res_val = sanitize_rpc_value(method, parsed.get("result") if isinstance(parsed, dict) else None)
             if is_write:
                 self._last_meta_refresh = 0.0
+                self._last_no_signal_wake_at = 0.0
             else:
                 self._sync_cached_from_rpc_unlocked(method, res_val)
             return {"ok": True, "result": res_val, "message": "Applied"}
@@ -1901,12 +1970,15 @@ class LiveFleetHub:
         self._last_interactive_action_at: dict[str, float] = {}
         self._last_bg_widget_push_at: dict[str, float] = {}
         self._pending_display_activation: set[str] = set()
+        self._auto_healed_stale_displays: dict[str, str] = {}
         self.devices: list[dict] = []
         self.polling_paused = False
 
         self._subscribers: set[queue.Queue] = set()
         self._last_viewer_touch = 0.0
-        self._idempotency: OrderedDict[str, dict] = OrderedDict()
+        self.action_token: str = secrets.token_urlsafe(24)
+        self._idempotency: OrderedDict[str, tuple[str, dict]] = OrderedDict()
+        self._idempotency_inflight: dict[str, tuple[threading.Event, str]] = {}
         self._stop_event = threading.Event()
         self._load_config()
         self._rebuild_projected()
@@ -2655,20 +2727,51 @@ class LiveFleetHub:
                 tasks.append((dev["id"], sess, token))
 
             if tasks:
+                def _poll_with_heal(dev_id: str, sess: JetKVMDeviceSession, token: str, prev_healed: str | None) -> dict:
+                    snap = sess.poll(token, include_screenshots, force_metadata)
+                    stale = str(snap.get("osServicesCaptureDisplay") or "")
+                    avail = snap.get("osServicesAvailableDisplays") or []
+                    if (
+                        snap.get("fault") == "No HDMI"
+                        and snap.get("osServicesConnected")
+                        and snap.get("tokenRole") == "Admin"
+                        and snap.get("osServicesVideoEnabledSetting")
+                        and stale
+                        and avail
+                        and stale not in avail
+                        and prev_healed != stale
+                    ):
+                        heal = sess.set_os_services_video("", True, token)
+                        if heal.get("ok"):
+                            time.sleep(1.4)
+                            snap = sess.poll(token, include_screenshots, True)
+                            if snap.get("fault") == "No HDMI" and (snap.get("osServicesAvailableDisplays") or []):
+                                fb = sess.set_os_services_video(str(snap["osServicesAvailableDisplays"][0]), True, token)
+                                if fb.get("ok"):
+                                    time.sleep(1.4)
+                                    snap = sess.poll(token, include_screenshots, True)
+                    return snap
+
                 with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
                     futures = [
                         (
                             dev_id,
-                            pool.submit(sess.poll, token, include_screenshots, force_metadata),
+                            pool.submit(_poll_with_heal, dev_id, sess, token, self._auto_healed_stale_displays.get(dev_id)),
                         )
                         for dev_id, sess, token in tasks
                     ]
                     for dev_id, fut in futures:
                         try:
-                            snap = fut.result(timeout=18)
+                            snap = fut.result(timeout=24)
                         except Exception:
                             continue
                         with self._lock:
+                            stale_after = str(snap.get("osServicesCaptureDisplay") or "")
+                            avail_after = snap.get("osServicesAvailableDisplays") or []
+                            if snap.get("videoReady") or snap.get("osServicesVideoActive") or not stale_after:
+                                self._auto_healed_stale_displays.pop(dev_id, None)
+                            elif stale_after and stale_after not in avail_after:
+                                self._auto_healed_stale_displays[dev_id] = stale_after
                             prev = self.poll_snapshots.get(dev_id)
                             if snap.get("screenshotDataURL") is None and prev:
                                 snap["screenshotDataURL"] = prev.get("screenshotDataURL")
@@ -3075,6 +3178,13 @@ class LiveFleetHub:
             "jigglerEnabled": bool(snap.get("jigglerEnabled", False)),
             "uptimeSeconds": snap.get("uptimeSeconds"),
             "resetReason": snap.get("resetReason"),
+            "viewerConnected": bool(snap.get("viewerConnected", False)),
+            "viewerSource": snap.get("viewerSource"),
+            "viewerPeer": snap.get("viewerPeer"),
+            "viewerConnectedMs": snap.get("viewerConnectedMs"),
+            "activityFresh": snap.get("activityFresh"),
+            "activityConfirmedAtMs": snap.get("activityConfirmedAtMs"),
+            "localWebRTCOpen": False,
             "liveAgents": snap.get("liveAgents") or [],
             "lastAgentName": snap.get("lastAgentName"),
             "lastModelName": snap.get("lastModelName"),
@@ -3149,20 +3259,44 @@ class LiveFleetHub:
         self._broadcast("fleet", self.envelope())
 
     def handle_action(self, body: dict, idem_key: str | None = None) -> dict:
+        fp = ""
+        ev: threading.Event | None = None
         if idem_key:
-            with self._lock:
-                cached = self._idempotency.get(idem_key)
-                if cached is not None:
-                    return cached
+            fp = json.dumps(body, sort_keys=True, separators=(",", ":"))
+            while True:
+                wait_ev: threading.Event | None = None
+                with self._lock:
+                    cached = self._idempotency.get(idem_key)
+                    if cached is not None:
+                        cached_fp, cached_res = cached
+                        if cached_fp != fp:
+                            return {"ok": False, "notice": "Idempotency key reused with different request body"}
+                        return cached_res
+                    inflight = self._idempotency_inflight.get(idem_key)
+                    if inflight is not None:
+                        wait_ev, inflight_fp = inflight
+                        if inflight_fp != fp:
+                            return {"ok": False, "notice": "Idempotency key reused with different request body"}
+                    else:
+                        ev = threading.Event()
+                        self._idempotency_inflight[idem_key] = (ev, fp)
+                        break
+                if wait_ev is not None:
+                    wait_ev.wait(timeout=30.0)
 
-        result = self._execute_action(body)
-
-        if idem_key:
-            with self._lock:
-                self._idempotency[idem_key] = result
-                while len(self._idempotency) > 128:
-                    self._idempotency.popitem(last=False)
-        return result
+        result: dict | None = None
+        try:
+            result = self._execute_action(body)
+            return result
+        finally:
+            if idem_key and ev is not None:
+                with self._lock:
+                    if result is not None:
+                        self._idempotency[idem_key] = (fp, result)
+                        while len(self._idempotency) > 128:
+                            self._idempotency.popitem(last=False)
+                    self._idempotency_inflight.pop(idem_key, None)
+                    ev.set()
 
     def _execute_action(self, body: dict) -> dict:
         action_type = str(body.get("type") or "")
@@ -3216,14 +3350,11 @@ class LiveFleetHub:
                 token_in = _extract_token_or_op_ref(str(body.get("token") or ""))
                 if token_in:
                     if token_in.startswith("op://"):
-                        ov["opTokenRef"] = token_in
-                        self.vault.clear_secret(dev["host"])
-                        ok_op, msg_op = self.vault.resolve_op_ref(token_in)
-                        if ok_op:
-                            self.vault.save_secret(dev["host"], msg_op)
-                            note = f"Connected 1Password token reference for {ov.get('name') or dev['name']}"
-                        else:
-                            op_failed_msg = f"1Password read failed: {msg_op}"
+                        return {
+                            "ok": False,
+                            "notice": "1Password op:// references are supported in the native macOS app only. Paste a jk_… token in WebUI.",
+                            "fleet": self.envelope(),
+                        }
                     else:
                         ov.pop("opTokenRef", None)
                         _, store_name = self.vault.save_secret(dev["host"], token_in)
@@ -3283,43 +3414,60 @@ class LiveFleetHub:
 
         if action_type == "liveAddManual":
             raw_host = str(body.get("host") or "").strip()
-            scheme_override = None
-            if "://" in raw_host:
-                parsed = urllib.parse.urlparse(raw_host)
-                if parsed.scheme in ("http", "https"):
-                    scheme_override = parsed.scheme
-                raw_host = parsed.netloc or parsed.path
-            cleaned_host = raw_host.strip("/")
-            if not cleaned_host:
-                return {"ok": False, "notice": "Enter a valid Tailscale hostname or IP"}
-            slug = cleaned_host.split(".")[0].split(":")[0].lower() or "kvm"
-            name = str(body.get("name") or "").strip() or slug
-            entry = {
-                "id": slug,
-                "name": name,
-                "host": cleaned_host,
-                "ip": cleaned_host.split(":")[0],
-                "screen": str(body.get("screen") or "mac"),
-                "model": str(body.get("model") or "JetKVM Mini"),
-                "ssh": str(body.get("ssh") or "").strip(),
-            }
-            token_in = str(body.get("token") or "").strip()
+            ep = parse_valid_jetkvm_endpoint(raw_host)
+            if not ep:
+                return {"ok": False, "notice": "Enter a valid Tailscale or LAN hostname or IP"}
+            token_in = _extract_token_or_op_ref(str(body.get("token") or ""))
+            if token_in.startswith("op://"):
+                return {
+                    "ok": False,
+                    "notice": "1Password op:// references are supported in the native macOS app only. Paste a jk_… token in WebUI.",
+                }
+            cleaned_host = ep["canonical"]
+            scheme_override = ep["scheme"]
+            bare_ip = ep["host"].strip("[]")
             with self._lock:
+                existing_same_host = next(
+                    (m for m in self.manual_entries if str(m.get("host", "")).lower() == cleaned_host.lower()),
+                    None,
+                )
+                if existing_same_host and existing_same_host.get("id"):
+                    slug = str(existing_same_host["id"])
+                elif ep["is_ip"] or ep["port"] is not None:
+                    slug = re.sub(r"[^a-z0-9]+", "-", cleaned_host.lower()).strip("-") or "kvm"
+                else:
+                    base_slug = bare_ip.split(".")[0].lower() or "kvm"
+                    collides = any(
+                        m.get("id") == base_slug and str(m.get("host", "")).lower() != cleaned_host.lower()
+                        for m in self.manual_entries
+                    )
+                    slug = (
+                        re.sub(r"[^a-z0-9]+", "-", cleaned_host.lower()).strip("-")
+                        if collides
+                        else base_slug
+                    )
+                name = str(body.get("name") or "").strip() or slug
+                entry = {
+                    "id": slug,
+                    "name": name,
+                    "host": cleaned_host,
+                    "ip": bare_ip,
+                    "screen": str(body.get("screen") or "mac"),
+                    "model": str(body.get("model") or "JetKVM Mini"),
+                    "ssh": str(body.get("ssh") or "").strip(),
+                }
                 self.manual_entries = [
                     m
                     for m in self.manual_entries
-                    if m.get("id") != slug and str(m.get("host", "")).lower() != cleaned_host.lower()
+                    if str(m.get("host", "")).lower() != cleaned_host.lower()
                 ]
                 self.manual_entries.append(entry)
                 ov = dict(self.overrides.get(slug) or {})
                 if scheme_override:
                     ov["scheme"] = scheme_override
                 if token_in:
-                    if token_in.startswith("op://"):
-                        ov["opTokenRef"] = token_in
-                        self.vault.resolve_op_ref(token_in)
-                    else:
-                        self.vault.save_secret(cleaned_host, token_in)
+                    ov.pop("opTokenRef", None)
+                    self.vault.save_secret(cleaned_host, token_in)
                 if ov:
                     self.overrides[slug] = ov
                 self._persist_config()
@@ -3706,12 +3854,21 @@ class LiveFleetHub:
             return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveSetOsDisplay":
-            display_id = str(body.get("displayId") or "") or None
+            raw_disp = body.get("displayId")
+            display_id = str(raw_disp) if raw_disp is not None else None
             enabled = bool(body.get("enabled", True))
             out = sess.set_os_services_video(display_id, enabled, token)
             if out["ok"]:
                 time.sleep(0.5)
                 self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
+                snap = self.poll_snapshots.get(dev_id) or {}
+                avail = snap.get("osServicesAvailableDisplays") or []
+                if enabled and display_id == "" and snap.get("fault") == "No HDMI" and avail:
+                    fb_out = sess.set_os_services_video(str(avail[0]), True, token)
+                    if fb_out["ok"]:
+                        out = fb_out
+                        time.sleep(0.5)
+                        self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
             return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
 
         if action_type == "liveGuestTerminal":
@@ -3740,6 +3897,118 @@ class LiveFleetHub:
         return {"ok": False, "notice": f"Unsupported action: {action_type}"}
 
 
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _is_valid_hostname(host: str) -> bool:
+    if not host or len(host) > 253:
+        return False
+    labels = host.split(".")
+    if all(lbl.isdigit() for lbl in labels):
+        return False
+    return all(bool(_DNS_LABEL_RE.match(lbl)) for lbl in labels)
+
+
+def _is_trusted_jetkvm_host(bare: str, is_ip: bool) -> bool:
+    low = bare.lower().strip("[]")
+    if is_ip:
+        try:
+            ip_obj = ipaddress.ip_address(low)
+        except ValueError:
+            return False
+        if isinstance(ip_obj, ipaddress.IPv4Address):
+            if ip_obj in ipaddress.IPv4Network("100.64.0.0/10"):
+                return True
+            return ip_obj.is_private or ip_obj.is_loopback
+        if ip_obj in ipaddress.IPv6Network("fd7a:115c:a1e0::/48"):
+            return True
+        return ip_obj.is_private or ip_obj.is_loopback
+    return low == "localhost" or low.endswith(".ts.net") or low.endswith(".local")
+
+
+def parse_valid_jetkvm_endpoint(raw: str) -> dict | None:
+    trimmed = raw.strip()
+    if not trimmed or len(trimmed) > 255:
+        return None
+    if any(ch.isspace() or ch in "?#@\\" for ch in trimmed):
+        return None
+    working = trimmed
+    scheme: str | None = None
+    low = working.lower()
+    if low.startswith("https://"):
+        scheme = "https"
+        working = working[8:]
+    elif low.startswith("http://"):
+        scheme = "http"
+        working = working[7:]
+    elif "://" in working:
+        return None
+    if working.endswith("/"):
+        working = working[:-1]
+    if not working or "/" in working:
+        return None
+
+    port: int | None = None
+    host_part = working
+    is_ip = False
+    if working.startswith("["):
+        close_idx = working.find("]")
+        if close_idx <= 1:
+            return None
+        inside = working[1:close_idx]
+        if "%" in inside:
+            return None
+        try:
+            ip_obj = ipaddress.IPv6Address(inside)
+        except ValueError:
+            return None
+        host_part = f"[{ip_obj.compressed}]"
+        is_ip = True
+        rest = working[close_idx + 1 :]
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isdigit():
+                return None
+            p = int(rest[1:])
+            if not (1 <= p <= 65535):
+                return None
+            port = p
+    else:
+        try:
+            ip_v6 = ipaddress.IPv6Address(working)
+            host_part = f"[{ip_v6.compressed}]"
+            is_ip = True
+        except ValueError:
+            if working.count(":") == 1:
+                h_str, p_str = working.split(":", 1)
+                if not p_str.isdigit():
+                    return None
+                p = int(p_str)
+                if not (1 <= p <= 65535):
+                    return None
+                host_part = h_str.lower()
+                port = p
+            elif ":" in working:
+                return None
+            else:
+                host_part = working.lower()
+            parts = host_part.split(".")
+            if len(parts) == 4 and all(p.isdigit() for p in parts):
+                if any(len(p) > 1 and p.startswith("0") for p in parts):
+                    return None
+                try:
+                    ipaddress.IPv4Address(host_part)
+                    is_ip = True
+                except ValueError:
+                    return None
+            elif not _is_valid_hostname(host_part):
+                return None
+
+    if not _is_trusted_jetkvm_host(host_part, is_ip):
+        return None
+    canonical = f"{host_part}:{port}" if port is not None else host_part
+    return {"scheme": scheme, "host": host_part, "port": port, "canonical": canonical, "is_ip": is_ip}
+
+
 class CommandCenterHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -3747,6 +4016,7 @@ class CommandCenterHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, CommandCenterRequestHandler)
         self.hub = hub
         self.allowed_users = allowed_users
+        self.bind_host = server_address[0]
 
 
 class CommandCenterRequestHandler(BaseHTTPRequestHandler):
@@ -3762,12 +4032,55 @@ class CommandCenterRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
 
+    def _is_allowed_server_host(self, raw_host_hdr: str) -> bool:
+        hdr = raw_host_hdr.strip().lower()
+        if not hdr or any(ch.isspace() or ch in "/?#@\\" for ch in hdr):
+            return False
+        host_only = hdr
+        if hdr.startswith("["):
+            close_idx = hdr.find("]")
+            if close_idx <= 1:
+                return False
+            host_only = hdr[1:close_idx]
+            rest = hdr[close_idx + 1 :]
+            if rest:
+                if not rest.startswith(":") or not rest[1:].isdigit():
+                    return False
+                if not (1 <= int(rest[1:]) <= 65535):
+                    return False
+        elif ":" in hdr:
+            if hdr.count(":") != 1:
+                return False
+            host_only, p_str = hdr.split(":", 1)
+            if not p_str.isdigit() or not (1 <= int(p_str) <= 65535):
+                return False
+        if host_only in ("127.0.0.1", "localhost", "::1"):
+            return True
+        bind_h = str(getattr(self.server, "bind_host", "") or "").strip().lower().strip("[]")
+        if bind_h and bind_h not in ("0.0.0.0", "::") and host_only == bind_h:
+            return True
+        try:
+            ip_obj = ipaddress.ip_address(host_only)
+            if isinstance(ip_obj, ipaddress.IPv4Address):
+                return ip_obj in ipaddress.IPv4Network("100.64.0.0/10") or ip_obj.is_loopback
+            return ip_obj in ipaddress.IPv6Network("fd7a:115c:a1e0::/48") or ip_obj.is_loopback
+        except ValueError:
+            return host_only.endswith(".ts.net") and _is_valid_hostname(host_only)
+
     def _check_origin(self) -> bool:
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        if not self._is_allowed_server_host(host_hdr):
+            return False
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        parsed = urllib.parse.urlparse(origin)
-        host_hdr = (self.headers.get("Host") or "").lower()
+        try:
+            parsed = urllib.parse.urlparse(origin)
+            _ = parsed.port
+        except ValueError:
+            return False
+        if parsed.scheme not in ("http", "https"):
+            return False
         return bool(parsed.netloc and parsed.netloc.lower() == host_hdr)
 
     def _check_tailscale_acl(self) -> bool:
@@ -3785,6 +4098,9 @@ class CommandCenterRequestHandler(BaseHTTPRequestHandler):
         raw = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self._send_security_headers()
+        if status >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(raw)))
@@ -3844,7 +4160,17 @@ class CommandCenterRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "error": "Unknown API endpoint"})
             return
 
-        length = int(self.headers.get("Content-Length") or 0)
+        hub: LiveFleetHub = self.server.hub  # type: ignore[attr-defined]
+        req_tok = (self.headers.get("X-Command-Center-Token") or "").strip()
+        if not req_tok or not secrets.compare_digest(req_tok, hub.action_token):
+            self._send_json(403, {"ok": False, "error": "Invalid or missing Command Center token"})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "Invalid Content-Length header"})
+            return
         if length <= 0 or length > 262144:
             self._send_json(400, {"ok": False, "error": "Invalid payload size"})
             return
@@ -3858,7 +4184,6 @@ class CommandCenterRequestHandler(BaseHTTPRequestHandler):
             return
 
         idem_key = (self.headers.get("X-Idempotency-Key") or "").strip() or None
-        hub: LiveFleetHub = self.server.hub  # type: ignore[attr-defined]
         result = hub.handle_action(body, idem_key=idem_key)
         self._send_json(200, result)
 
@@ -3904,6 +4229,11 @@ class CommandCenterRequestHandler(BaseHTTPRequestHandler):
         ext = target.suffix.lower()
         ctype = MIME_OVERRIDES.get(ext) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         data = target.read_bytes()
+        if target.name == "index.html":
+            hub: LiveFleetHub = self.server.hub  # type: ignore[attr-defined]
+            meta_tag = f'<meta name="cc-action-token" content="{hub.action_token}">\n'.encode("utf-8")
+            if b"</head>" in data:
+                data = data.replace(b"</head>", meta_tag + b"</head>", 1)
         accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
         use_gzip = "gzip" in accept_enc and ext in (".html", ".css", ".js", ".mjs", ".svg", ".json", ".webmanifest")
         if use_gzip:
@@ -4179,6 +4509,46 @@ def run_self_test() -> None:
             bad_resp.read()
             assert bad_resp.status == 403, f"expected 403 on hostile origin, got {bad_resp.status}"
 
+            conn.request("GET", "/api/status", headers={"Host": f"evil.example:{web_port}"})
+            rebind_resp = conn.getresponse()
+            rebind_resp.read()
+            assert rebind_resp.status == 403, f"expected 403 on DNS rebinding Host, got {rebind_resp.status}"
+
+            conn.request("GET", "/api/status", headers={"Origin": "http://[::1"})
+            bad_orig = conn.getresponse()
+            bad_orig.read()
+            assert bad_orig.status == 403, f"expected 403 on malformed Origin, got {bad_orig.status}"
+
+            conn.request("GET", "/")
+            idx_resp = conn.getresponse()
+            idx_html = idx_resp.read().decode("utf-8")
+            assert idx_resp.status == 200 and f'content="{hub.action_token}"' in idx_html
+
+            act_hdrs = {"Content-Type": "application/json", "X-Command-Center-Token": hub.action_token}
+
+            conn.request("POST", "/api/action", body=b'{"type":"liveRefresh"}', headers={"Content-Type": "application/json"})
+            no_tok_resp = conn.getresponse()
+            no_tok_resp.read()
+            assert no_tok_resp.status == 403, f"expected 403 without action token, got {no_tok_resp.status}"
+
+            conn_bad = http.client.HTTPConnection("127.0.0.1", web_port, timeout=5)
+            conn_bad.request("POST", "/api/action", body=None, headers={**act_hdrs, "Content-Length": "abc"})
+            bad_len = conn_bad.getresponse()
+            bad_len.read()
+            conn_bad.close()
+            assert bad_len.status == 400, f"expected 400 on non-numeric Content-Length, got {bad_len.status}"
+
+            for bad_body in (
+                {"type": "liveAddManual", "host": "bad host", "name": "Bad"},
+                {"type": "liveAddManual", "host": "ftp://100.64.0.5", "name": "Bad"},
+                {"type": "liveAddManual", "host": "100.64.0.5:99999", "name": "Bad"},
+                {"type": "liveAddManual", "host": "evil.example", "name": "Bad"},
+                {"type": "liveAddManual", "host": "100.64.0.5", "token": "op://Vault/Item/field"},
+            ):
+                conn.request("POST", "/api/action", body=json.dumps(bad_body).encode("utf-8"), headers=act_hdrs)
+                br = json.loads(conn.getresponse().read().decode("utf-8"))
+                assert br["ok"] is False, f"expected rejection for {bad_body}, got {br}"
+
             add_payload = json.dumps(
                 {
                     "type": "liveAddManual",
@@ -4194,7 +4564,7 @@ def run_self_test() -> None:
                 "POST",
                 "/api/action",
                 body=add_payload,
-                headers={"Content-Type": "application/json", "X-Idempotency-Key": "idem-1"},
+                headers={**act_hdrs, "X-Idempotency-Key": "idem-1"},
             )
             r1 = conn.getresponse()
             body_text = r1.read().decode("utf-8")
@@ -4216,7 +4586,7 @@ def run_self_test() -> None:
                 "POST",
                 "/api/action",
                 body=add_payload,
-                headers={"Content-Type": "application/json", "X-Idempotency-Key": "idem-1"},
+                headers={**act_hdrs, "X-Idempotency-Key": "idem-1"},
             )
             r_dup = conn.getresponse()
             r_dup.read()
@@ -4234,24 +4604,24 @@ def run_self_test() -> None:
             term_payload = json.dumps(
                 {"type": "liveGuestTerminal", "id": d0["id"], "command": "uptime"}
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=term_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=term_payload, headers=act_hdrs)
             tr = json.loads(conn.getresponse().read().decode("utf-8"))
             assert tr["ok"] is True and "ran terminal" in tr["guestTerminal"]["output"]
 
             clip_payload = json.dumps({"type": "livePullGuestClipboard", "id": d0["id"]}).encode("utf-8")
-            conn.request("POST", "/api/action", body=clip_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=clip_payload, headers=act_hdrs)
             cr = json.loads(conn.getresponse().read().decode("utf-8"))
             assert cr["ok"] is True and cr["clipboardText"] == "clip-ok"
 
             mqtt_cat = json.dumps({"type": "liveLoadCategory", "id": d0["id"], "category": "mqtt"}).encode("utf-8")
-            conn.request("POST", "/api/action", body=mqtt_cat, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=mqtt_cat, headers=act_hdrs)
             mqtt_raw = conn.getresponse().read().decode("utf-8")
             assert "mqtt-broker-secret-do-not-leak" not in mqtt_raw, "MQTT password leaked in category load"
             mqtt_obj = json.loads(mqtt_raw)
             assert mqtt_obj["deviceSettings"]["values"]["getMqttSettings"]["passwordConfigured"] is True
 
             acc_cat = json.dumps({"type": "liveLoadCategory", "id": d0["id"], "category": "access"}).encode("utf-8")
-            conn.request("POST", "/api/action", body=acc_cat, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=acc_cat, headers=act_hdrs)
             acc_raw = conn.getresponse().read().decode("utf-8")
             assert "KEY-SECRET-DO-NOT-LEAK" not in acc_raw, "TLS private key leaked in category load"
             acc_obj = json.loads(acc_raw)
@@ -4268,14 +4638,14 @@ def run_self_test() -> None:
                     "refreshCategory": "video",
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=rpc_ok_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=rpc_ok_payload, headers=act_hdrs)
             rpc_ok = json.loads(conn.getresponse().read().decode("utf-8"))
             assert rpc_ok["ok"] is True and rpc_ok["deviceSettings"]["category"] == "video"
 
             rpc_deny_payload = json.dumps(
                 {"type": "liveCallRpc", "id": d0["id"], "method": "createApiToken", "params": {}}
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=rpc_deny_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=rpc_deny_payload, headers=act_hdrs)
             rpc_deny = json.loads(conn.getresponse().read().decode("utf-8"))
             assert rpc_deny["ok"] is False and "not permitted" in rpc_deny["rpcResult"]["error"]
 
@@ -4288,7 +4658,7 @@ def run_self_test() -> None:
                     "newPassword": "rotated-pw-do-not-leak",
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=pw_upd, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=pw_upd, headers=act_hdrs)
             pw_upd_raw = conn.getresponse().read().decode("utf-8")
             assert "rotated-pw-do-not-leak" not in pw_upd_raw
             assert json.loads(pw_upd_raw)["ok"] is True
@@ -4296,20 +4666,20 @@ def run_self_test() -> None:
             pw_del = json.dumps(
                 {"type": "liveLocalAuth", "id": d0["id"], "op": "delete", "password": "rotated-pw-do-not-leak"}
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=pw_del, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=pw_del, headers=act_hdrs)
             pw_del_obj = json.loads(conn.getresponse().read().decode("utf-8"))
             assert pw_del_obj["ok"] is True and pw_del_obj["localAuth"]["state"]["authMode"] == "noPassword"
 
             drag_payload = json.dumps(
                 {"type": "liveRemoteDrag", "id": d0["id"], "x1": 10, "y1": 20, "x2": 300, "y2": 220}
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=drag_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=drag_payload, headers=act_hdrs)
             assert json.loads(conn.getresponse().read().decode("utf-8"))["ok"] is True
 
             scroll_payload = json.dumps(
                 {"type": "liveRemoteScroll", "id": d0["id"], "x": 200, "y": 200, "dx": 0, "dy": -3}
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=scroll_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=scroll_payload, headers=act_hdrs)
             assert json.loads(conn.getresponse().read().decode("utf-8"))["ok"] is True
 
             card_payload = json.dumps(
@@ -4333,7 +4703,7 @@ def run_self_test() -> None:
                     "card": {},
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=card_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=card_payload, headers=act_hdrs)
             card_resp = json.loads(conn.getresponse().read().decode("utf-8"))
             assert card_resp["ok"] is True
             pushed_dc = card_resp["fleet"]["devices"][0]["deskCard"]
@@ -4349,13 +4719,18 @@ def run_self_test() -> None:
                     "token": 'claude mcp add --transport http stub http://stub/api/mcp --header "Authorization: Bearer jk_unit_stub_secret"',
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=save_snippet_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=save_snippet_payload, headers=act_hdrs)
             save_snippet_raw = conn.getresponse().read().decode("utf-8")
             assert "jk_unit_stub_secret" not in save_snippet_raw, "token leaked in saveSettings response"
             save_snippet_obj = json.loads(save_snippet_raw)
             assert save_snippet_obj["ok"] is True and "Admin access verified" in save_snippet_obj["notice"]
             assert save_snippet_obj["fleet"]["devices"][0]["tokenRole"] == "Admin"
             assert save_snippet_obj["fleet"]["devices"][0]["liveAgents"] == [], "internal daemon agent leaked into liveAgents"
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerConnected"] is True
+            assert save_snippet_obj["fleet"]["devices"][0]["activityFresh"] is True
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerSource"] == "tailscale"
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerPeer"] == "100.64.0.1"
+            assert save_snippet_obj["fleet"]["devices"][0]["viewerConnectedMs"] == 12000
             assert save_snippet_obj["fleet"]["devices"][0]["uptimeSeconds"] == 90061
             assert save_snippet_obj["fleet"]["devices"][0]["netTxBps"] == 245000
 
@@ -4380,7 +4755,7 @@ def run_self_test() -> None:
                     "card": {},
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=health_card_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=health_card_payload, headers=act_hdrs)
             h_resp = json.loads(conn.getresponse().read().decode("utf-8"))
             assert h_resp["ok"] is True
             h_dc = h_resp["fleet"]["devices"][0]["deskCard"]
@@ -4402,7 +4777,7 @@ def run_self_test() -> None:
                     },
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=mac_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=mac_payload, headers=act_hdrs)
             m_resp = json.loads(conn.getresponse().read().decode("utf-8"))
             assert m_resp["ok"] is True
             m_dc = m_resp["fleet"]["devices"][0]["deskCard"]
@@ -4425,12 +4800,70 @@ def run_self_test() -> None:
                     },
                 }
             ).encode("utf-8")
-            conn.request("POST", "/api/action", body=unraid_payload, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/api/action", body=unraid_payload, headers=act_hdrs)
             u_resp = json.loads(conn.getresponse().read().decode("utf-8"))
             assert u_resp["ok"] is True
             u_dc = u_resp["fleet"]["devices"][0]["deskCard"]
             assert u_dc["layout"] == "unraid_array_bay"
             assert u_dc["telemetry"]["running"] == 47
+
+            orig_refresh = hub.refresh_now
+            hub.refresh_now = lambda **kw: None
+            try:
+                for ip_h in ("100.64.0.5", "100.99.0.6"):
+                    conn.request(
+                        "POST",
+                        "/api/action",
+                        body=json.dumps({"type": "liveAddManual", "host": ip_h, "name": ip_h}).encode("utf-8"),
+                        headers=act_hdrs,
+                    )
+                    ar = json.loads(conn.getresponse().read().decode("utf-8"))
+                    assert ar["ok"] is True
+                man_ids = {m["id"] for m in hub.manual_entries}
+                assert "100-64-0-5" in man_ids and "100-99-0-6" in man_ids, man_ids
+            finally:
+                hub.refresh_now = orig_refresh
+
+            orig_exec = hub._execute_action
+            exec_count = 0
+            exec_gate = threading.Event()
+            exec_entered = threading.Event()
+            def _slow_exec(b: dict) -> dict:
+                nonlocal exec_count
+                exec_count += 1
+                exec_entered.set()
+                exec_gate.wait(timeout=2.0)
+                return {"ok": True, "n": exec_count}
+            hub._execute_action = _slow_exec  # type: ignore[method-assign]
+            try:
+                res_pair: list[dict] = []
+                t_a = threading.Thread(target=lambda: res_pair.append(hub.handle_action({"type": "noop"}, "conc-k1")))
+                t_b = threading.Thread(target=lambda: res_pair.append(hub.handle_action({"type": "noop"}, "conc-k1")))
+                t_a.start()
+                exec_entered.wait(timeout=2.0)
+                t_b.start()
+                time.sleep(0.05)
+                exec_gate.set()
+                t_a.join(timeout=3.0)
+                t_b.join(timeout=3.0)
+                assert exec_count == 1 and len(res_pair) == 2 and res_pair[0] == res_pair[1], (exec_count, res_pair)
+            finally:
+                hub._execute_action = orig_exec  # type: ignore[method-assign]
+
+            sess_test = hub.sessions[d0["host"]]
+            orig_rpc = sess_test._call_rpc_unlocked
+            def _fail_act(method: str, tok: str, params=None):
+                if method == "getActivityState":
+                    return False, None, {"httpStatus": 503, "message": "busy"}
+                return orig_rpc(method, tok, params)
+            sess_test._call_rpc_unlocked = _fail_act  # type: ignore[method-assign]
+            try:
+                stale_snap = sess_test.poll("jk_unit_stub_secret", include_screenshot=False, force_metadata=False)
+                assert stale_snap["activityFresh"] is False
+                assert stale_snap["viewerConnected"] is False
+                assert stale_snap["liveAgents"] == []
+            finally:
+                sess_test._call_rpc_unlocked = orig_rpc  # type: ignore[method-assign]
             conn.close()
         finally:
             web_srv.shutdown()

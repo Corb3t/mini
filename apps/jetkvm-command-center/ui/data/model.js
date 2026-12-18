@@ -88,6 +88,7 @@ export function device(id, name, screen, ip, age, fields = {}) {
     latency,
     layout: 'US',
     quality: 'Auto',
+    viewers: 0,
     agent: null,
     role: null,
     fault,
@@ -153,27 +154,139 @@ export function readonlyOsDisplayMismatch(d) {
 export const online = d => !!d && d.fault !== 'Offline'
 export function connected(d) {
   if (!online(d)) return false
-  if (d.isLive) return Array.isArray(d.liveAgents) && d.liveAgents.length > 0
+  if (d.isLive) {
+    if (d.activityFresh === false) return false
+    return Array.isArray(d.liveAgents) && d.liveAgents.length > 0
+  }
   return !!(d.agent && !d.expired && !d.paused)
+}
+// getVideoState.streaming reflects encoder wake state (triggered by /api/screenshot), whereas viewerConnected reflects an active WebRTC peer.
+export function personViewers(d) {
+  if (!online(d)) return 0
+  if (d.isLive) {
+    if (d.activityFresh === false) return d.localWebRTCOpen ? 1 : 0
+    return d.viewerConnected || d.webUIControlActive || d.localWebRTCOpen ? 1 : 0
+  }
+  return Math.max(0, Number(d?.viewers) || 0)
+}
+export function agentEyeKind(name, model = '') {
+  const hay = ((name || '') + ' ' + (model || '')).toLowerCase()
+  if (/claude|anthropic|sonnet|opus|haiku/.test(hay)) return 'claude'
+  if (/codex|openai|\bgpt\b|\bo[134]-/.test(hay)) return 'codex'
+  if (/antigravity|gemini|google|\bagy\b|carbon|flash/.test(hay)) return 'gemini'
+  return 'mcp'
+}
+export function shortAgentName(name, model = '') {
+  const raw = String(name || '').trim()
+  const kind = agentEyeKind(raw, model)
+  if (kind === 'claude') return 'Claude'
+  if (kind === 'codex') return 'Codex'
+  if (kind === 'gemini') return /antigravity|\bagy\b/i.test(raw) ? 'Antigravity' : 'Gemini'
+  if (!raw) return 'MCP'
+  return raw.length > 12 ? raw.slice(0, 11) + '…' : raw
+}
+export function activeViewerEyes(d) {
+  if (!online(d)) return []
+  const items = []
+  const pCount = personViewers(d)
+  if (pCount > 0) {
+    const src = String(d.viewerSource || '').toLowerCase()
+    const shortLabel = pCount > 1
+      ? pCount + ' viewing'
+      : d.webUIControlActive
+      ? 'Operator'
+      : src === 'cloud'
+      ? 'Cloud'
+      : '1 viewing'
+    const detailLabel =
+      (pCount > 1 ? pCount + ' viewers' : '1 person viewing') +
+      (src ? ' (' + src + ')' : '') +
+      (d.webUIControlActive ? ' · Web UI in control' : '')
+    items.push({
+      key: 'person',
+      kind: 'person',
+      count: pCount,
+      isControl: !!d.webUIControlActive,
+      shortLabel,
+      detailLabel
+    })
+  }
+  if (connected(d)) {
+    if (d.isLive) {
+      d.liveAgents.forEach((a, idx) => {
+        const kind = agentEyeKind(a.agent, a.model)
+        const isCtrl = !!(a.isInput || a.role === 'Control' || a.role === 'Admin')
+        items.push({
+          key: 'agent-' + idx + '-' + a.agent,
+          kind,
+          count: 1,
+          isControl: !!a.isInput,
+          hasControlRole: isCtrl,
+          shortLabel: shortAgentName(a.agent, a.model),
+          detailLabel: a.agent + (a.model ? ' (' + a.model + ')' : '') + (a.action ? ' · ' + a.action : '')
+        })
+      })
+    } else {
+      const lastTool = d.agent === 'Codex' ? 'screenshot' : 'zoom'
+      const kind = agentEyeKind(d.agent, '')
+      const isCtrl = controlled(d)
+      items.push({
+        key: 'agent-demo-' + d.agent,
+        kind,
+        count: 1,
+        isControl: isCtrl,
+        hasControlRole: isCtrl,
+        shortLabel: shortAgentName(d.agent, ''),
+        detailLabel: d.agent + ' · ' + (d.taken ? 'Input paused' : lastTool)
+      })
+    }
+  }
+  return items
+}
+export function viewerSummaryText(d) {
+  const items = activeViewerEyes(d)
+  if (!items.length) return ''
+  return items.map(x => x.detailLabel).join(', ')
 }
 export const available = d => !!d && !d.fault && !d.isCheckingInitial
 export const controlled = d => connected(d) && (d.isLive ? d.liveAgents.some(a => a.isInput || a.role === 'Control' || a.role === 'Admin') : d.role === 'Control' && !d.taken)
 export const status = d => d?.fault || (d?.isCheckingInitial ? 'Checking…' : d?.webUIControlActive ? 'Web UI active' : 'Online')
 export const platform = d => ({ mac: 'macOS', unraid: 'Unraid OS', windows: 'Windows', linux: 'Linux', server: 'Proxmox VE' })[d?.screen] || 'Linux'
 
-export function deriveFleetBadge({ total = 0, online: onlineCount = 0, faults = 0, activeMCP = 0 }) {
+export function deriveFleetBadge({ total = 0, online: onlineCount = 0, faults = 0, activeViewers = 0, activeMCP = 0 }) {
   if (total === 0) {
-    return { text: '', isAlert: false, isMCP: false, label: 'JetKVM Command Center: No devices configured' }
+    return { text: '', isAlert: false, isMCP: false, isViewing: false, label: 'JetKVM Command Center: No devices configured' }
   }
   if (faults > 0) {
     const text = faults === 1 ? '1 issue' : faults + ' issues'
-    return { text, isAlert: true, isMCP: false, label: 'JetKVM Command Center alert: ' + text }
+    return { text, isAlert: true, isMCP: false, isViewing: false, label: 'JetKVM Command Center alert: ' + text }
+  }
+  if (activeViewers > 0 && activeMCP > 0) {
+    const pWord = activeViewers === 1 ? '1 person viewing' : activeViewers + ' people viewing'
+    return {
+      text: activeViewers + ' · ' + activeMCP + ' MCP',
+      isAlert: false,
+      isMCP: true,
+      isViewing: true,
+      label: 'JetKVM Command Center: ' + onlineCount + ' online, ' + pWord + ', ' + activeMCP + ' active MCP sessions'
+    }
+  }
+  if (activeViewers > 0) {
+    const pWord = activeViewers === 1 ? '1 person viewing' : activeViewers + ' people viewing'
+    return {
+      text: activeViewers + ' viewing',
+      isAlert: false,
+      isMCP: false,
+      isViewing: true,
+      label: 'JetKVM Command Center: ' + onlineCount + ' online, ' + pWord
+    }
   }
   if (activeMCP > 0) {
     return {
       text: activeMCP + ' MCP',
       isAlert: false,
       isMCP: true,
+      isViewing: true,
       label: 'JetKVM Command Center: ' + onlineCount + ' online, ' + activeMCP + ' active MCP sessions'
     }
   }
@@ -181,6 +294,7 @@ export function deriveFleetBadge({ total = 0, online: onlineCount = 0, faults = 
     text: String(onlineCount),
     isAlert: false,
     isMCP: false,
+    isViewing: false,
     label: 'JetKVM Command Center: ' + onlineCount + ' online'
   }
 }

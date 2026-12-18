@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AppKit
+import Combine
 
 struct AppOptions {
     var windowMode: Bool = false
@@ -223,6 +224,14 @@ struct NativePreferencesView: View {
                     get: { controller.launchAtLogin },
                     set: { controller.setLaunchAtLogin($0) }
                 ))
+
+                LabeledContent("Menu Bar Icon") {
+                    Button("Open macOS Menu Bar Settings…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension*menubar") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
             }
 
             Section("Tailscale & Demo Mode") {
@@ -247,7 +256,7 @@ struct NativePreferencesView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 450, height: 270)
+        .frame(width: 450, height: 310)
         .preferredColorScheme(controller.appearance.colorScheme)
     }
 }
@@ -288,6 +297,7 @@ enum VerificationGate {
             throw GateError.didNotLoad
         }
 
+        var snapshotCount = 0
         func captureWebView(_ wv: WKWebView, _ key: String) async throws {
             let shot = try await wv.takeSnapshot(configuration: nil)
             guard let raw = shot.tiffRepresentation,
@@ -296,6 +306,7 @@ enum VerificationGate {
                 throw GateError.snapshotEncodingFailed(key)
             }
             try png.write(to: outDir.appendingPathComponent("\(key).png"))
+            snapshotCount += 1
             print("Snapshot OK · \(key)")
         }
 
@@ -325,7 +336,17 @@ enum VerificationGate {
                     const a = row.querySelector('.host-frame').getBoundingClientRect(), b = row.querySelector('.lcd').getBoundingClientRect();
                     return a.width >= 177.5 && b.width >= 99.5 && a.right <= b.left + 1 && Math.abs(a.height - b.height) < 2;
                 }) &&
-                (\(count) !== 4 || document.querySelector('.grid').scrollHeight <= document.querySelector('.grid').clientHeight + 1) &&
+                (\(count) !== 4 || (
+                    document.querySelector('.grid').scrollHeight <= document.querySelector('.grid').clientHeight + 1 &&
+                    document.querySelectorAll('.grid .viewer-overlay').length === 3 &&
+                    document.querySelector('[data-unit=mini] .viewer-overlay .viewer-count')?.textContent === '1' &&
+                    document.querySelector('[data-unit=mini] .viewer-overlay')?.textContent?.includes('Codex') &&
+                    document.querySelector('[data-unit=alex] .viewer-overlay .viewer-count')?.textContent === '2' &&
+                    document.querySelector('[data-unit=alex] .viewer-overlay')?.textContent?.includes('Claude') &&
+                    document.querySelector('[data-unit=win] .viewer-overlay .viewer-count')?.textContent === '1' &&
+                    document.querySelector('[data-unit=win] .viewer-overlay')?.textContent?.includes('1 person viewing') &&
+                    !document.querySelector('[data-unit=pve] .viewer-overlay')
+                )) &&
                 [...document.images].every(im => im.naturalWidth > 0) &&
                 document.body.scrollWidth <= window.innerWidth &&
                 document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1
@@ -486,7 +507,9 @@ enum VerificationGate {
               quality: 'Auto',
               resolutionLabel: null,
               fps: null,
-              streamingViewers: null,
+              streamingViewers: 1,
+              viewerConnected: true,
+              viewerSource: 'tailscale',
               usbState: null,
               firmware: null,
               tokenConfigured: false,
@@ -513,7 +536,7 @@ enum VerificationGate {
             throw GateError.assertionFailed("live-onboarding-dark: expected compact 1-row popover height < 370, got \(controller.popoverHeight)")
         }
         let liveGridOK = try await controller.webView.evaluateJavaScript(
-            "document.querySelectorAll('.pick').length === 2 && !document.querySelector('.feed-layer') && document.body.textContent.includes('80:F1:B2:DB:B4:EC') && document.body.textContent.includes('Connect token') && (document.querySelector('[data-point=target]').getBoundingClientRect().top - document.querySelector('.grid').getBoundingClientRect().bottom <= 6) && document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1"
+            "document.querySelectorAll('.pick').length === 2 && !document.querySelector('.feed-layer') && document.querySelector('[data-unit=\"alexandria-kvm\"] .viewer-overlay .viewer-count')?.textContent === '1' && document.querySelector('[data-unit=\"alexandria-kvm\"] .viewer-overlay')?.textContent?.includes('1 person viewing') && !document.querySelector('[data-unit=\"mac-mini-kvm\"] .viewer-overlay') && document.body.textContent.includes('80:F1:B2:DB:B4:EC') && document.body.textContent.includes('Connect token') && (document.querySelector('[data-point=target]').getBoundingClientRect().top - document.querySelector('.grid').getBoundingClientRect().bottom <= 6) && document.querySelector('footer').getBoundingClientRect().bottom <= window.innerHeight + 1"
         ) as? Bool ?? false
         guard liveGridOK else {
             throw GateError.assertionFailed("live-onboarding-dark: expected 2 live Minis with zero excess whitespace and real MAC")
@@ -567,7 +590,7 @@ enum VerificationGate {
         try await captureWebView(detachedController.webView, "detail-detached-window")
 
         withExtendedLifetime((window, detachedWin)) {}
-        print("ALL NATIVE + WEBKIT + LIVE PROJECTION + MOTION CHECKS PASSED (31 snapshots)")
+        print("ALL NATIVE + WEBKIT + LIVE PROJECTION + MOTION CHECKS PASSED (\(snapshotCount) snapshots)")
     }
 
     static func runLiveProbe() async throws {
@@ -668,7 +691,132 @@ enum VerificationGate {
     }
 }
 
+@MainActor
+final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
+    static let shared = MainCommandCenterWindowManager()
+
+    private var window: NSWindow?
+    private var controller: CommandCenterWebController?
+    private var heightCancellable: AnyCancellable?
+
+    func show(syncFrom primary: CommandCenterWebController?) {
+        if let existing = window {
+            if let primary, let controller {
+                controller.setAppearance(primary.appearance)
+                if controller.fleetMode != primary.fleetMode {
+                    controller.selectFleetMode(primary.fleetMode)
+                }
+            }
+            existing.makeKeyAndOrderFront(nil)
+            existing.orderFrontRegardless()
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let mode = primary?.fleetMode ?? AppOptions.current.initialMode
+        let appearance = primary?.appearance ?? .system
+        let subController = CommandCenterWebController(initialHash: "data=\(mode.rawValue)")
+        subController.fleetMode = mode
+        subController.appearance = appearance
+        subController.demoScenariosVisible = primary?.demoScenariosVisible ?? AppOptions.current.demoUnlocked
+        subController.onOpenDetachedConsole = { [weak subController] id, name, host, model in
+            guard let subController else { return }
+            DetachedWindowManager.shared.openConsole(
+                deviceId: id,
+                name: name,
+                host: host,
+                model: model,
+                fleetMode: subController.fleetMode,
+                appearance: subController.appearance
+            )
+        }
+
+        let initialH = max(260, min(620, subController.popoverHeight))
+        let root = ReviewWindowPanel(controller: subController)
+        let hostView = NSHostingView(rootView: root)
+        hostView.frame = NSRect(x: 0, y: 0, width: 620, height: initialH)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: initialH),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentView = hostView
+        win.setContentSize(NSSize(width: 620, height: initialH))
+        win.title = "JetKVM Command Center"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.center()
+
+        heightCancellable = subController.$popoverHeight
+            .receive(on: RunLoop.main)
+            .sink { [weak win, weak subController] h in
+                guard let win, let subController else { return }
+                let extraBar: CGFloat = subController.demoScenariosVisible ? 42 : 0
+                let targetH = max(260, min(640, h)) + extraBar
+                if abs(win.contentLayoutRect.height - targetH) > 0.5 || abs(win.contentLayoutRect.width - 620) > 0.5 {
+                    var frame = win.frame
+                    let newFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 620, height: targetH)).size
+                    frame.origin.y += frame.size.height - newFrameSize.height
+                    frame.size = newFrameSize
+                    win.setFrame(frame, display: true)
+                }
+            }
+
+        self.controller = subController
+        self.window = win
+        LiveFleetCoordinator.shared.registerCommandCenterWindow(win)
+
+        win.makeKeyAndOrderFront(nil)
+        win.orderFrontRegardless()
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        heightCancellable = nil
+        if let window {
+            LiveFleetCoordinator.shared.unregisterCommandCenterWindow(window)
+            window.contentView = nil
+            window.delegate = nil
+        }
+        controller?.teardown()
+        controller = nil
+        window = nil
+    }
+}
+
+@MainActor
+final class JetKVMMenuAppDelegate: NSObject, NSApplicationDelegate {
+    static weak var primaryController: CommandCenterWebController?
+
+    private static var wasLaunchedAsLoginItem: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        let keyPropData: AEKeyword = 0x7072_6F70
+        let launchedAsLoginItem: OSType = 0x6C67_6974
+        return event.paramDescriptor(forKeyword: keyPropData)?.enumCodeValue == launchedAsLoginItem
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        if !Self.wasLaunchedAsLoginItem && !CommandLine.arguments.contains("--background") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                MainCommandCenterWindowManager.shared.show(syncFrom: Self.primaryController)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainCommandCenterWindowManager.shared.show(syncFrom: Self.primaryController)
+        return true
+    }
+}
+
 struct JetKVMMenuOnlyApp: App {
+    @NSApplicationDelegateAdaptor(JetKVMMenuAppDelegate.self) private var appDelegate
     @StateObject private var controller: CommandCenterWebController
 
     init() {
@@ -686,7 +834,7 @@ struct JetKVMMenuOnlyApp: App {
             )
         }
         _controller = StateObject(wrappedValue: c)
-        NSApplication.shared.setActivationPolicy(.accessory)
+        JetKVMMenuAppDelegate.primaryController = c
     }
 
     var body: some Scene {

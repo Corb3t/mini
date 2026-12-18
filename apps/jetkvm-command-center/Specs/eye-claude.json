@@ -1,0 +1,12 @@
+{
+  "artifact": "hardware-qwen",
+  "route": "http",
+  "machine": "macbook",
+  "pixels": [512, 512],
+  "transparent": true,
+  "tile": false,
+  "palette": ["#E07A4D", "#FDBA8C", "#181311"],
+  "prompt": "Macro front-facing studio product photograph of a compact round chamfered warm bronze-anodized aluminum robotic camera eye lens housing a flush dark convex glass dome with a glowing terracotta-coral twelve-ray radial sunburst iris around a crisp dark pupil and subtle glass catchlight, bold clean circular silhouette centered with generous margin on a plain pure white seamless backdrop, even studio lighting, no text, no letters, no logos, no wires",
+  "name": "eye-claude",
+  "out": "apps/jetkvm-command-center/Art"
+}

@@ -70,6 +70,10 @@ final class LiveWebRTCWindowManager {
 
     private var entries: [String: SessionEntry] = [:]
 
+    func hasOpenSession(for id: String) -> Bool {
+        entries[id] != nil
+    }
+
     func openInteractiveSession(id: String, name: String, baseURLString: String) {
         guard let url = URL(string: baseURLString),
               let scheme = url.scheme?.lowercased(),
@@ -104,8 +108,10 @@ final class LiveWebRTCWindowManager {
         let entry = SessionEntry(id: id, allowedHost: host, allowedPort: url.port, allowedScheme: scheme, window: win, webView: wv)
         entry.onClose = { [weak self] closedId in
             self?.entries.removeValue(forKey: closedId)
+            LiveFleetCoordinator.shared.noteLocalWebRTCWindowChanged()
         }
         entries[id] = entry
+        LiveFleetCoordinator.shared.noteLocalWebRTCWindowChanged()
 
         wv.load(URLRequest(url: url))
         win.makeKeyAndOrderFront(nil)
@@ -154,9 +160,14 @@ final class LiveFleetCoordinator: ObservableObject {
     @MainActor
     private struct WeakWindowBox {
         weak var window: NSWindow?
+        var isPopover: Bool = false
         var isActivelyVisible: Bool {
             guard let win = window else { return false }
-            return win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+            guard win.isVisible && !win.isMiniaturized else { return false }
+            if isPopover || win.isKeyWindow || win.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
+                return true
+            }
+            return win.occlusionState.contains(.visible)
         }
     }
 
@@ -190,6 +201,7 @@ final class LiveFleetCoordinator: ObservableObject {
     private var lastInteractiveActionAt: [String: Date] = [:]
     private var lastBackgroundWidgetPushAt: [String: Date] = [:]
     private var pendingDisplayActivation: Set<String> = []
+    private var autoHealedStaleDisplays: [String: String] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
@@ -272,12 +284,17 @@ final class LiveFleetCoordinator: ObservableObject {
     }
 
     func registerCommandCenterWindow(_ window: NSWindow, isPopover: Bool = false) {
+        let wasVisible = hasActivelyVisibleSurface()
         if isPopover {
             hasRegisteredPopoverWindow = true
         }
         trackedWindows.removeAll(where: { $0.window == nil || $0.window === window })
-        trackedWindows.append(WeakWindowBox(window: window))
-        broadcastVisibility(hasActivelyVisibleSurface())
+        trackedWindows.append(WeakWindowBox(window: window, isPopover: isPopover))
+        let nowVisible = hasActivelyVisibleSurface()
+        broadcastVisibility(nowVisible)
+        if nowVisible && (!wasVisible || devices.contains(where: { $0.tailscaleOnline && $0.tokenConfigured && $0.fault == nil && $0.liveImage == nil })) && isLiveModeActive && !isPollingPaused {
+            Task { _ = await refreshNow(includeScreenshots: true, forceMetadata: false, forceFresh: true) }
+        }
     }
 
     func unregisterCommandCenterWindow(_ window: NSWindow) {
@@ -297,7 +314,7 @@ final class LiveFleetCoordinator: ObservableObject {
 
     func hasActivelyVisibleSurface() -> Bool {
         trackedWindows.removeAll(where: { $0.window == nil })
-        if hasRegisteredPopoverWindow {
+        if hasRegisteredPopoverWindow && trackedWindows.contains(where: { $0.isPopover && $0.window != nil }) {
             return trackedWindows.contains(where: \.isActivelyVisible)
         }
         return popoverVisible || trackedWindows.contains(where: \.isActivelyVisible)
@@ -387,7 +404,7 @@ final class LiveFleetCoordinator: ObservableObject {
         let localElapsed = lastInteractiveActionAt[deviceId].map { now.timeIntervalSince($0) }
         let pushElapsed = lastBackgroundWidgetPushAt[deviceId].map { now.timeIntervalSince($0) }
         return PureMenuBarRules.shouldDeferBackgroundWidgetPush(
-            streamingViewers: snap.streamingViewers ?? 0,
+            streamingViewers: snap.viewerConnected ? 1 : 0,
             activeAgentCount: snap.liveAgents.count,
             personControlActive: personActive,
             heldKeyCount: snap.heldKeyCount,
@@ -1685,12 +1702,23 @@ final class LiveFleetCoordinator: ObservableObject {
         return json
     }
 
-    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String) async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
-        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (nil, nil, "Device not found") }
+    func performCallRPC(deviceId: String, method: String, params: [String: Any]?, label: String, refreshCategory: String, reqId: String = "") async -> (rpcJSON: String?, settingsJSON: String?, notice: String) {
+        let makeErrJSON: (String) -> String? = { msg in
+            let obj: [String: Any] = [
+                "reqId": reqId,
+                "id": deviceId,
+                "method": method,
+                "ok": false,
+                "result": NSNull(),
+                "error": msg
+            ]
+            return (try? JSONSerialization.data(withJSONObject: obj)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        guard let dev = devices.first(where: { $0.id == deviceId }) else { return (makeErrJSON("Device not found"), nil, "Device not found") }
         let token: String
         switch await requireToken(for: dev) {
         case .success(let t): token = t
-        case .failure(let err): return (nil, nil, err.message)
+        case .failure(let err): return (makeErrJSON(err.message), nil, err.message)
         }
         _ = bumpEpoch(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
@@ -1702,6 +1730,7 @@ final class LiveFleetCoordinator: ObservableObject {
             _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
         }
         let replyObj: [String: Any] = [
+            "reqId": reqId,
             "id": deviceId,
             "method": method,
             "ok": res.ok,
@@ -1743,10 +1772,24 @@ final class LiveFleetCoordinator: ObservableObject {
         _ = bumpEpoch(for: deviceId)
         noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
+        var outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
         if outcome.ok {
-            try? await Task.sleep(for: .milliseconds(700))
-            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
+            try? await Task.sleep(for: .milliseconds(1500))
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
+            if enabled,
+               (displayId ?? "").isEmpty,
+               let snap = pollSnapshots[deviceId],
+               snap.fault == "No HDMI",
+               let fallback = snap.osServicesAvailableDisplays.first,
+               !fallback.isEmpty {
+                let fallbackOut = await session.updateOsServicesVideo(displayId: fallback, enabled: true, token: token)
+                if fallbackOut.ok {
+                    outcome = fallbackOut
+                    _ = bumpEpoch(for: deviceId)
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
+                }
+            }
         }
         return (outcome.ok, "\(dev.name): \(outcome.message)")
     }
@@ -1992,16 +2035,42 @@ final class LiveFleetCoordinator: ObservableObject {
                     continue
                 case .success(let token):
                     let devName = dev.name
+                    let devId = dev.id
+                    let prevHealed = autoHealedStaleDisplays[devId]
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     group.addTask {
-                        let snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
-                        return PollOutcome(id: dev.id, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, snapshot: snap)
+                        var snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
+                        // CGVirtualDisplay IDs increment across macOS sleep/wake or Mini reboot; clear stale pinned IDs to Automatic ("").
+                        if snap.fault == "No HDMI",
+                           snap.osServicesConnected,
+                           snap.tokenRole == "Admin",
+                           snap.osServicesVideoEnabledSetting,
+                           let staleDisp = snap.osServicesCaptureDisplay,
+                           !staleDisp.isEmpty,
+                           !snap.osServicesAvailableDisplays.isEmpty,
+                           !snap.osServicesAvailableDisplays.contains(staleDisp),
+                           prevHealed != staleDisp {
+                            let healOut = await session.updateOsServicesVideo(displayId: "", enabled: true, token: token)
+                            if healOut.ok {
+                                try? await Task.sleep(for: .milliseconds(1500))
+                                snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: true)
+                                if snap.fault == "No HDMI", let explicitDisp = snap.osServicesAvailableDisplays.first, !explicitDisp.isEmpty {
+                                    let fbOut = await session.updateOsServicesVideo(displayId: explicitDisp, enabled: true, token: token)
+                                    if fbOut.ok {
+                                        try? await Task.sleep(for: .milliseconds(1500))
+                                        snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: true)
+                                    }
+                                }
+                            }
+                        }
+                        return PollOutcome(id: devId, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, snapshot: snap)
                     }
                 }
             }
             for await out in group {
                 guard let snap = out.snapshot else { continue }
                 guard (mutationEpoch[out.id] ?? 0) == out.epoch else { continue }
+                guard devices.contains(where: { $0.id == out.id }) else { continue }
 
                 if out.hadFreshShot {
                     summary.refreshedShots += 1
@@ -2021,6 +2090,11 @@ final class LiveFleetCoordinator: ObservableObject {
                 }
 
                 var merged = snap
+                if merged.videoReady || merged.osServicesVideoActive || (merged.osServicesCaptureDisplay ?? "").isEmpty {
+                    autoHealedStaleDisplays.removeValue(forKey: out.id)
+                } else if let staleDisp = merged.osServicesCaptureDisplay, !staleDisp.isEmpty, !merged.osServicesAvailableDisplays.contains(staleDisp) {
+                    autoHealedStaleDisplays[out.id] = staleDisp
+                }
                 if merged.screenshotDataURL == nil, let prev = pollSnapshots[out.id] {
                     merged.screenshotDataURL = prev.screenshotDataURL
                     merged.screenshotWidth = prev.screenshotWidth
@@ -2046,9 +2120,13 @@ final class LiveFleetCoordinator: ObservableObject {
                 merged.mcpHistory = mcpHist
                 merged.netHistory = netHist
                 pollSnapshots[out.id] = merged
+                if includeScreenshots {
+                    rebuildProjectedModels()
+                }
             }
         }
         for dev in devices {
+            let devEpoch = mutationEpoch[dev.id] ?? 0
             var snap = pollSnapshots[dev.id] ?? LiveDevicePollSnapshot()
             snap.rttHistory = rttHistoryByDevice[dev.id] ?? snap.rttHistory
             snap.mcpHistory = mcpHistoryByDevice[dev.id] ?? snap.mcpHistory
@@ -2076,7 +2154,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     pushedThisTick = true
                     if out.ok && !out.deferred {
                         lastBackgroundWidgetPushAt[dev.id] = Date()
-                        if needsActivate {
+                        if needsActivate && (mutationEpoch[dev.id] ?? 0) == devEpoch && devices.contains(where: { $0.id == dev.id }) {
                             snap.deskCard = freshCard
                             pollSnapshots[dev.id] = snap
                             pendingDisplayActivation.remove(dev.id)
@@ -2112,7 +2190,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     pushedThisTick = true
                     if out.ok && !out.deferred {
                         lastBackgroundWidgetPushAt[dev.id] = Date()
-                        if needsActivate {
+                        if needsActivate && (mutationEpoch[dev.id] ?? 0) == devEpoch && devices.contains(where: { $0.id == dev.id }) {
                             snap.deskCard = freshCard
                             pollSnapshots[dev.id] = snap
                             pendingDisplayActivation.remove(dev.id)
@@ -2291,6 +2369,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 snapshot: snap,
                 lcdPage: lcdPages[item.id] ?? 0,
                 isPendingActivation: pendingDisplayActivation.contains(item.id),
+                localWebRTCOpen: LiveWebRTCWindowManager.shared.hasOpenSession(for: item.id),
                 now: now
             ))
         }
@@ -2318,6 +2397,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 snapshot: snap,
                 lcdPage: lcdPages[m.id] ?? 0,
                 isPendingActivation: pendingDisplayActivation.contains(m.id),
+                localWebRTCOpen: LiveWebRTCWindowManager.shared.hasOpenSession(for: m.id),
                 now: now
             ))
         }
@@ -2328,6 +2408,10 @@ final class LiveFleetCoordinator: ObservableObject {
         for listener in listeners.values {
             listener(built, tailnetSuffix, tailscaleError, liveAuditEvents, deskHubCards, deskHubConnected)
         }
+    }
+
+    func noteLocalWebRTCWindowChanged() {
+        rebuildProjectedModels()
     }
 
     private struct SharedConfigEnvelope: Codable {
@@ -2342,13 +2426,22 @@ final class LiveFleetCoordinator: ObservableObject {
 
     private func loadPersistedConfig() {
         let ud = UserDefaults.standard
-        if let data = ud.data(forKey: overridesDefaultsKey),
+        let legacyUD = UserDefaults(suiteName: "com.corbet.jetkvm.commandcenter")
+        let stdOverrides = ud.data(forKey: overridesDefaultsKey)
+        if let data = stdOverrides ?? legacyUD?.data(forKey: overridesDefaultsKey),
            let decoded = try? JSONDecoder().decode([String: LiveDeviceOverride].self, from: data) {
             overrides = decoded
+            if stdOverrides == nil {
+                ud.set(data, forKey: overridesDefaultsKey)
+            }
         }
-        if let data = ud.data(forKey: manualDefaultsKey),
+        let stdManual = ud.data(forKey: manualDefaultsKey)
+        if let data = stdManual ?? legacyUD?.data(forKey: manualDefaultsKey),
            let decoded = try? JSONDecoder().decode([ManualLiveDeviceEntry].self, from: data) {
             manualEntries = decoded
+            if stdManual == nil {
+                ud.set(data, forKey: manualDefaultsKey)
+            }
         }
         let fileURL = Self.sharedConfigFileURL
         if let fileData = try? Data(contentsOf: fileURL),

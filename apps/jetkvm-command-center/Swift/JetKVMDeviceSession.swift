@@ -24,6 +24,7 @@ actor JetKVMDeviceSession {
     private var turnWaiters: [CheckedContinuation<Void, Never>] = []
     private var busyBackoffUntil: Date?
     private var widgetBusyBackoffUntil: Date?
+    private var lastNoSignalWakeAt: Date?
 
     private var cachedTokenHash: Int?
     private var cachedRole: String?
@@ -52,6 +53,10 @@ actor JetKVMDeviceSession {
     private var cachedJigglerEnabled: Bool = false
     private var cachedForce1080p60: Bool?
     private var cachedPersonControlUntil: Date?
+    private var cachedViewerConnected: Bool = false
+    private var cachedViewerSource: String?
+    private var cachedViewerPeer: String?
+    private var cachedViewerConnectedMs: Int?
     private var cachedUptimeSeconds: Int?
     private var cachedResetReason: String?
     private var cachedLiveAgents: [LiveAgentActor] = []
@@ -116,6 +121,7 @@ actor JetKVMDeviceSession {
         cachedRole = nil
         lastMediaRefresh = .distantPast
         busyBackoffUntil = nil
+        lastNoSignalWakeAt = nil
     }
 
     func poll(deviceName: String, token: String, includeScreenshot: Bool, forceMetadata: Bool = false) async -> LiveDevicePollSnapshot {
@@ -151,6 +157,10 @@ actor JetKVMDeviceSession {
         cachedJigglerEnabled = false
         cachedForce1080p60 = nil
         cachedPersonControlUntil = nil
+        cachedViewerConnected = false
+        cachedViewerSource = nil
+        cachedViewerPeer = nil
+        cachedViewerConnectedMs = nil
         cachedUptimeSeconds = nil
         cachedResetReason = nil
         cachedLiveAgents = []
@@ -241,6 +251,23 @@ actor JetKVMDeviceSession {
             case .success(let actVal):
                 supportsActivityState = true
                 if let aDict = actVal as? [String: Any] {
+                    if let vDict = aDict["viewer"] as? [String: Any] {
+                        cachedViewerConnected = (vDict["connected"] as? Bool) ?? false
+                        let src = (vDict["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        cachedViewerSource = (src?.isEmpty == false) ? src : nil
+                        let peer = (vDict["peer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        cachedViewerPeer = (peer?.isEmpty == false) ? peer : nil
+                        if let ms = (vDict["connectedMs"] as? NSNumber)?.intValue, ms > 0 {
+                            cachedViewerConnectedMs = ms
+                        } else {
+                            cachedViewerConnectedMs = nil
+                        }
+                    } else {
+                        cachedViewerConnected = false
+                        cachedViewerSource = nil
+                        cachedViewerPeer = nil
+                        cachedViewerConnectedMs = nil
+                    }
                     if let la = aDict["lastAgent"] as? String {
                         if PureMenuBarRules.isInternalDaemonAgentName(la) {
                             cachedLastAgentName = nil
@@ -298,9 +325,136 @@ actor JetKVMDeviceSession {
                 }
             case .failure(let err) where err.rpcCode == -32601:
                 supportsActivityState = false
+                cachedViewerConnected = false
+                cachedViewerSource = nil
+                cachedViewerPeer = nil
+                cachedViewerConnectedMs = nil
                 cachedLiveAgents = []
             case .failure:
+                cachedViewerConnected = false
+                cachedViewerSource = nil
+                cachedViewerPeer = nil
+                cachedViewerConnectedMs = nil
                 cachedLiveAgents = []
+            }
+        }
+
+        // GET /api/screenshot wakes capture from its 30s idle sleep (docs/api.md:69) immediately before getVideoState.
+        // Within 22s of a no-signal wake, capture is already awake on the Mini so getVideoState (20 ms) avoids repeating an 8s wait.
+        let skipWakeScreenshot = !forceMetadata && (lastNoSignalWakeAt.map { Date().timeIntervalSince($0) < 22.0 } ?? false)
+        var screenshotSucceeded = false
+        var screenshotError: RPCWireError?
+        if includeScreenshot && !skipWakeScreenshot {
+            let shotStart = ContinuousClock.now
+            let shotResult = await fetchScreenshot(token: token, allowBusyRetry: true)
+            let shotElapsed = shotStart.duration(to: ContinuousClock.now)
+            let shotMs = Int(shotElapsed.components.seconds * 1000 + shotElapsed.components.attoseconds / 1_000_000_000_000_000)
+            snap.latencyMs = max(1, shotMs)
+            switch shotResult {
+            case .success(let shot):
+                lastNoSignalWakeAt = nil
+                snap.screenshotDataURL = shot.dataURL
+                snap.screenshotWidth = shot.width
+                snap.screenshotHeight = shot.height
+                snap.screenshotCapturedAt = Date()
+                cachedLastShotWidth = shot.width
+                cachedLastShotHeight = shot.height
+                snap.fault = nil
+                screenshotSucceeded = true
+            case .failure(let err):
+                screenshotError = err
+                if err.httpStatus == 503 && err.userMessage.lowercased().contains("no picture") {
+                    lastNoSignalWakeAt = Date()
+                }
+                if err.httpStatus == 401 || err.httpStatus == 403 || err.httpStatus == 0 || err.isTransportSecurityRejection || err.isBusyQueue {
+                    applyError(err, into: &snap)
+                    copyCachedFields(into: &snap)
+                    return snap
+                }
+            }
+        }
+
+        let start = ContinuousClock.now
+        let videoResp = await callRPC(method: "getVideoState", params: nil, token: token, allowBusyRetry: true)
+        let elapsed = start.duration(to: ContinuousClock.now)
+        let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        snap.latencyMs = max(1, ms)
+
+        var specificVideoFault: String?
+        switch videoResp {
+        case .failure(let err):
+            if !screenshotSucceeded {
+                applyError(err, into: &snap)
+                copyCachedFields(into: &snap)
+                return snap
+            }
+        case .success(let resultObj):
+            if let dict = resultObj as? [String: Any] {
+                let ready = (dict["ready"] as? Bool) ?? false
+                let vErr = dict["error"] as? String
+                snap.videoError = vErr
+                snap.videoReady = ready || screenshotSucceeded
+                snap.streamingViewers = (dict["streaming"] as? NSNumber)?.intValue ?? 0
+                let w = (dict["width"] as? NSNumber)?.intValue ?? 0
+                let h = (dict["height"] as? NSNumber)?.intValue ?? 0
+                if w > 0 && h > 0 {
+                    snap.resolutionLabel = "\(w) × \(h)"
+                } else if let sw = snap.screenshotWidth, let sh = snap.screenshotHeight, sw > 0 && sh > 0 {
+                    snap.resolutionLabel = "\(sw) × \(sh)"
+                }
+                if let fpsNum = dict["fps"] as? NSNumber, fpsNum.doubleValue > 0 {
+                    snap.fps = Int(fpsNum.doubleValue.rounded())
+                }
+                if let guest = dict["guestClipboard"] as? [String: Any] {
+                    if let os = guest["os"] as? String, os != "unknown" {
+                        snap.guestOS = os
+                    }
+                    let canRead = (guest["read"] as? Bool) ?? false
+                    let canWrite = (guest["write"] as? Bool) ?? false
+                    snap.guestClipboardReady = canRead || canWrite
+                }
+                snap.guestTerminalReady = (dict["guestTerminal"] as? Bool) ?? false
+                if let osObj = dict["osServices"] as? [String: Any] {
+                    snap.osServicesConnected = (osObj["connected"] as? Bool) ?? false
+                    snap.osServicesVideoActive = (osObj["video"] as? Bool) ?? false
+                    if let sender = osObj["sender"] as? [String: Any] {
+                        snap.osServicesVersion = sender["version"] as? String
+                        if let displays = sender["displays"] as? [String] {
+                            snap.osServicesAvailableDisplays = displays
+                        }
+                    }
+                }
+                if !ready && !screenshotSucceeded {
+                    if vErr == "out_of_range" {
+                        specificVideoFault = "1080p60 refused"
+                    } else {
+                        specificVideoFault = "No HDMI"
+                    }
+                }
+            }
+        }
+
+        // api_http.c:51 enforces a 500 ms screenshot wait; retry once if waking capture made getVideoState ready right after timeout.
+        if includeScreenshot && !screenshotSucceeded && (snap.videoReady || snap.osServicesVideoActive) {
+            if case .success(let retryShot) = await fetchScreenshot(token: token, allowBusyRetry: true) {
+                lastNoSignalWakeAt = nil
+                snap.screenshotDataURL = retryShot.dataURL
+                snap.screenshotWidth = retryShot.width
+                snap.screenshotHeight = retryShot.height
+                snap.screenshotCapturedAt = Date()
+                cachedLastShotWidth = retryShot.width
+                cachedLastShotHeight = retryShot.height
+                snap.fault = nil
+                screenshotError = nil
+                screenshotSucceeded = true
+            }
+        }
+
+        if !screenshotSucceeded {
+            if let specificVideoFault {
+                snap.fault = specificVideoFault
+            } else if let screenshotError, !(snap.videoReady && screenshotError.httpStatus == 503 && !screenshotError.isBusyQueue) {
+                applyError(screenshotError, into: &snap)
             }
         }
 
@@ -477,103 +631,6 @@ actor JetKVMDeviceSession {
             lastMediaRefresh = Date()
         }
 
-        // GET /api/screenshot wakes capture from its 30s idle sleep (docs/api.md:69) immediately before getVideoState.
-        var screenshotSucceeded = false
-        var screenshotError: RPCWireError?
-        if includeScreenshot {
-            let shotStart = ContinuousClock.now
-            let shotResult = await fetchScreenshot(token: token, allowBusyRetry: true)
-            let shotElapsed = shotStart.duration(to: ContinuousClock.now)
-            let shotMs = Int(shotElapsed.components.seconds * 1000 + shotElapsed.components.attoseconds / 1_000_000_000_000_000)
-            snap.latencyMs = max(1, shotMs)
-            switch shotResult {
-            case .success(let shot):
-                snap.screenshotDataURL = shot.dataURL
-                snap.screenshotWidth = shot.width
-                snap.screenshotHeight = shot.height
-                snap.screenshotCapturedAt = Date()
-                cachedLastShotWidth = shot.width
-                cachedLastShotHeight = shot.height
-                snap.fault = nil
-                screenshotSucceeded = true
-            case .failure(let err):
-                screenshotError = err
-                if err.httpStatus == 401 || err.httpStatus == 403 || err.httpStatus == 0 || err.isTransportSecurityRejection || err.isBusyQueue {
-                    applyError(err, into: &snap)
-                    copyCachedFields(into: &snap)
-                    return snap
-                }
-            }
-        }
-
-        let start = ContinuousClock.now
-        let videoResp = await callRPC(method: "getVideoState", params: nil, token: token, allowBusyRetry: true)
-        let elapsed = start.duration(to: ContinuousClock.now)
-        let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
-        snap.latencyMs = max(1, ms)
-
-        var specificVideoFault: String?
-        switch videoResp {
-        case .failure(let err):
-            if !screenshotSucceeded {
-                applyError(err, into: &snap)
-                copyCachedFields(into: &snap)
-                return snap
-            }
-        case .success(let resultObj):
-            if let dict = resultObj as? [String: Any] {
-                let ready = (dict["ready"] as? Bool) ?? false
-                let vErr = dict["error"] as? String
-                snap.videoError = vErr
-                snap.videoReady = ready || screenshotSucceeded
-                snap.streamingViewers = (dict["streaming"] as? NSNumber)?.intValue ?? 0
-                let w = (dict["width"] as? NSNumber)?.intValue ?? 0
-                let h = (dict["height"] as? NSNumber)?.intValue ?? 0
-                if w > 0 && h > 0 {
-                    snap.resolutionLabel = "\(w) × \(h)"
-                } else if let sw = snap.screenshotWidth, let sh = snap.screenshotHeight, sw > 0 && sh > 0 {
-                    snap.resolutionLabel = "\(sw) × \(sh)"
-                }
-                if let fpsNum = dict["fps"] as? NSNumber, fpsNum.doubleValue > 0 {
-                    snap.fps = Int(fpsNum.doubleValue.rounded())
-                }
-                if let guest = dict["guestClipboard"] as? [String: Any] {
-                    if let os = guest["os"] as? String, os != "unknown" {
-                        snap.guestOS = os
-                    }
-                    let canRead = (guest["read"] as? Bool) ?? false
-                    let canWrite = (guest["write"] as? Bool) ?? false
-                    snap.guestClipboardReady = canRead || canWrite
-                }
-                snap.guestTerminalReady = (dict["guestTerminal"] as? Bool) ?? false
-                if let osObj = dict["osServices"] as? [String: Any] {
-                    snap.osServicesConnected = (osObj["connected"] as? Bool) ?? false
-                    snap.osServicesVideoActive = (osObj["video"] as? Bool) ?? false
-                    if let sender = osObj["sender"] as? [String: Any] {
-                        snap.osServicesVersion = sender["version"] as? String
-                        if let displays = sender["displays"] as? [String] {
-                            snap.osServicesAvailableDisplays = displays
-                        }
-                    }
-                }
-                if !ready && !screenshotSucceeded {
-                    if vErr == "out_of_range" {
-                        specificVideoFault = "1080p60 refused"
-                    } else {
-                        specificVideoFault = "No HDMI"
-                    }
-                }
-            }
-        }
-
-        if !screenshotSucceeded {
-            if let specificVideoFault {
-                snap.fault = specificVideoFault
-            } else if let screenshotError {
-                applyError(screenshotError, into: &snap)
-            }
-        }
-
         copyCachedFields(into: &snap)
         return snap
     }
@@ -605,6 +662,10 @@ actor JetKVMDeviceSession {
         snap.jigglerEnabled = cachedJigglerEnabled
         snap.force1080p60Enabled = cachedForce1080p60
         snap.personControlUntil = cachedPersonControlUntil
+        snap.viewerConnected = cachedViewerConnected
+        snap.viewerSource = cachedViewerSource
+        snap.viewerPeer = cachedViewerPeer
+        snap.viewerConnectedMs = cachedViewerConnectedMs
         snap.uptimeSeconds = cachedUptimeSeconds
         snap.resetReason = cachedResetReason
         snap.liveAgents = cachedLiveAgents
@@ -1121,15 +1182,15 @@ actor JetKVMDeviceSession {
     func updateOsServicesVideo(displayId: String?, enabled: Bool, token: String) async -> LiveActionOutcome {
         await withExclusiveTurn {
             var settings: [String: Any] = ["video_enabled": enabled]
-            if let displayId {
+            if enabled, let displayId {
                 settings["capture_display"] = displayId
             }
             lastMediaRefresh = .distantPast
             switch await callRPC(method: "setOsServicesSettings", params: ["settings": settings], token: token) {
             case .success:
                 cachedOsVideoEnabledSetting = enabled
-                if let displayId { cachedOsCaptureDisplay = displayId }
-                let label = (displayId?.isEmpty == false) ? "Display \(displayId!)" : "Auto"
+                if enabled, let displayId { cachedOsCaptureDisplay = displayId }
+                let label = (displayId?.isEmpty == false) ? "Display \(displayId!)" : "Automatic"
                 let msg = enabled ? "OS Services capture set to \(label)" : "Switched video source to physical HDMI"
                 return LiveActionOutcome(ok: true, message: msg)
             case .failure(let err):
@@ -1397,7 +1458,14 @@ actor JetKVMDeviceSession {
                 let code = (errObj?["code"] as? NSNumber)?.intValue
                 let retryAfter = parseRetryAfter(resp: httpResp, errObj: errObj)
                 let msg = (errObj?["data"] as? String) ?? (errObj?["message"] as? String) ?? "HTTP \(status)"
-                if status == 503 && attemptsLeft > 0 {
+                let lowerMsg = msg.lowercased()
+                let isRetryable503 = retryAfter != nil
+                    || lowerMsg.contains("busy")
+                    || lowerMsg.contains("wait")
+                    || lowerMsg.contains("place")
+                    || lowerMsg.contains("switching")
+                    || lowerMsg.contains("connects")
+                if status == 503 && attemptsLeft > 0 && isRetryable503 {
                     let delaySec = retryAfter.map(Double.init) ?? 0.35
                     let delayMs = Int(min(1.0, max(0.3, delaySec)) * 1000.0)
                     try? await Task.sleep(for: .milliseconds(delayMs))

@@ -7,7 +7,7 @@ import { icon } from './icons.js'
 import ideal from './data/ideal.js'
 import empty from './data/empty.js'
 import edge from './data/edge.js'
-import { device, online, available, connected, controlled, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec } from './data/model.js'
+import { device, online, available, connected, controlled, personViewers, isAuthFault, canControlLive, matchesQuery, deriveFleetBadge, nowSec } from './data/model.js'
 import { Playback, flash, sample, wake, toggle } from './feeds.js'
 import { lcdReady } from './displays.js'
 import { endAll, afterRoute, refreshMotion, stampMotion, numberMotion, lcdPageMotion } from './motion.js'
@@ -81,7 +81,8 @@ const globalPaused = signal(false)
 const deviceSettingsState = signal(null)
 const deviceSettingsBusy = signal(false)
 const settingsReturnNode = signal('devices')
-let pendingRpcResolve = null
+const pendingRpcResolvers = new Map()
+let rpcReqSeq = 0
 
 const isLiveRoute = computed(() => route.value.data === 'live')
 const activeSource = computed(() => (isLiveRoute.value ? liveSource.value : demoSource.value))
@@ -249,14 +250,23 @@ window.__receiveHostCapabilities = caps => {
 
 window.__receiveDeviceSettings = payload => {
   if (!payload) return
+  const curId = selected.peek()?.id
+  if (payload.id && curId && payload.id !== curId) return
   deviceSettingsState.value = { ...payload, stamp: Date.now() }
   deviceSettingsBusy.value = false
 }
 
 window.__receiveRpcResult = payload => {
-  if (pendingRpcResolve) {
-    const fn = pendingRpcResolve
-    pendingRpcResolve = null
+  const reqId = payload?.reqId
+  if (reqId && pendingRpcResolvers.has(reqId)) {
+    const fn = pendingRpcResolvers.get(reqId)
+    pendingRpcResolvers.delete(reqId)
+    fn(payload)
+    return
+  }
+  if (!reqId && pendingRpcResolvers.size === 1) {
+    const [onlyKey, fn] = pendingRpcResolvers.entries().next().value
+    pendingRpcResolvers.delete(onlyKey)
     fn(payload)
   }
 }
@@ -759,8 +769,9 @@ function go(action, value) {
       const target = rows.value.find(x => x.id === value.id)
       if (!target || pendingOps.peek()[target.id + ':osDisplay']) return
       markOpPending(target.id, 'osDisplay')
-      notify(value.enabled === false ? 'Switching ' + target.name + ' to physical HDMI…' : 'Switching ' + target.name + ' to OS Services Display ' + value.displayId + '…')
-      addAudit('person', 'Operator', target.name, value.enabled === false ? 'Disabled OS Services video' : 'Set OS Services capture_display=' + value.displayId)
+      const dispLabel = value.displayId ? 'Display ' + value.displayId : 'Automatic'
+      notify(value.enabled === false ? 'Switching ' + target.name + ' to physical HDMI…' : 'Switching ' + target.name + ' to OS Services ' + dispLabel + '…')
+      addAudit('person', 'Operator', target.name, value.enabled === false ? 'Disabled OS Services video' : 'Set OS Services capture_display=' + (value.displayId || 'auto'))
       setLiveOsDisplay(value.id, value.displayId, value.enabled !== false)
       break
     }
@@ -997,11 +1008,12 @@ async function invokeDeviceRpc(d, method, params, label, refreshCategory) {
     if (label) addAudit('person', 'Operator', d.name, label)
     if (hasNativeHost()) {
       return new Promise(resolve => {
-        pendingRpcResolve = resolve
-        callLiveDeviceRpc(d.id, method, params, label, refreshCategory)
+        const reqId = 'rpc-' + (++rpcReqSeq)
+        pendingRpcResolvers.set(reqId, resolve)
+        callLiveDeviceRpc(d.id, method, params, label, refreshCategory, reqId)
         setTimeout(() => {
-          if (pendingRpcResolve === resolve) {
-            pendingRpcResolve = null
+          if (pendingRpcResolvers.get(reqId) === resolve) {
+            pendingRpcResolvers.delete(reqId)
             resolve(null)
           }
         }, 12000)
@@ -1097,6 +1109,7 @@ function App() {
   const active = liveMode
     ? list.reduce((n, x) => n + (x.liveAgents?.length || 0), 0)
     : list.filter(connected).length
+  const activeViewers = list.reduce((n, x) => n + personViewers(x), 0)
   const home = node === 'devices' && !isDetached
   const down = list.filter(x => !online(x)).length
   const realFaults = list.filter(x => x.fault && x.fault !== 'Needs token').length
@@ -1106,6 +1119,7 @@ function App() {
     total: list.length,
     online: list.length - down,
     faults: faultCount,
+    activeViewers,
     activeMCP: active
   })
   const badgeAlert = badge.isAlert
@@ -1155,11 +1169,12 @@ function App() {
         total: list.length,
         online: list.length - down,
         faults: faultCount,
+        activeViewers,
         activeMCP: active,
         scenario: data
       })
     }
-  }, [theme, layout, webHost, list.length, down, faultCount, active, data, isDetached, badge.isAlert, badge.text, d?.name])
+  }, [theme, layout, webHost, list.length, down, faultCount, activeViewers, active, data, isDetached, badge.isAlert, badge.text, d?.name])
 
   useLayoutEffect(() => {
     if (webHost) {
@@ -1228,15 +1243,15 @@ function App() {
         <div class="title">
           <div class="title-line row">
             <h1>${title}</h1>
-            ${webHost && !isDetached && (badge.isAlert || badge.isMCP) && html`
+            ${webHost && !isDetached && (badge.isAlert || badge.isViewing || badge.isMCP) && html`
               <button class=${'status-pill' + (badge.isAlert ? ' alert' : '')} title=${badge.label}
                 onClick=${() => go(badge.isAlert ? 'jumpAlert' : 'agents')}>
-                ${icon(badge.isAlert ? 'warn' : 'mcp', 13)} ${badge.text}
+                ${icon(badge.isAlert ? 'warn' : badge.isMCP && !activeViewers ? 'mcp' : 'eye', 13)} ${badge.text}
               </button>
             `}
           </div>
           <button data-point="online" class="network" onClick=${() => go('network')}>
-            ${icon('tails', 16)}Tailscale<span>·</span>${netSub}${!nativeHost && !liveMode ? html`<span>·</span><span>Demo</span>` : ''} ${icon('right', 11)}
+            ${icon('tails', 16)}<span>Tailscale</span><span>·</span><span class="net-sub">${netSub}</span>${!nativeHost && !liveMode ? html`<span>·</span><span class="net-demo">Demo</span>` : ''} ${icon('right', 11)}
           </button>
         </div>
         <div class="spacer"></div>
@@ -1290,8 +1305,10 @@ function App() {
           ? html`<button class="foot-link" data-point=${list.length ? null : 'mcp'} onClick=${() => go('devices')}>${icon('grid', 16)} Devices</button>`
           : html`<button class="foot-link" data-point="mcp" onClick=${() => go('agents')} title="MCP & API access (M)">
               ${icon('mcp', 18)}${liveMode ? 'API & MCP' : 'MCP activity'}
-              ${active > 0 && html`<span class="active">${active} active</span>`}
-              ${liveMode && active === 0 && list.length > 0 && (() => {
+              ${active > 0 && activeViewers > 0 && html`<span class="active">${activeViewers} viewing · ${active} MCP</span>`}
+              ${active > 0 && activeViewers === 0 && html`<span class="active">${active} active</span>`}
+              ${active === 0 && activeViewers > 0 && html`<span class="active">${activeViewers} viewing</span>`}
+              ${liveMode && active === 0 && activeViewers === 0 && list.length > 0 && (() => {
                 const authedCount = list.filter(x => x.tokenConfigured && !isAuthFault(x) && x.tokenRole != null).length
                 const lbl = authedCount === 0 ? 'Setup needed' : authedCount === list.length ? authedCount + ' ready' : authedCount + '/' + list.length + ' ready'
                 return html`<span class="active">${lbl}</span>`

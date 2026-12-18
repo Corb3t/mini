@@ -167,14 +167,28 @@ struct JetKVMLiveTransportAdapter: Sendable {
 enum PureSwiftSelfTests {
     static func run() throws {
         let calm = PureMenuBarRules.deriveBadge(
-            from: MenuBarStatusState(totalDevices: 4, onlineDevices: 4, faultCount: 0, activeMCPSessions: 2, mode: .demo(.ideal))
+            from: MenuBarStatusState(totalDevices: 4, onlineDevices: 4, faultCount: 0, activePersonViewers: 0, activeMCPSessions: 2, mode: .demo(.ideal))
         )
-        guard !calm.isAlert, calm.titleText == "2 MCP" else {
-            throw NSError(domain: "SelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected 2 MCP badge, got \(calm)"])
+        guard !calm.isAlert, calm.symbolName == "eye", calm.titleText == "2 MCP" else {
+            throw NSError(domain: "SelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected 2 MCP eye badge, got \(calm)"])
+        }
+
+        let personOnly = PureMenuBarRules.deriveBadge(
+            from: MenuBarStatusState(totalDevices: 2, onlineDevices: 2, faultCount: 0, activePersonViewers: 1, activeMCPSessions: 0, mode: .liveConfigured(endpointCount: 2))
+        )
+        guard !personOnly.isAlert, personOnly.symbolName == "eye.fill", personOnly.titleText == "1 viewing" else {
+            throw NSError(domain: "SelfTest", code: 15, userInfo: [NSLocalizedDescriptionKey: "Expected 1 viewing eye.fill badge, got \(personOnly)"])
+        }
+
+        let combinedViewers = PureMenuBarRules.deriveBadge(
+            from: MenuBarStatusState(totalDevices: 4, onlineDevices: 4, faultCount: 0, activePersonViewers: 1, activeMCPSessions: 2, mode: .demo(.ideal))
+        )
+        guard !combinedViewers.isAlert, combinedViewers.symbolName == "eye.fill", combinedViewers.titleText == "1 · 2 MCP" else {
+            throw NSError(domain: "SelfTest", code: 16, userInfo: [NSLocalizedDescriptionKey: "Expected 1 · 2 MCP badge, got \(combinedViewers)"])
         }
 
         let alert = PureMenuBarRules.deriveBadge(
-            from: MenuBarStatusState(totalDevices: 8, onlineDevices: 7, faultCount: 3, activeMCPSessions: 2, mode: .demo(.edge))
+            from: MenuBarStatusState(totalDevices: 8, onlineDevices: 7, faultCount: 3, activePersonViewers: 2, activeMCPSessions: 2, mode: .demo(.edge))
         )
         guard alert.isAlert, alert.titleText == "3 issues" else {
             throw NSError(domain: "SelfTest", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected 3 issues alert badge, got \(alert)"])
@@ -329,6 +343,11 @@ enum PureSwiftSelfTests {
         var snap = LiveDevicePollSnapshot()
         snap.fault = "1080p60 refused"
         snap.personControlUntil = now.addingTimeInterval(4)
+        snap.viewerConnected = true
+        snap.viewerSource = "tailscale"
+        snap.viewerPeer = "100.64.0.1"
+        snap.viewerConnectedMs = 12000
+        snap.streamingViewers = 1
         let projected = PureLiveProjection.projectDevice(
             id: "manual-1",
             defaultName: "Studio",
@@ -346,6 +365,7 @@ enum PureSwiftSelfTests {
             hasKeychainToken: true,
             snapshot: snap,
             lcdPage: 0,
+            localWebRTCOpen: true,
             now: now
         )
         guard projected.name == "Studio",
@@ -354,10 +374,45 @@ enum PureSwiftSelfTests {
               projected.isManual == true,
               projected.fault == "1080p60 refused",
               projected.webUIControlActive == true,
+              projected.viewerConnected == true,
+              projected.viewerSource == "tailscale",
+              projected.viewerPeer == "100.64.0.1",
+              projected.viewerConnectedMs == 12000,
+              projected.localWebRTCOpen == true,
+              PureMenuBarRules.personViewerCount(for: projected) == 1,
               projected.displayRotation == nil,
               projected.backlightBrightness == nil,
               projected.layout == nil else {
             throw NSError(domain: "SelfTest", code: 14, userInfo: [NSLocalizedDescriptionKey: "PureLiveProjection invariant failed"])
+        }
+
+        var bgSnap = LiveDevicePollSnapshot()
+        bgSnap.videoReady = true
+        bgSnap.resolutionLabel = "1920 × 1080"
+        bgSnap.fault = nil
+        bgSnap.screenshotDataURL = nil
+        let bgProjected = PureLiveProjection.projectDevice(
+            id: "alexandria-kvm",
+            defaultName: "Alexandria",
+            host: "alexandria-kvm.dog-basilisk.ts.net",
+            ip: "100.81.121.43",
+            defaultMAC: nil,
+            defaultModel: "JetKVM Mini",
+            tailscaleOnline: true,
+            directAddr: "192.168.1.199:41641",
+            relayCode: "tor",
+            defaultSSH: "root@alexandria.dog-basilisk.ts.net",
+            defaultScreen: "unraid",
+            override: nil,
+            hasKeychainToken: true,
+            snapshot: bgSnap,
+            lcdPage: 0,
+            now: now
+        )
+        guard bgProjected.fault == nil,
+              bgProjected.liveImage == nil,
+              bgProjected.resolutionLabel == "1920 × 1080" else {
+            throw NSError(domain: "SelfTest", code: 20, userInfo: [NSLocalizedDescriptionKey: "Telemetry-only projection invariant failed"])
         }
 
         let sampleTS = """

@@ -17,9 +17,9 @@ export default {
       tokenRole: 'View'
     }),
     device('pc', 'Windows lab', 'windows', 68, 4, { latency: 185, role: 'View', agent: 'Claude Code' }),
-    device('alex', 'Alexandria', 'unraid', 73, 18, { relay: true, latency: 46 }),
+    device('alex', 'Alexandria', 'unraid', 73, 18, { relay: true, latency: 46, viewers: 1 }),
     device('mini', 'Mac mini', 'mac', 75, 30),
-    device('pve', 'Virtualization cluster', 'server', 76, 8),
+    device('pve', 'Virtualization cluster', 'server', 76, 8, { agent: 'Antigravity', role: 'View' }),
     device('lab', 'QA desktop', 'windows', 77, 15)
   ],
   audit: [

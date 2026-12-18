@@ -3,8 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 app=".build/JetKVMCommandCenter.app"
-bin="$app/Contents/MacOS/JetKVMCommandCenter"
+bin="$app/Contents/MacOS/JetKVMCommandCenterDevCheck"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" .build/snapshots
+rm -f "$app/Contents/MacOS/JetKVMCommandCenter"
 
 echo "=== Checking zero-build Preact/htm/Signals modules ==="
 check_script=""
@@ -41,12 +42,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>JetKVM Command Center</string>
   <key>CFBundleExecutable</key>
-  <string>JetKVMCommandCenter</string>
+  <string>JetKVMCommandCenterDevCheck</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.corbet.jetkvm.commandcenter</string>
+  <string>app.corbet.jetkvm.commandcenter.devcheck</string>
   <key>CFBundleName</key>
   <string>JetKVM Command Center</string>
   <key>CFBundlePackageType</key>
@@ -90,7 +93,6 @@ resolve_sign_identity() {
   identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
   for pattern in \
     '"JetKVM Command Center Local Dev"' \
-    '"FirstLayer Bar Local Dev"' \
     '"(Apple Development|Developer ID Application):[^"]*"'; do
     sha="$(echo "$identities" | sed -En "s/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40})[[:space:]]+${pattern}.*/\1/p" | head -n 1)"
     if [ -n "$sha" ]; then
@@ -101,23 +103,48 @@ resolve_sign_identity() {
   echo "-"
 }
 
+PROD_BUNDLE_ID="app.corbet.jetkvm.commandcenter"
 SIGN_IDENTITY="$(resolve_sign_identity)"
 sign_app() {
   local target_app="$1"
+  local bundle_id="${2:-}"
+  if [ -z "$bundle_id" ]; then
+    bundle_id="$(plutil -extract CFBundleIdentifier raw "$target_app/Contents/Info.plist" 2>/dev/null || echo "$PROD_BUNDLE_ID")"
+  fi
   xattr -cr "$target_app" 2>/dev/null || true
   if [ "$SIGN_IDENTITY" != "-" ]; then
-    if codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" --identifier "com.corbet.jetkvm.commandcenter" "$target_app" 2>/dev/null; then
+    if codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" --identifier "$bundle_id" "$target_app" 2>/dev/null; then
       codesign --verify --deep --strict "$target_app"
       return 0
     fi
     echo "WARN: codesign with $SIGN_IDENTITY failed, falling back to ad-hoc" >&2
   fi
-  codesign -s - --force --timestamp=none --identifier "com.corbet.jetkvm.commandcenter" "$target_app"
+  codesign -s - --force --deep --timestamp=none --identifier "$bundle_id" "$target_app"
   codesign --verify "$target_app"
 }
 
-sign_app "$app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+sync_launchservices() {
+  "$LSREGISTER" -u "$PWD/$app" 2>/dev/null || true
+  if [ -d "$HOME/Applications/JetKVM Command Center.app" ]; then
+    "$LSREGISTER" -f "$HOME/Applications/JetKVM Command Center.app" 2>/dev/null || true
+  fi
+}
+
+sign_app "$app" "app.corbet.jetkvm.commandcenter.devcheck"
+sync_launchservices
 echo "Signed $app with identity: $SIGN_IDENTITY"
+
+stop_installed_app() {
+  pkill -x JetKVMCommandCenter 2>/dev/null || true
+  pkill -x "JetKVM Command Center" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8; do
+    if ! pgrep -x JetKVMCommandCenter >/dev/null 2>&1 && ! pgrep -x "JetKVM Command Center" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
+}
 
 case "${1:-}" in
   --check)
@@ -126,6 +153,7 @@ case "${1:-}" in
     echo "=== Running pure Swift + live WebKit verification gate ==="
     rm -rf .build/snapshots/*
     "$bin" --self-test
+    sync_launchservices
     ;;
   --serve)
     shift
@@ -135,25 +163,30 @@ case "${1:-}" in
     echo "=== Running non-secret live Tailscale + JetKVM Mini telemetry & UI probe ==="
     shift
     "$bin" --live-probe "$@"
+    sync_launchservices
     ;;
   --window)
-    pkill -x JetKVMCommandCenter 2>/dev/null || true
+    stop_installed_app
     shift
-    nohup "$bin" --window "$@" >/dev/null 2>&1 &
-    echo "Launched JetKVM Command Center (window + menu bar, Live Tailscale mode)."
+    open -n "$PWD/$app" --args --window "$@"
+    echo "Launched JetKVM Command Center from .build/ (window + menu bar, Live Tailscale mode)."
     ;;
   --run)
-    pkill -x JetKVMCommandCenter 2>/dev/null || true
-    open "$app"
-    echo "Launched JetKVM Command Center in the macOS menu bar (Live Tailscale mode)."
+    stop_installed_app
+    open "$PWD/$app"
+    echo "Launched JetKVM Command Center from .build/ in the macOS menu bar (Live Tailscale mode)."
     ;;
   --install)
-    pkill -x JetKVMCommandCenter 2>/dev/null || true
+    stop_installed_app
     dest="$HOME/Applications/JetKVM Command Center.app"
     mkdir -p "$HOME/Applications"
     rm -rf "$dest"
     cp -R "$app" "$dest"
-    sign_app "$dest"
+    mv "$dest/Contents/MacOS/JetKVMCommandCenterDevCheck" "$dest/Contents/MacOS/JetKVM Command Center"
+    plutil -replace CFBundleExecutable -string "JetKVM Command Center" "$dest/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string "$PROD_BUNDLE_ID" "$dest/Contents/Info.plist"
+    sign_app "$dest" "$PROD_BUNDLE_ID"
+    sync_launchservices
     open "$dest"
     echo "Installed and launched: $dest"
     ;;

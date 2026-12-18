@@ -7,9 +7,9 @@ html,body,#root,.desktop{background:var(--panel)}
   border-radius:0;box-shadow:none;border:0;background:none
 }
 .popover .body{flex:1;display:flex}
-.popover .grid{display:grid;align-content:start;flex:0 1 auto;min-height:0;padding-bottom:8px}
+.popover .grid{display:grid;align-content:start;flex:0 1 auto;min-height:0;padding-bottom:6px}
 .popover .switch{max-height:198px;overflow:visible;min-height:110px;padding-top:0}
-.popover .titlebar{padding:10px var(--pad) 6px}
+.popover .titlebar{padding:8px var(--pad) 5px}
 .popover .titlebar h1{font-size:18px}
 .popover .grid,.popover .list,.popover .page{overflow:auto}
 .popover .actions{grid-template-columns:1.2fr .77fr 1.1fr 1.02fr;gap:7px}
@@ -20,14 +20,14 @@ html,body,#root,.desktop{background:var(--panel)}
 .popover .demo{display:none}
 .popover .empty{margin:auto}
 .popover .network{color:var(--muted)}
-.popover footer{padding-top:5px;padding-bottom:6px}
+.popover footer{padding-top:4px;padding-bottom:5px}
 dialog.preview .actions{gap:5px}
 dialog::backdrop{background:#10172442}
 .popover .grid:has(.tile:nth-child(5)){row-gap:8px;min-height:180px}
 .popover .grid:has(.tile:nth-child(5)) + div .tools{border-top:1px solid var(--border);padding:5px var(--pad) 9px}
 .popover .grid:has(.tile:nth-child(5)) + div .target{margin-bottom:4px}
 .popover .grid:has(.tile:nth-child(5)) + div .warning{margin-bottom:7px}
-.popover .tools{padding:8px var(--pad) 10px;border-top:1px solid var(--border)}
+.popover .tools{padding:7px var(--pad) 9px;border-top:1px solid var(--border)}
 .popover .switch .list{min-height:58px}
 .popover .list .row{padding:2px 7px;min-height:29px}
 .popover .switch .search{margin-bottom:3px}

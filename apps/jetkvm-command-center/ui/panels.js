@@ -2,6 +2,7 @@ import { html } from 'htm/preact'
 import { useLayoutEffect, useRef } from 'preact/hooks'
 import { useSignal } from '@preact/signals'
 import { icon } from './icons.js'
+import { EyeBadge } from './eyes.js'
 import { Indicator, Snapshot, Actions } from './views.js'
 import { Display } from './displays.js'
 import { MAC_FACE_META, isMacFaceLayout } from './mac_faces.js'
@@ -13,6 +14,10 @@ import {
   available,
   connected,
   controlled,
+  personViewers,
+  agentEyeKind,
+  activeViewerEyes,
+  viewerSummaryText,
   platform,
   warning,
   status,
@@ -180,7 +185,7 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
     : ''
 
   const resolveHostCoords = e => {
-    const img = stageRef.current?.querySelector('.host-frame img')
+    const img = stageRef.current?.querySelector('.host-frame img.host-shot')
     if (!img) return null
     const box = computeRenderedImageBox(img) || img.getBoundingClientRect()
     if (e.clientX < box.left || e.clientX > box.left + box.width || e.clientY < box.top || e.clientY > box.top + box.height) return null
@@ -326,10 +331,13 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
       ? html`<div class="row warning">${icon('warn')}<span>${opErr}</span><span class="spacer"></span><button class="subtle compact-btn" onClick=${() => go('clearOpError', d.id)}>Dismiss</button></div>`
       : warnText && html`<p class="warning">${icon('warn')}${warnText}</p>`}
     <div class="row" data-point="access">
-      ${icon('mcp', 19)}
+      ${activeViewerEyes(d).length > 0
+        ? html`<span class="row-eyes" aria-hidden="true">${activeViewerEyes(d).slice(0, 2).map(item => html`<${EyeBadge} key=${item.key} kind=${item.kind} size=${19} />`)}</span>`
+        : icon('mcp', 19)}
       ${d.isLive
         ? html`<span>${d.tokenConfigured
             ? (d.tokenSource || 'Local Vault') + ' · ' + (d.tokenRole || 'Checking…') +
+              (personViewers(d) > 0 ? ' · ' + personViewers(d) + ' viewing' : '') +
               (d.liveAgents?.length ? ' · ' + d.liveAgents[0].agent + (d.liveAgents[0].model ? ' (' + d.liveAgents[0].model + ')' : '') : d.lastAgentName ? ' · Last: ' + d.lastAgentName : '') +
               (d.osServicesConnected ? ' · OS Svc ' + (d.osServicesVersion || '') : '')
             : 'No API token saved'}</span>
@@ -339,7 +347,7 @@ export function Console({ d, detached = false, pendingOps = {}, opErrors = {}, g
             ${osDisp && html`<button class="primary compact-btn" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: osDisp, enabled: true })}>Use Display ${osDisp}</button>`}
             ${d.isLive && detached && hasLiveTransport() && html`<button class="control compact-btn" onClick=${() => openLiveWebRTCWindow(d)}>Live WebRTC</button>`}
             <button class="subtle" onClick=${() => go('agents')}>MCP ${icon('right', 12)}</button>`
-        : html`<span>${connected(d) ? d.agent + ' · ' + (d.taken ? 'Input paused (-32005)' : d.role + ' access') : 'No active MCP session'}</span>
+        : html`<span>${viewerSummaryText(d) || 'No active viewer or MCP session'}</span>
             <span class="spacer"></span>
             ${controlled(d)
               ? html`<button class="control compact-btn" onClick=${() => go('take', d.id)}>Take control</button>`
@@ -364,9 +372,17 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
   if (isLiveMode) {
     const authedCount = rows.filter(x => x.tokenConfigured && !isAuthFault(x) && online(x) && x.tokenRole != null).length
     const activeAgentsTotal = rows.reduce((sum, x) => sum + (x.liveAgents?.length || 0), 0)
+    const activeViewersTotal = rows.reduce((sum, x) => sum + personViewers(x), 0)
+    const headSummary = activeViewersTotal > 0 && activeAgentsTotal > 0
+      ? activeViewersTotal + ' viewing · ' + activeAgentsTotal + ' active MCP agent' + (activeAgentsTotal === 1 ? '' : 's')
+      : activeAgentsTotal > 0
+      ? activeAgentsTotal + ' active MCP agent' + (activeAgentsTotal === 1 ? '' : 's')
+      : activeViewersTotal > 0
+      ? (activeViewersTotal === 1 ? '1 person viewing' : activeViewersTotal + ' people viewing')
+      : authedCount + ' of ' + rows.length + ' Minis authenticated'
     return html`<section class="page scroll agents-page">
       <div class="row agent-head">
-        <h2 class="agent-count" data-point="mcp">${activeAgentsTotal > 0 ? activeAgentsTotal + ' active MCP agent' + (activeAgentsTotal === 1 ? '' : 's') : authedCount + ' of ' + rows.length + ' Minis authenticated'}</h2>
+        <h2 class="agent-count" data-point="mcp">${headSummary}</h2>
         <span class="spacer"></span>
       </div>
       <div data-point="access">
@@ -374,6 +390,7 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
         ${rows.map(d => {
           const mcpURL = (d.baseURL || ('http://' + d.host)) + '/api/mcp'
           const activeActors = d.liveAgents || []
+          const pViewers = personViewers(d)
           const chainBadge = d.auditChainIntact === false
             ? 'Audit chain warning'
             : (d.auditCardAvailable && d.auditChainIntact === true && (d.auditVerifiedLines || 0) > 0)
@@ -385,8 +402,15 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
               <span class="spacer"></span>
               <span class="caption"><strong>${d.tokenConfigured ? (d.tokenRole || (isAuthFault(d) ? 'Rejected' : 'Checking…')) : 'No token'}</strong> · ${!online(d) ? 'Offline' : isAuthFault(d) ? d.fault : d.isCheckingInitial ? 'Checking…' : d.webUIControlActive ? 'Web UI in control' : 'API ready'}</span>
             </div>
+            ${pViewers > 0 && html`
+              <div class="row caption">
+                <${EyeBadge} kind="person" size=${17} />
+                <span>Viewer: <strong>${pViewers > 1 ? pViewers + ' active streams' : '1 person viewing'}${d.viewerSource ? ' (' + d.viewerSource + ')' : ''}${d.viewerPeer ? ' · ' + d.viewerPeer : ''}</strong></span>
+              </div>
+            `}
             ${activeActors.length > 0 && html`
               <div class="row caption">
+                <span class="row-eyes" aria-hidden="true">${activeActors.slice(0, 3).map((a, idx) => html`<${EyeBadge} key=${idx} kind=${agentEyeKind(a.agent, a.model)} size=${17} />`)}</span>
                 <span>Active MCP: <strong>${activeActors.map(a => a.agent + (a.model ? ' (' + a.model + ')' : '') + (a.action ? ' · ' + a.action : '')).join(', ')}</strong></span>
               </div>
             `}
@@ -428,23 +452,29 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
     </section>`
   }
 
-  const agents = rows.filter(x => x.agent)
+  const agents = rows.filter(x => x.agent || personViewers(x) > 0)
+  const demoViewersTotal = rows.reduce((sum, x) => sum + personViewers(x), 0)
+  const demoMcpTotal = rows.filter(connected).length
 
   return html`<section class="page scroll agents-page">
     <div class="row agent-head">
-      <h2 class="agent-count" data-point="mcp">${agents.filter(connected).length} active MCP sessions</h2>
+      <h2 class="agent-count" data-point="mcp">${demoViewersTotal > 0 ? demoViewersTotal + ' viewing · ' + demoMcpTotal + ' active MCP sessions' : demoMcpTotal + ' active MCP sessions'}</h2>
       <span class="spacer"></span>
-      ${agents.length > 0 && html`<button class=${'control compact-btn ' + (globalPaused ? 'active-warn' : '')} title="Global MCP HID Kill-Switch (⌘⇧.)" onClick=${() => go('killSwitch')}>
+      ${rows.some(x => x.agent) && html`<button class=${'control compact-btn ' + (globalPaused ? 'active-warn' : '')} title="Global MCP HID Kill-Switch (⌘⇧.)" onClick=${() => go('killSwitch')}>
         ${icon('hand', 13)} ${globalPaused ? 'Resume all' : 'Pause all'}
       </button>`}
     </div>
     <div data-point="access">
-      ${agents.length === 0 && html`<p>No agents configured. Open a device’s settings to review MCP access.</p>`}
+      ${agents.length === 0 && html`<p>No active viewers or agents configured. Open a device’s settings to review MCP access.</p>`}
       ${agents.map(d => html`<section class="agent compact-agent" key=${d.id}>
         <div class="row">
           <button class="device-info" onClick=${() => go('console', d.id)}><${Hardware} d=${d} /><${Indicator} d=${d} /> ${d.name} ${icon('right', 12)}</button>
           <span class="spacer"></span>
-          <span class="caption"><strong>${d.agent}</strong> · ${d.role} · ${d.expired ? 'Expired' : !online(d) ? 'Offline' : d.paused ? 'Paused' : d.taken ? 'Input paused' : 'Connected'}</span>
+          <span class=${'row-eyes' + (!connected(d) && personViewers(d) === 0 ? ' muted-eyes' : '')} aria-hidden="true">
+            ${personViewers(d) > 0 && html`<${EyeBadge} kind="person" size=${17} />`}
+            ${d.agent && html`<${EyeBadge} kind=${agentEyeKind(d.agent, '')} size=${17} />`}
+          </span>
+          <span class="caption">${personViewers(d) > 0 ? html`<strong>${personViewers(d)} viewing</strong> · ` : ''}${d.agent ? html`<strong>${d.agent}</strong> · ${d.role} · ${d.expired ? 'Expired' : !online(d) ? 'Offline' : d.paused ? 'Paused' : d.taken ? 'Input paused' : 'Connected'}` : 'WebRTC stream active'}</span>
         </div>
         ${d.pendingApproval && !d.paused
           ? html`<div class="approval-box compact-approval">
@@ -455,7 +485,7 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
                 <button class="primary compact-btn" onClick=${() => go('resolveApproval', { id: d.id, approve: true })}>Approve once</button>
               </div>
             </div>`
-          : html`<div class="row agent-subrow">
+          : d.agent ? html`<div class="row agent-subrow">
               <span class="caption">${d.expired ? 'Expired token — review in settings.' : d.paused ? 'Requests paused.' : d.fault === 'Busy' ? 'Last call returned 503 Busy.' : 'Last · ' + (d.agent === 'Codex' ? 'screenshot' : 'zoom') + ' · ' + age(d)}</span>
               <span class="spacer"></span>
               <button class="link" onClick=${() => go('endpoint', d.id)}>${icon('copy', 13)} MCP URL</button>
@@ -463,6 +493,11 @@ export function Agents({ rows, audit, actorFilter, globalPaused, isLiveMode, go 
                 ? html`<button class="control compact-btn" onClick=${() => go('settings', d.id)}>Settings…</button>`
                 : html`<button class="control compact-btn" onClick=${() => go('pause', d.id)}>${d.paused ? 'Resume' : 'Pause'}</button>`}
               ${connected(d) && d.role === 'Control' && html`<button class="control compact-btn" onClick=${() => go('take', d.id)}>${d.taken ? 'Return input' : 'Take control'}</button>`}
+            </div>`
+          : html`<div class="row agent-subrow">
+              <span class="caption">Operator viewing live KVM feed · no active MCP agent</span>
+              <span class="spacer"></span>
+              <button class="link" onClick=${() => go('endpoint', d.id)}>${icon('copy', 13)} MCP URL</button>
             </div>`}
       </section>`)}
     </div>
@@ -1014,7 +1049,7 @@ export function Sheet({
 
   const requestCropAt = (box, clientX, clientY, isFocal) => {
     if (!d?.isLive || !d.liveImage) return
-    const img = box.querySelector('.host-frame img')
+    const img = box.querySelector('.host-frame img.host-shot')
     if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return
     const rendered = computeRenderedImageBox(img)
     if (!rendered) return
@@ -1047,7 +1082,7 @@ export function Sheet({
 
   const mapClickCoords = e => {
     if (!clickMode.value || !d?.isLive || !d.liveImage) return null
-    const img = dialog.current?.querySelector('.host-frame img')
+    const img = dialog.current?.querySelector('.host-frame img.host-shot')
     if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null
     const rendered = computeRenderedImageBox(img)
     if (!rendered) return null

@@ -154,6 +154,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let total = body["total"] as? Int ?? statusState.totalDevices
             let online = body["online"] as? Int ?? statusState.onlineDevices
             let faults = body["faults"] as? Int ?? statusState.faultCount
+            let activeViewers = body["activeViewers"] as? Int ?? statusState.activePersonViewers
             let activeMCP = body["activeMCP"] as? Int ?? statusState.activeMCPSessions
             let scRaw = body["scenario"] as? String ?? fleetMode.rawValue
             let nextMode = FleetSourceMode(rawValue: scRaw) ?? .live
@@ -176,6 +177,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                     totalDevices: total,
                     onlineDevices: online,
                     faultCount: faults,
+                    activePersonViewers: activeViewers,
                     activeMCPSessions: activeMCP,
                     mode: .demo(demoSc)
                 )
@@ -596,8 +598,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let params = body["params"] as? [String: Any]
             let label = body["label"] as? String ?? method
             let refreshCategory = body["refreshCategory"] as? String ?? ""
+            let reqId = body["reqId"] as? String ?? ""
             Task {
-                let out = await LiveFleetCoordinator.shared.performCallRPC(deviceId: id, method: method, params: params, label: label, refreshCategory: refreshCategory)
+                let out = await LiveFleetCoordinator.shared.performCallRPC(deviceId: id, method: method, params: params, label: label, refreshCategory: refreshCategory, reqId: reqId)
                 if let rpcJSON = out.rpcJSON {
                     _ = try? await webView.evaluateJavaScript("window.__receiveRpcResult?.(\(rpcJSON));")
                 }
