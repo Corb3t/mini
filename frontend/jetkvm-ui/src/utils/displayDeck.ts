@@ -84,7 +84,10 @@ const ALIAS_TO_SLUG: Record<string, string> = {
   mac_mosaic: "mosaic",
 };
 
-export function canonicalDeckSlug(slug: string): string {
+export function canonicalDeckSlug(slug: unknown): string {
+  if (typeof slug !== "string" || slug.includes("\0")) {
+    return "";
+  }
   return ALIAS_TO_SLUG[slug] ?? slug;
 }
 
@@ -110,8 +113,10 @@ function computeEnabledFamilies(views: readonly string[]): string[] {
 }
 
 export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
+  const input = raw && typeof raw === "object" ? raw : ({} as Partial<DisplayDeck>);
+  const rawViews = Array.isArray(input.views) ? input.views : [];
   const views: string[] = [];
-  for (const item of raw.views ?? []) {
+  for (const item of rawViews) {
     const slug = canonicalDeckSlug(item);
     if (CATALOG_BY_SLUG.has(slug) && !views.includes(slug)) {
       views.push(slug);
@@ -120,37 +125,43 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
   if (views.length === 0) {
     views.push("overview");
   }
-  const candidateActive = canonicalDeckSlug(raw.activeView ?? views[0]);
+  const candidateActive = canonicalDeckSlug(
+    typeof input.activeView === "string" ? input.activeView : views[0],
+  );
   const activeIdx = views.indexOf(candidateActive);
   const fallbackSlot =
-    Number.isInteger(raw.activeSlot) && raw.activeSlot >= 0 && raw.activeSlot < views.length
-      ? raw.activeSlot
+    Number.isInteger(input.activeSlot) &&
+    (input.activeSlot as number) >= 0 &&
+    (input.activeSlot as number) < views.length
+      ? (input.activeSlot as number)
       : 0;
   const activeSlot = activeIdx >= 0 ? activeIdx : fallbackSlot;
   const activeView = views[activeSlot];
-  const explicitTransient = raw.transientView ? canonicalDeckSlug(raw.transientView) : "";
+  const explicitTransient =
+    typeof input.transientView === "string" ? canonicalDeckSlug(input.transientView) : "";
   const transientView =
     activeIdx < 0 && CATALOG_BY_SLUG.has(candidateActive)
       ? candidateActive
       : explicitTransient && !views.includes(explicitTransient) && CATALOG_BY_SLUG.has(explicitTransient)
         ? explicitTransient
         : undefined;
-  const autoSwitch = raw.options?.autoSwitch !== false;
-  const ac = raw.options?.autoCycleSec;
+  const opts = input.options && typeof input.options === "object" ? input.options : undefined;
+  const autoSwitch = opts?.autoSwitch !== false;
+  const ac = opts?.autoCycleSec;
   const autoCycleSec: DeckAutoCycleSec =
     ac === 10 || ac === 30 || ac === 60 ? ac : 0;
-  const pb = raw.options?.portBar;
+  const pb = opts?.portBar;
   const portBar: DeckPortBarMode =
     pb === "auto" || pb === "hidden" ? pb : "always";
-  const ts = raw.options?.traceScale;
+  const ts = opts?.traceScale;
   const traceScale: DeckTraceScaleMode = ts === "peak" ? "peak" : "60s";
-  const ct = raw.options?.contrast;
+  const ct = opts?.contrast;
   const contrast: DeckContrastMode =
     ct === "high" || ct === "night" ? ct : "standard";
 
   return {
-    revision: Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0,
-    customized: Boolean(raw.customized),
+    revision: Number.isInteger(input.revision) && (input.revision as number) >= 0 ? (input.revision as number) : 0,
+    customized: Boolean(input.customized),
     activeSlot,
     activeView,
     ...(transientView ? { transientView } : {}),
