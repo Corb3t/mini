@@ -40,6 +40,7 @@ function HostFrame({ d, tag, showAgentRing }) {
     const needsToken = !d.tokenConfigured || d.fault === 'Needs token'
     const authErr = d.fault === 'Token invalid' || d.fault === 'API off' || d.fault === 'Insecure HTTP'
     const stale = isStaleLiveFrame(d)
+    const osDisp = suggestedOsDisplay(d)
     return html`<span class=${'host-frame live-shot' + (stale ? ' faded' : '') + ringCls}>
       ${d.waking
         ? html`<span class="no-image">${icon('bolt', 25)}Negotiating HDMI EDID…</span>`
@@ -55,6 +56,10 @@ function HostFrame({ d, tag, showAgentRing }) {
         ? html`<span class="no-image">${icon('warn', 23)}${d.fault}</span>`
         : d.fault === '1080p60 refused'
         ? html`<span class="no-image">${icon('monitor', 24)}1080p60 refused</span>`
+        : !d.fault || d.fault === 'Busy'
+        ? html`<span class="no-image">${icon('clock', 23)}Capturing preview…</span>`
+        : osDisp
+        ? html`<span class="no-image">${icon('monitor', 24)}${d.osServicesCaptureDisplay ? 'Display ' + d.osServicesCaptureDisplay + ' → ' + osDisp : 'Display ' + osDisp + ' ready'}</span>`
         : html`<span class="no-image">${icon('monitor', 25)}No HDMI signal</span>`}
       <${ViewerOverlay} d=${d} detailed=${showAgentRing} />
       ${d.fault && d.liveImage && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault} · Last frame</span>`}
@@ -122,7 +127,7 @@ export function Actions({ d, go, pendingOps = {} }) {
       : disableLegacyOs && d.tokenRole === 'Admin'
       ? html`<button class="primary" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: '', enabled: false })} title="Turn off OS Services Video so /api/screenshot works on < 0.4.7">${icon('monitor')}${busyOp('osDisplay') ? 'Switching…' : 'Use HDMI'}</button>`
       : osDisp
-      ? html`<button class="primary" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: osDisp, enabled: true })} title="Switch OS Services capture to active host display">${icon('monitor')}${busyOp('osDisplay') ? 'Switching…' : 'Use Display ' + osDisp}</button>`
+      ? html`<button class="primary" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: d.osServicesCaptureDisplay ? '' : osDisp, enabled: true })} title="Switch OS Services capture to active host display">${icon('monitor')}${busyOp('osDisplay') ? 'Switching…' : 'Use Display ' + osDisp}</button>`
       : d.fault === 'No HDMI' && !usbDetached
       ? html`<button class="primary" disabled=${d.waking || busyOp('wake') || d.webUIControlActive || (d.isLive && !liveCtrl)} onClick=${() => go('wakeHost', d.id)} title="Send USB HID wake pulse">${icon('bolt')}${d.waking || busyOp('wake') ? 'Waking…' : 'Wake USB'}</button>`
       : html`<button class="primary" disabled=${d.isLive ? (!online(d) || d.isCheckingInitial) : !available(d)} onClick=${() => go('console')} title="Open KVM (Return)">${icon('monitor')}Open KVM</button>`}

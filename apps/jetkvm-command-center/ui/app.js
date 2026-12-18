@@ -759,8 +759,9 @@ function go(action, value) {
       const target = rows.value.find(x => x.id === value.id)
       if (!target || pendingOps.peek()[target.id + ':osDisplay']) return
       markOpPending(target.id, 'osDisplay')
-      notify(value.enabled === false ? 'Switching ' + target.name + ' to physical HDMI…' : 'Switching ' + target.name + ' to OS Services Display ' + value.displayId + '…')
-      addAudit('person', 'Operator', target.name, value.enabled === false ? 'Disabled OS Services video' : 'Set OS Services capture_display=' + value.displayId)
+      const dispLabel = value.displayId ? 'Display ' + value.displayId : 'Automatic'
+      notify(value.enabled === false ? 'Switching ' + target.name + ' to physical HDMI…' : 'Switching ' + target.name + ' to OS Services ' + dispLabel + '…')
+      addAudit('person', 'Operator', target.name, value.enabled === false ? 'Disabled OS Services video' : 'Set OS Services capture_display=' + (value.displayId || 'auto'))
       setLiveOsDisplay(value.id, value.displayId, value.enabled !== false)
       break
     }

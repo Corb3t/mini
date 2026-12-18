@@ -160,9 +160,14 @@ final class LiveFleetCoordinator: ObservableObject {
     @MainActor
     private struct WeakWindowBox {
         weak var window: NSWindow?
+        var isPopover: Bool = false
         var isActivelyVisible: Bool {
             guard let win = window else { return false }
-            return win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+            guard win.isVisible && !win.isMiniaturized else { return false }
+            if isPopover || win.isKeyWindow || win.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
+                return true
+            }
+            return win.occlusionState.contains(.visible)
         }
     }
 
@@ -278,12 +283,17 @@ final class LiveFleetCoordinator: ObservableObject {
     }
 
     func registerCommandCenterWindow(_ window: NSWindow, isPopover: Bool = false) {
+        let wasVisible = hasActivelyVisibleSurface()
         if isPopover {
             hasRegisteredPopoverWindow = true
         }
         trackedWindows.removeAll(where: { $0.window == nil || $0.window === window })
-        trackedWindows.append(WeakWindowBox(window: window))
-        broadcastVisibility(hasActivelyVisibleSurface())
+        trackedWindows.append(WeakWindowBox(window: window, isPopover: isPopover))
+        let nowVisible = hasActivelyVisibleSurface()
+        broadcastVisibility(nowVisible)
+        if nowVisible && (!wasVisible || devices.contains(where: { $0.tailscaleOnline && $0.tokenConfigured && $0.fault == nil && $0.liveImage == nil })) && isLiveModeActive && !isPollingPaused {
+            Task { _ = await refreshNow(includeScreenshots: true, forceMetadata: false, forceFresh: true) }
+        }
     }
 
     func unregisterCommandCenterWindow(_ window: NSWindow) {
@@ -303,7 +313,7 @@ final class LiveFleetCoordinator: ObservableObject {
 
     func hasActivelyVisibleSurface() -> Bool {
         trackedWindows.removeAll(where: { $0.window == nil })
-        if hasRegisteredPopoverWindow {
+        if hasRegisteredPopoverWindow && trackedWindows.contains(where: { $0.isPopover && $0.window != nil }) {
             return trackedWindows.contains(where: \.isActivelyVisible)
         }
         return popoverVisible || trackedWindows.contains(where: \.isActivelyVisible)
@@ -1749,10 +1759,24 @@ final class LiveFleetCoordinator: ObservableObject {
         _ = bumpEpoch(for: deviceId)
         noteInteractiveKVMAction(for: deviceId)
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
-        let outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
+        var outcome = await session.updateOsServicesVideo(displayId: displayId, enabled: enabled, token: token)
         if outcome.ok {
             try? await Task.sleep(for: .milliseconds(700))
-            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
+            _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
+            if enabled,
+               (displayId ?? "").isEmpty,
+               let snap = pollSnapshots[deviceId],
+               snap.fault == "No HDMI",
+               let fallback = snap.osServicesAvailableDisplays.first,
+               !fallback.isEmpty {
+                let fallbackOut = await session.updateOsServicesVideo(displayId: fallback, enabled: true, token: token)
+                if fallbackOut.ok {
+                    outcome = fallbackOut
+                    _ = bumpEpoch(for: deviceId)
+                    try? await Task.sleep(for: .milliseconds(700))
+                    _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: true, forceMetadata: true)
+                }
+            }
         }
         return (outcome.ok, "\(dev.name): \(outcome.message)")
     }
@@ -2052,6 +2076,9 @@ final class LiveFleetCoordinator: ObservableObject {
                 merged.mcpHistory = mcpHist
                 merged.netHistory = netHist
                 pollSnapshots[out.id] = merged
+                if includeScreenshots {
+                    rebuildProjectedModels()
+                }
             }
         }
         for dev in devices {

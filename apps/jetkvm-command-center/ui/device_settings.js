@@ -571,14 +571,18 @@ export function DeviceSettings({
           ${(values.getVideoState?.osServices?.connected || d.osServicesConnected)
             ? html`<${SettingRow} label="Video capture source" hint="Switch between physical HDMI and OS Services desktop capture">
                 <select aria-label="Video capture source" disabled=${!canAdmin}
-                  value=${values.getOsServicesSettings?.video_enabled ? ('disp:' + (values.getOsServicesSettings.capture_display || '1')) : 'hdmi'}
+                  value=${values.getOsServicesSettings?.video_enabled ? ('disp:' + (values.getOsServicesSettings.capture_display ?? '')) : 'hdmi'}
                   onChange=${e => {
                     const v = e.currentTarget.value
                     if (v === 'hdmi') onCallRpc('setOsServicesSettings', { settings: { video_enabled: false } }, 'Switched video source to physical HDMI', 'video')
-                    else onCallRpc('setOsServicesSettings', { settings: { video_enabled: true, capture_display: v.slice(5) } }, 'Switched to OS Services Display ' + v.slice(5), 'video')
+                    else {
+                      const disp = v.slice(5)
+                      onCallRpc('setOsServicesSettings', { settings: { video_enabled: true, capture_display: disp } }, disp ? 'Switched to OS Services Display ' + disp : 'Switched to OS Services Automatic display', 'video')
+                    }
                   }}>
                   <option value="hdmi">Physical HDMI input</option>
-                  ${(values.getVideoState?.osServices?.sender?.displays || d.osServicesAvailableDisplays || ['1']).map(id => html`
+                  <option value="disp:">OS Services · Automatic</option>
+                  ${Array.from(new Set([...(values.getVideoState?.osServices?.sender?.displays || d.osServicesAvailableDisplays || []), values.getOsServicesSettings?.capture_display].filter(Boolean))).map(id => html`
                     <option key=${id} value=${'disp:' + id}>OS Services · Display ${id}</option>
                   `)}
                 </select>
@@ -1006,9 +1010,13 @@ export function DeviceSettings({
           <//>
           <${SettingRow} label="Target display">
             <select aria-label="Target display" disabled=${!canAdmin}
-              value=${values.getOsServicesSettings?.capture_display || '1'}
-              onChange=${e => onCallRpc('setOsServicesSettings', { settings: { capture_display: e.currentTarget.value } }, 'Selected Display ' + e.currentTarget.value, 'os-services')}>
-              ${(values.getVideoState?.osServices?.sender?.displays || ['1', '2', '3']).map(id => html`
+              value=${values.getOsServicesSettings?.capture_display ?? ''}
+              onChange=${e => {
+                const disp = e.currentTarget.value
+                onCallRpc('setOsServicesSettings', { settings: { capture_display: disp } }, disp ? 'Selected Display ' + disp : 'Selected Automatic display', 'os-services')
+              }}>
+              <option value="">Automatic (active display)</option>
+              ${Array.from(new Set([...(values.getVideoState?.osServices?.sender?.displays || d.osServicesAvailableDisplays || ['1', '2']), values.getOsServicesSettings?.capture_display].filter(Boolean))).map(id => html`
                 <option key=${id} value=${id}>Display ${id}</option>
               `)}
             </select>

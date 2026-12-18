@@ -168,7 +168,7 @@ function seedDevice(d) {
     getMicrophoneState: { enabled: false, active: false, hostListening: false, playing: false },
     getOsServicesSettings: {
       video_enabled: false,
-      capture_display: '1',
+      capture_display: '',
       display_mode: 'mirror',
       resolution: '1920x1080',
       clipboard_enabled: true,

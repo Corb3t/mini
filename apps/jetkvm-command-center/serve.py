@@ -801,12 +801,14 @@ class JetKVMDeviceSession:
         self._supports_activity_state: bool | None = None
         self._last_meta_refresh = 0.0
         self._widget_busy_until = 0.0
+        self._last_no_signal_wake_at = 0.0
 
     def invalidate_static_cache(self) -> None:
         with self._lock:
             self._token_digest = None
             self._role = None
             self._last_meta_refresh = 0.0
+            self._last_no_signal_wake_at = 0.0
 
     def _reset_cache_unlocked(self, digest: str) -> None:
         self._token_digest = digest
@@ -932,9 +934,6 @@ class JetKVMDeviceSession:
             if status == 200 and ("image/jpeg" in ctype or (len(raw) > 4 and raw[0] == 0xFF and raw[1] == 0xD8)):
                 b64 = base64.b64encode(raw).decode("ascii")
                 return True, f"data:image/jpeg;base64,{b64}", None
-            if status == 503 and attempts > 0:
-                time.sleep(0.35)
-                continue
             rpc_code = None
             msg = f"HTTP {status}"
             if raw:
@@ -946,6 +945,14 @@ class JetKVMDeviceSession:
                         msg = str(err_obj.get("data") or err_obj.get("message") or msg)
                 except Exception:
                     pass
+            lower_msg = msg.lower()
+            retryable_503 = (
+                "retry-after" in {k.lower() for k in headers}
+                or any(tok in lower_msg for tok in ("busy", "wait", "place", "switching", "connects"))
+            )
+            if status == 503 and attempts > 0 and retryable_503:
+                time.sleep(0.35)
+                continue
             return False, "", {"httpStatus": status, "rpcCode": rpc_code, "message": msg}
         return False, "", {"httpStatus": 503, "rpcCode": None, "message": "Busy"}
 
@@ -1171,6 +1178,77 @@ class JetKVMDeviceSession:
                     self._viewer_connected_ms = None
                     self._live_agents = []
 
+            skip_wake_shot = (not force_metadata) and ((time.monotonic() - self._last_no_signal_wake_at) < 22.0)
+            shot_ok = False
+            shot_err = None
+            if include_screenshot and not skip_wake_shot:
+                t0 = time.monotonic()
+                ok, data_url, err = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
+                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
+                if ok:
+                    self._last_no_signal_wake_at = 0.0
+                    snap["screenshotDataURL"] = data_url
+                    snap["screenshotCapturedAt"] = time.time()
+                    shot_ok = True
+                else:
+                    shot_err = err
+                    if err and err.get("httpStatus") == 503 and "no picture" in str(err.get("message") or "").lower():
+                        self._last_no_signal_wake_at = time.monotonic()
+                    if err and err.get("httpStatus") in (0, 401, 403):
+                        self._apply_error(err, snap)
+                        return self._attach_cached_unlocked(snap)
+
+            t1 = time.monotonic()
+            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
+            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
+            if not ok_vid:
+                if not shot_ok and vid_err:
+                    self._apply_error(vid_err, snap)
+                    return self._attach_cached_unlocked(snap)
+            elif isinstance(vid_val, dict):
+                ready = bool(vid_val.get("ready", False))
+                snap["videoReady"] = ready or shot_ok
+                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
+                w = int(vid_val.get("width") or 0)
+                h = int(vid_val.get("height") or 0)
+                if w > 0 and h > 0:
+                    snap["resolutionLabel"] = f"{w} × {h}"
+                fps_val = vid_val.get("fps")
+                if isinstance(fps_val, (int, float)) and fps_val > 0:
+                    snap["fps"] = int(round(fps_val))
+                guest = vid_val.get("guestClipboard")
+                if isinstance(guest, dict):
+                    g_os = guest.get("os")
+                    if isinstance(g_os, str) and g_os != "unknown":
+                        snap["guestOS"] = g_os
+                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
+                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
+                os_obj = vid_val.get("osServices")
+                if isinstance(os_obj, dict):
+                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
+                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
+                    sender = os_obj.get("sender")
+                    if isinstance(sender, dict):
+                        snap["osServicesVersion"] = sender.get("version")
+                        displays = sender.get("displays")
+                        if isinstance(displays, list):
+                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
+                if not ready and not shot_ok:
+                    snap["fault"] = "No HDMI"
+
+            if include_screenshot and not shot_ok and (snap.get("videoReady") or snap.get("osServicesVideoActive")):
+                ok_retry, retry_url, _ = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
+                if ok_retry:
+                    self._last_no_signal_wake_at = 0.0
+                    snap["screenshotDataURL"] = retry_url
+                    snap["screenshotCapturedAt"] = time.time()
+                    snap["fault"] = None
+                    shot_err = None
+                    shot_ok = True
+
+            if not shot_ok and shot_err and not (snap.get("videoReady") and shot_err.get("httpStatus") == 503):
+                self._apply_error(shot_err, snap)
+
             now = time.monotonic()
             if force_metadata or self._role is None or (now - self._last_meta_refresh) > 15.0:
                 if self._role is None:
@@ -1274,63 +1352,6 @@ class JetKVMDeviceSession:
                 self._media = self._fetch_storage_media_unlocked(token)
                 self._last_meta_refresh = now
 
-            shot_ok = False
-            shot_err = None
-            if include_screenshot:
-                t0 = time.monotonic()
-                ok, data_url, err = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
-                snap["latencyMs"] = max(1, int(round((time.monotonic() - t0) * 1000)))
-                if ok:
-                    snap["screenshotDataURL"] = data_url
-                    snap["screenshotCapturedAt"] = time.time()
-                    shot_ok = True
-                else:
-                    shot_err = err
-                    if err and err.get("httpStatus") in (0, 401, 403):
-                        self._apply_error(err, snap)
-                        return self._attach_cached_unlocked(snap)
-
-            t1 = time.monotonic()
-            ok_vid, vid_val, vid_err = self._call_rpc_unlocked("getVideoState", token)
-            snap["latencyMs"] = max(1, int(round((time.monotonic() - t1) * 1000)))
-            if not ok_vid:
-                if not shot_ok and vid_err:
-                    self._apply_error(vid_err, snap)
-                    return self._attach_cached_unlocked(snap)
-            elif isinstance(vid_val, dict):
-                ready = bool(vid_val.get("ready", False))
-                snap["videoReady"] = ready or shot_ok
-                snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
-                w = int(vid_val.get("width") or 0)
-                h = int(vid_val.get("height") or 0)
-                if w > 0 and h > 0:
-                    snap["resolutionLabel"] = f"{w} × {h}"
-                fps_val = vid_val.get("fps")
-                if isinstance(fps_val, (int, float)) and fps_val > 0:
-                    snap["fps"] = int(round(fps_val))
-                guest = vid_val.get("guestClipboard")
-                if isinstance(guest, dict):
-                    g_os = guest.get("os")
-                    if isinstance(g_os, str) and g_os != "unknown":
-                        snap["guestOS"] = g_os
-                    snap["guestClipboardReady"] = bool(guest.get("read")) or bool(guest.get("write"))
-                snap["guestTerminalReady"] = bool(vid_val.get("guestTerminal", False))
-                os_obj = vid_val.get("osServices")
-                if isinstance(os_obj, dict):
-                    snap["osServicesConnected"] = bool(os_obj.get("connected", False))
-                    snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
-                    sender = os_obj.get("sender")
-                    if isinstance(sender, dict):
-                        snap["osServicesVersion"] = sender.get("version")
-                        displays = sender.get("displays")
-                        if isinstance(displays, list):
-                            snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
-                if not ready and not shot_ok:
-                    snap["fault"] = "No HDMI"
-
-            if not shot_ok and shot_err:
-                self._apply_error(shot_err, snap)
-
             return self._attach_cached_unlocked(snap)
 
     def _attach_cached_unlocked(self, snap: dict) -> dict:
@@ -1407,6 +1428,7 @@ class JetKVMDeviceSession:
             else:
                 ok, _, err = self._call_rpc_unlocked("unmountImage", token)
             self._last_meta_refresh = 0.0
+            self._last_no_signal_wake_at = 0.0
             if ok:
                 return {"ok": True, "message": ("Mounted " if mount else "Ejected ") + filename, "shot": None}
             return {"ok": False, "message": str((err or {}).get("message") or "Media action failed"), "shot": None}
@@ -1617,15 +1639,17 @@ class JetKVMDeviceSession:
     def set_os_services_video(self, display_id: str | None, enabled: bool, token: str) -> dict:
         with self._lock:
             settings: dict[str, object] = {"video_enabled": bool(enabled)}
-            if display_id:
+            if enabled and display_id is not None:
                 settings["capture_display"] = display_id
             self._last_meta_refresh = 0.0
+            self._last_no_signal_wake_at = 0.0
             ok, _, err = self._call_rpc_unlocked("setOsServicesSettings", token, {"settings": settings})
             if ok:
                 self._os_video_enabled_setting = bool(enabled)
-                if display_id:
+                if enabled and display_id is not None:
                     self._os_capture_display = display_id
-                msg = f"OS Services capture set to Display {display_id or 'default'}" if enabled else "Switched video source to physical HDMI"
+                label = f"Display {display_id}" if display_id else "Automatic"
+                msg = f"OS Services capture set to {label}" if enabled else "Switched video source to physical HDMI"
                 return {"ok": True, "message": msg, "shot": None}
             return {"ok": False, "message": str((err or {}).get("message") or "OS Services update failed"), "shot": None}
 
@@ -1891,6 +1915,7 @@ class JetKVMDeviceSession:
             res_val = sanitize_rpc_value(method, parsed.get("result") if isinstance(parsed, dict) else None)
             if is_write:
                 self._last_meta_refresh = 0.0
+                self._last_no_signal_wake_at = 0.0
             else:
                 self._sync_cached_from_rpc_unlocked(method, res_val)
             return {"ok": True, "result": res_val, "message": "Applied"}
@@ -3741,12 +3766,21 @@ class LiveFleetHub:
             return {"ok": out["ok"], "notice": note, "fleet": self.envelope()}
 
         if action_type == "liveSetOsDisplay":
-            display_id = str(body.get("displayId") or "") or None
+            raw_disp = body.get("displayId")
+            display_id = str(raw_disp) if raw_disp is not None else None
             enabled = bool(body.get("enabled", True))
             out = sess.set_os_services_video(display_id, enabled, token)
             if out["ok"]:
                 time.sleep(0.5)
                 self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
+                snap = self.poll_snapshots.get(dev_id) or {}
+                avail = snap.get("osServicesAvailableDisplays") or []
+                if enabled and display_id == "" and snap.get("fault") == "No HDMI" and avail:
+                    fb_out = sess.set_os_services_video(str(avail[0]), True, token)
+                    if fb_out["ok"]:
+                        out = fb_out
+                        time.sleep(0.5)
+                        self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
             return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
 
         if action_type == "liveGuestTerminal":

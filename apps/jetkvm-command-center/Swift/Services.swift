@@ -386,6 +386,35 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 14, userInfo: [NSLocalizedDescriptionKey: "PureLiveProjection invariant failed"])
         }
 
+        var bgSnap = LiveDevicePollSnapshot()
+        bgSnap.videoReady = true
+        bgSnap.resolutionLabel = "1920 × 1080"
+        bgSnap.fault = nil
+        bgSnap.screenshotDataURL = nil
+        let bgProjected = PureLiveProjection.projectDevice(
+            id: "alexandria-kvm",
+            defaultName: "Alexandria",
+            host: "alexandria-kvm.dog-basilisk.ts.net",
+            ip: "100.81.121.43",
+            defaultMAC: nil,
+            defaultModel: "JetKVM Mini",
+            tailscaleOnline: true,
+            directAddr: "192.168.1.199:41641",
+            relayCode: "tor",
+            defaultSSH: "root@alexandria.dog-basilisk.ts.net",
+            defaultScreen: "unraid",
+            override: nil,
+            hasKeychainToken: true,
+            snapshot: bgSnap,
+            lcdPage: 0,
+            now: now
+        )
+        guard bgProjected.fault == nil,
+              bgProjected.liveImage == nil,
+              bgProjected.resolutionLabel == "1920 × 1080" else {
+            throw NSError(domain: "SelfTest", code: 20, userInfo: [NSLocalizedDescriptionKey: "Telemetry-only projection invariant failed"])
+        }
+
         let sampleTS = """
         {
           "MagicDNSSuffix": "dog-basilisk.ts.net",
