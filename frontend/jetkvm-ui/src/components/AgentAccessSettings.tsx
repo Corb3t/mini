@@ -27,7 +27,7 @@ import { SettingsPageHeader } from "@components/SettingsPageheader";
 import { useCopyToClipboard } from "@components/useCopyToClipBoard";
 
 export type AgentRole = "view" | "control" | "admin";
-export type AgentClientId = "claude-code" | "codex" | "antigravity" | "other" | "api";
+export type AgentClientId = "claude-code" | "codex" | "antigravity" | "daemon" | "other" | "api";
 
 export interface AgentAddress {
   network: "local" | "tailscale";
@@ -148,6 +148,23 @@ const agentClients: (AgentClient & { maker: string; defaultName: string })[] = [
           null,
           2,
         ),
+      },
+    ],
+  },
+  {
+    id: "daemon",
+    name: "Background daemon",
+    maker: "Desk Hub / Command Center",
+    Icon: LuShieldCheck,
+    defaultName: "jetkvm-desk-hub",
+    status: {
+      waiting: "Waiting for background daemon to connect",
+      connected: "Background daemon is connected",
+    },
+    instruction: "Store this token in 1Password and pass it as a Bearer token from Desk Hub or Command Center.",
+    fields: (deviceUrl, secret) => [
+      {
+        text: `export JETKVM_MINI_URL=${deviceUrl}\nexport JETKVM_MINI_TOKEN=${secret}`,
       },
     ],
   },

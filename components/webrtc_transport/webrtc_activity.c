@@ -1367,29 +1367,34 @@ static bool is_internal_daemon_name(const char *s)
         norm[n++] = (char)ch;
     }
     norm[n] = '\0';
-    return strcmp(norm, "jetkvmcommandcenter") == 0 ||
+    return strcmp(norm, "daemon") == 0 ||
+           strcmp(norm, "jetkvmcommandcenter") == 0 ||
            strcmp(norm, "commandcenter") == 0 ||
            strcmp(norm, "jetkvmmenubar") == 0 ||
            strcmp(norm, "jetkvmdeskhub") == 0 ||
            strcmp(norm, "deskhub") == 0;
 }
 
+static bool is_interactive_agent_client(const char *token_client)
+{
+    if (token_client == NULL || token_client[0] == '\0') {
+        return false;
+    }
+    return contains_ci(token_client, "claude") ||
+           contains_ci(token_client, "codex") ||
+           contains_ci(token_client, "cursor") ||
+           contains_ci(token_client, "windsurf") ||
+           contains_ci(token_client, "antigravity") ||
+           (ascii_prefix_ieq(token_client, "mcp") && token_client[3] == '\0');
+}
+
 bool webrtc_activity_is_internal_daemon_actor(const char *agent,
                                               const char *token_name,
                                               const char *ua)
 {
-    if (is_internal_daemon_name(agent) || is_internal_daemon_name(token_name)) {
-        return true;
-    }
-    if (ua != NULL && ua[0] != '\0') {
-        if (ascii_prefix_ieq(ua, "JetKVMCommandCenter") ||
-            ascii_prefix_ieq(ua, "JetKVM-Command-Center") ||
-            ascii_prefix_ieq(ua, "jetkvm-desk-hub") ||
-            ascii_prefix_ieq(ua, "jetkvm-menubar")) {
-            return true;
-        }
-    }
-    return false;
+    (void)agent;
+    (void)ua;
+    return is_internal_daemon_name(token_name);
 }
 
 bool webrtc_activity_can_suppress_daemon_audit(const char *agent,
@@ -1397,23 +1402,16 @@ bool webrtc_activity_can_suppress_daemon_audit(const char *agent,
                                                const char *ua,
                                                const char *token_client)
 {
-    if (!webrtc_activity_is_internal_daemon_actor(agent, token_name, ua)) {
-        return false;
-    }
-    if (is_internal_daemon_name(token_name)) {
+    (void)agent;
+    (void)ua;
+    if (is_internal_daemon_name(token_client)) {
         return true;
     }
-    if (token_client != NULL && token_client[0] != '\0') {
-        if (contains_ci(token_client, "claude") ||
-            contains_ci(token_client, "codex") ||
-            contains_ci(token_client, "cursor") ||
-            contains_ci(token_client, "windsurf") ||
-            (ascii_prefix_ieq(token_client, "mcp") &&
-             token_client[3] == '\0')) {
-            return false;
-        }
+    if (is_internal_daemon_name(token_name) &&
+        !is_interactive_agent_client(token_client)) {
+        return true;
     }
-    return true;
+    return false;
 }
 
 void webrtc_activity_note_kvm_interaction(uint64_t now_ms)
@@ -1532,12 +1530,14 @@ static bool is_background_daemon_event(
         return false;
     }
     if (strcmp(ev->tool, "display_card") == 0) {
-        return true;
+        return ev->token[0] == '\0' ||
+               webrtc_activity_can_suppress_daemon_audit(NULL, ev->token, NULL,
+                                                         ev->client);
     }
     return ev->token[0] != '\0' &&
            webrtc_activity_is_readonly_daemon_tool(ev->tool, ev->target) &&
-           (is_internal_daemon_name(ev->agent) ||
-            is_internal_daemon_name(ev->token));
+           webrtc_activity_can_suppress_daemon_audit(NULL, ev->token, NULL,
+                                                     ev->client);
 }
 
 void webrtc_activity_get_snapshot_at(uint64_t now_ms,
