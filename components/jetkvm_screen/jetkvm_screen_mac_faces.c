@@ -86,6 +86,30 @@ uint8_t jetkvm_mac_face_from_name(const char *name)
     if (strcmp(name, "unraid_strip_chart") == 0) {
         return JETKVM_UNRAID_FACE_STRIP_CHART;
     }
+    if (strcmp(name, "home_net_overview") == 0 || strcmp(name, "home_net") == 0) {
+        return JETKVM_NET_FACE_OVERVIEW;
+    }
+    if (strcmp(name, "home_net_bands") == 0 || strcmp(name, "wifi_bands") == 0) {
+        return JETKVM_NET_FACE_BANDS;
+    }
+    if (strcmp(name, "meticulous_machine") == 0 || strcmp(name, "espresso") == 0) {
+        return JETKVM_METIC_FACE_MACHINE;
+    }
+    if (strcmp(name, "meticulous_dial") == 0 || strcmp(name, "brew_dial") == 0) {
+        return JETKVM_METIC_FACE_DIAL;
+    }
+    if (strcmp(name, "meticulous_cover") == 0 || strcmp(name, "profile_art") == 0) {
+        return JETKVM_METIC_FACE_COVER;
+    }
+    if (strcmp(name, "meticulous_graph") == 0 || strcmp(name, "shot_graph") == 0) {
+        return JETKVM_METIC_FACE_GRAPH;
+    }
+    if (strcmp(name, "meticulous_scale") == 0 || strcmp(name, "cup_scale") == 0) {
+        return JETKVM_METIC_FACE_SCALE;
+    }
+    if (strcmp(name, "meticulous_glance") == 0 || strcmp(name, "at_a_glance") == 0) {
+        return JETKVM_METIC_FACE_GLANCE;
+    }
     return JETKVM_MAC_FACE_NONE;
 }
 
@@ -110,6 +134,14 @@ const char *jetkvm_mac_face_name(uint8_t layout)
     case JETKVM_UNRAID_FACE_LOAD_RINGS: return "unraid_load_rings";
     case JETKVM_UNRAID_FACE_TOPOLOGY: return "unraid_topology";
     case JETKVM_UNRAID_FACE_STRIP_CHART: return "unraid_strip_chart";
+    case JETKVM_NET_FACE_OVERVIEW: return "home_net_overview";
+    case JETKVM_NET_FACE_BANDS: return "home_net_bands";
+    case JETKVM_METIC_FACE_MACHINE: return "meticulous_machine";
+    case JETKVM_METIC_FACE_DIAL: return "meticulous_dial";
+    case JETKVM_METIC_FACE_COVER: return "meticulous_cover";
+    case JETKVM_METIC_FACE_GRAPH: return "meticulous_graph";
+    case JETKVM_METIC_FACE_SCALE: return "meticulous_scale";
+    case JETKVM_METIC_FACE_GLANCE: return "meticulous_glance";
     default: return "none";
     }
 }
@@ -127,6 +159,12 @@ void jetkvm_face_family_bounds(uint8_t layout, uint8_t *first_out, uint8_t *last
     } else if (jetkvm_is_unraid_face(layout)) {
         first = JETKVM_UNRAID_FACE_ARRAY_BAY;
         last = JETKVM_UNRAID_FACE_STRIP_CHART;
+    } else if (jetkvm_is_network_face(layout)) {
+        first = JETKVM_NET_FACE_OVERVIEW;
+        last = JETKVM_NET_FACE_BANDS;
+    } else if (jetkvm_is_meticulous_face(layout)) {
+        first = JETKVM_METIC_FACE_MACHINE;
+        last = JETKVM_METIC_FACE_GLANCE;
     }
     if (first_out != NULL) *first_out = first;
     if (last_out != NULL) *last_out = last;
@@ -1611,10 +1649,198 @@ void jetkvm_fd_icon(uint16_t *fb, jetkvm_fd_icon_t kind, float x, float y,
         draw_dot_aa(fb, x + 6.0f * s, y + 17.5f * s, 1.1f * s, hex);
         draw_dot_aa(fb, x + 9.0f * s, y + 17.5f * s, 1.1f * s, hex);
         break;
+    case JETKVM_FD_ICON_ESPRESSO:
+        HL(4, 9, 17, 9); HL(17, 9, 15, 19); HL(15, 19, 6, 19); HL(6, 19, 4, 9);
+        draw_arc_aa(fb, x + 17.0f * s, y + 13.5f * s, 3.0f * s, sw, -90.0f, 180.0f, hex);
+        HL(3, 21, 18, 21);
+        HL(8, 6, 8, 3); HL(12, 6, 12, 3);
+        break;
+    case JETKVM_FD_ICON_HDMI:
+        HL(3, 7, 21, 7); HL(21, 7, 21, 14); HL(21, 14, 18, 17);
+        HL(18, 17, 6, 17); HL(6, 17, 3, 14); HL(3, 14, 3, 7);
+        HL(7, 12, 17, 12);
+        break;
+    case JETKVM_FD_ICON_USB:
+        HL(12, 20, 12, 4); HL(9, 7, 12, 4); HL(15, 7, 12, 4);
+        HL(12, 15, 6, 11); HL(6, 11, 6, 8);
+        HL(12, 13, 18, 9); HL(18, 9, 18, 7);
+        draw_dot_aa(fb, x + 12.0f * s, y + 20.0f * s, 2.0f * s, hex);
+        break;
+    case JETKVM_FD_ICON_ROUTER:
+        HL(3, 14, 21, 14); HL(21, 14, 21, 20); HL(21, 20, 3, 20); HL(3, 20, 3, 14);
+        HL(6, 14, 6, 7); HL(18, 14, 18, 7);
+        draw_dot_aa(fb, x + 7.0f * s, y + 17.0f * s, 1.2f * s, hex);
+        draw_dot_aa(fb, x + 11.0f * s, y + 17.0f * s, 1.2f * s, hex);
+        draw_arc_aa(fb, x + 12.0f * s, y + 10.0f * s, 5.0f * s, sw, -140.0f, 100.0f, hex);
+        break;
+    case JETKVM_FD_ICON_ALERT:
+        HL(12, 3, 22, 20); HL(22, 20, 2, 20); HL(2, 20, 12, 3);
+        HL(12, 9, 12, 14);
+        draw_dot_aa(fb, x + 12.0f * s, y + 17.2f * s, 1.3f * s, hex);
+        break;
     default:
         break;
     }
 #undef HL
+}
+
+void jetkvm_fd_vgrad(uint16_t *fb, int x, int y, int w, int h,
+                     uint32_t top_hex, uint32_t bot_hex)
+{
+    if (fb == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > W ? W : x + w;
+    int y1 = y + h > s_clip_h ? s_clip_h : y + h;
+    int r0 = (int)((top_hex >> 16) & 0xFFU), g0 = (int)((top_hex >> 8) & 0xFFU), b0 = (int)(top_hex & 0xFFU);
+    int r1 = (int)((bot_hex >> 16) & 0xFFU), g1 = (int)((bot_hex >> 8) & 0xFFU), b1 = (int)(bot_hex & 0xFFU);
+    int denom = h > 1 ? (h - 1) : 1;
+    for (int py = y0; py < y1; ++py) {
+        int dy = py - y;
+        uint8_t r = (uint8_t)(r0 + (r1 - r0) * dy / denom);
+        uint8_t g = (uint8_t)(g0 + (g1 - g0) * dy / denom);
+        uint8_t b = (uint8_t)(b0 + (b1 - b0) * dy / denom);
+        uint16_t px = pack_rgb565(r, g, b);
+        uint16_t *row = fb + py * W;
+        for (int px_x = x0; px_x < x1; ++px_x) {
+            row[px_x] = px;
+        }
+    }
+}
+
+void jetkvm_fd_stroke_rrect(uint16_t *fb, float x, float y, float w, float h,
+                            float r, float sw, uint32_t hex, float opa)
+{
+    if (fb == NULL || w <= 0.0f || h <= 0.0f || sw <= 0.0f) {
+        return;
+    }
+    if (r > w * 0.5f) r = w * 0.5f;
+    if (r > h * 0.5f) r = h * 0.5f;
+    draw_line_aa(fb, x + r, y, x + w - r, y, sw, hex, opa);
+    draw_line_aa(fb, x + r, y + h, x + w - r, y + h, sw, hex, opa);
+    draw_line_aa(fb, x, y + r, x, y + h - r, sw, hex, opa);
+    draw_line_aa(fb, x + w, y + r, x + w, y + h - r, sw, hex, opa);
+    if (r >= 1.5f) {
+        draw_arc_aa(fb, x + r, y + r, r, sw, 180.0f, 90.0f, hex);
+        draw_arc_aa(fb, x + w - r, y + r, r, sw, 270.0f, 90.0f, hex);
+        draw_arc_aa(fb, x + w - r, y + h - r, r, sw, 0.0f, 90.0f, hex);
+        draw_arc_aa(fb, x + r, y + h - r, r, sw, 90.0f, 90.0f, hex);
+    }
+}
+
+void jetkvm_fd_grid(uint16_t *fb, int x, int y, int w, int h, int step,
+                    uint32_t hex, float opa, bool dotted)
+{
+    if (fb == NULL || step <= 1) {
+        return;
+    }
+    uint8_t a = (uint8_t)(clampf_v(opa, 0.0f, 1.0f) * 255.0f + 0.5f);
+    int x1 = x + w > W ? W : x + w;
+    int y1 = y + h > s_clip_h ? s_clip_h : y + h;
+    if (dotted) {
+        for (int py = y; py < y1; py += step) {
+            if (py < 0) continue;
+            for (int px = x; px < x1; px += step) {
+                if (px >= 0) blend_px(fb, px, py, hex, a);
+            }
+        }
+        return;
+    }
+    for (int px = x; px < x1; px += step) {
+        if (px < 0) continue;
+        for (int py = y < 0 ? 0 : y; py < y1; ++py) {
+            blend_px(fb, px, py, hex, a);
+        }
+    }
+    for (int py = y; py < y1; py += step) {
+        if (py < 0) continue;
+        for (int px = x < 0 ? 0 : x; px < x1; ++px) {
+            blend_px(fb, px, py, hex, a);
+        }
+    }
+}
+
+void jetkvm_fd_blit_i8_rgb565(uint16_t *fb, int dx, int dy, int dw, int dh,
+                              const uint16_t *pal, const uint8_t *idx,
+                              int sw, int sh, bool circular)
+{
+    if (fb == NULL || pal == NULL || idx == NULL || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) {
+        return;
+    }
+    float cx = (float)dx + (float)dw * 0.5f;
+    float cy = (float)dy + (float)dh * 0.5f;
+    float rad2 = (float)(dw < dh ? dw : dh) * 0.5f;
+    rad2 *= rad2;
+    for (int y = 0; y < dh; ++y) {
+        int py = dy + y;
+        if (py < 0 || py >= s_clip_h) continue;
+        int sy_fp = (y * (sh - 1) * 256) / (dh > 1 ? (dh - 1) : 1);
+        int sy0 = sy_fp >> 8;
+        int sy1 = sy0 + 1 < sh ? sy0 + 1 : sy0;
+        int fy = sy_fp & 255;
+        uint16_t *row = fb + py * W;
+        for (int x = 0; x < dw; ++x) {
+            int px_x = dx + x;
+            if (px_x < 0 || px_x >= W) continue;
+            if (circular) {
+                float ddx = (float)px_x + 0.5f - cx;
+                float ddy = (float)py + 0.5f - cy;
+                if (ddx * ddx + ddy * ddy > rad2) continue;
+            }
+            int sx_fp = (x * (sw - 1) * 256) / (dw > 1 ? (dw - 1) : 1);
+            int sx0 = sx_fp >> 8;
+            int sx1 = sx0 + 1 < sw ? sx0 + 1 : sx0;
+            int fx = sx_fp & 255;
+
+            uint16_t c00 = pal[idx[sy0 * sw + sx0]];
+            uint16_t c10 = pal[idx[sy0 * sw + sx1]];
+            uint16_t c01 = pal[idx[sy1 * sw + sx0]];
+            uint16_t c11 = pal[idx[sy1 * sw + sx1]];
+
+            int w00 = (256 - fx) * (256 - fy);
+            int w10 = fx * (256 - fy);
+            int w01 = (256 - fx) * fy;
+            int w11 = fx * fy;
+
+            unsigned r = (unsigned)((((c00 >> 11) & 31) * w00 + ((c10 >> 11) & 31) * w10 +
+                                     ((c01 >> 11) & 31) * w01 + ((c11 >> 11) & 31) * w11) >> 16);
+            unsigned g = (unsigned)((((c00 >> 5) & 63) * w00 + ((c10 >> 5) & 63) * w10 +
+                                     ((c01 >> 5) & 63) * w01 + ((c11 >> 5) & 63) * w11) >> 16);
+            unsigned b = (unsigned)(((c00 & 31) * w00 + (c10 & 31) * w10 +
+                                     (c01 & 31) * w01 + (c11 & 31) * w11) >> 16);
+            row[px_x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+}
+
+void jetkvm_fd_apply_contrast(uint16_t *fb, int y_start, uint8_t contrast_mode)
+{
+    if (fb == NULL || contrast_mode == 0U || y_start < 0 || y_start >= H) {
+        return;
+    }
+    int start_px = y_start * W;
+    int total_px = (H - y_start) * W;
+    for (int i = 0; i < total_px; ++i) {
+        uint16_t px = fb[start_px + i];
+        unsigned r = (px >> 11U) & 0x1FU;
+        unsigned g = (px >> 5U) & 0x3FU;
+        unsigned b = px & 0x1FU;
+        if (contrast_mode == 1U) {
+            r = r < 6U ? (r >> 1U) : (r + ((r * 7U) >> 5U));
+            g = g < 12U ? (g >> 1U) : (g + ((g * 7U) >> 5U));
+            b = b < 6U ? (b >> 1U) : (b + ((b * 7U) >> 5U));
+            if (r > 31U) r = 31U;
+            if (g > 63U) g = 63U;
+            if (b > 31U) b = 31U;
+        } else if (contrast_mode == 2U) {
+            r = (r * 5U) >> 3U;
+            g = (g * 4U) >> 3U;
+            b = (b * 3U) >> 3U;
+        }
+        fb[start_px + i] = (uint16_t)((r << 11U) | (g << 5U) | b);
+    }
 }
 
 static const char *face_short_header(const jetkvm_screen_mac_telemetry_t *t)
@@ -1715,6 +1941,145 @@ static void apply_fb_contrast(uint16_t *fb_rgb565, int total_px, uint8_t mode)
     }
 }
 
+static uint32_t port_state_col(int8_t st)
+{
+    return st > 0 ? COL_BAR_OK : (st == 0 ? COL_BAR_NO : COL_BAR_UNK);
+}
+
+void jetkvm_screen_port_bar_render_styled(uint16_t *fb_rgb565, int fb_height,
+                                          uint8_t style, int8_t hdmi_state,
+                                          int8_t usb_state, int16_t sessions,
+                                          uint8_t link_issue, uint8_t contrast_mode,
+                                          uint32_t age_sec)
+{
+    if (fb_rgb565 == NULL || fb_height < BAR_H) {
+        return;
+    }
+    if (style == 0U) {
+        jetkvm_screen_port_bar_render(fb_rgb565, fb_height, hdmi_state, usb_state,
+                                      sessions, link_issue);
+        if (contrast_mode != 0U) {
+            int saved_h = s_clip_h;
+            s_clip_h = BAR_H;
+            jetkvm_fd_apply_contrast(fb_rgb565, 0, contrast_mode);
+            s_clip_h = saved_h;
+        }
+        return;
+    }
+
+    int prev_h = s_clip_h;
+    s_clip_h = fb_height;
+    uint16_t bg = hex_rgb565(COL_BAR_BG);
+    uint16_t rule = hex_rgb565(COL_BAR_RULE);
+    for (int y = 0; y < BAR_H - 1; ++y) {
+        uint16_t *row = fb_rgb565 + y * W;
+        for (int x = 0; x < W; ++x) {
+            row[x] = bg;
+        }
+    }
+    uint16_t *rule_row = fb_rgb565 + (BAR_H - 1) * W;
+    for (int x = 0; x < W; ++x) {
+        rule_row[x] = rule;
+    }
+
+    uint32_t h_col = port_state_col(hdmi_state);
+    uint32_t u_col = port_state_col(usb_state);
+    uint32_t s_col = sessions < 0 ? COL_BAR_UNK : (sessions > 0 ? COL_BAR_BUSY : COL_BAR_LBL);
+    char sess_buf[12];
+    if (sessions < 0) (void)snprintf(sess_buf, sizeof(sess_buf), "?");
+    else if (sessions > 99) (void)snprintf(sess_buf, sizeof(sess_buf), "99");
+    else (void)snprintf(sess_buf, sizeof(sess_buf), "%d", (int)sessions);
+
+    if (style == 1U) {
+        fill_rrect(fb_rgb565, 10.0f, 6.0f, 52.0f, 23.0f, 6.0f, 0x161b26U, 1.0f);
+        jetkvm_fd_icon(fb_rgb565, JETKVM_FD_ICON_HDMI, 15.0f, 9.0f, 17.0f, h_col, 2.2f);
+        draw_port_glyph(fb_rgb565, hdmi_state, 39.0f, 10.0f, 15.0f);
+
+        fill_rrect(fb_rgb565, 68.0f, 6.0f, 52.0f, 23.0f, 6.0f, 0x161b26U, 1.0f);
+        jetkvm_fd_icon(fb_rgb565, JETKVM_FD_ICON_USB, 73.0f, 9.0f, 17.0f, u_col, 2.2f);
+        draw_port_glyph(fb_rgb565, usb_state, 97.0f, 10.0f, 15.0f);
+
+        fill_rrect(fb_rgb565, 128.0f, 6.0f, 56.0f, 23.0f, 6.0f, 0x161b26U, 1.0f);
+        draw_user_glyph(fb_rgb565, 134.0f, 9.0f, 17.0f, s_col);
+        draw_text_lv(fb_rgb565, &ui_font_font_book16, 156, 23, sess_buf, s_col, 0, 0);
+
+        uint32_t net_c = link_issue == JETKVM_LINK_ISSUE_OFFLINE ? COL_BAR_NO :
+                         link_issue == JETKVM_LINK_ISSUE_STALE ? COL_BAR_UNK : COL_BAR_OK;
+        fill_rrect(fb_rgb565, 190.0f, 6.0f, 40.0f, 23.0f, 6.0f, 0x161b26U, 1.0f);
+        if (link_issue == JETKVM_LINK_ISSUE_STALE) {
+            draw_clock_glyph(fb_rgb565, 201.0f, 9.0f, 17.0f, net_c);
+        } else if (link_issue == JETKVM_LINK_ISSUE_OFFLINE) {
+            draw_wifioff_glyph(fb_rgb565, 201.0f, 9.0f, 17.0f, net_c);
+        } else {
+            draw_dot_aa(fb_rgb565, 210.0f, 17.5f, 5.0f, net_c);
+        }
+    } else if (style == 2U) {
+        const char *msg = "ALL LINKS OK";
+        uint32_t col = COL_BAR_OK;
+        uint32_t pill = 0x0f251bU;
+        if (link_issue == JETKVM_LINK_ISSUE_OFFLINE) {
+            msg = "TELEMETRY OFFLINE";
+            col = COL_BAR_NO;
+            pill = 0x2c1117U;
+        } else if (hdmi_state == 0 && usb_state == 0) {
+            msg = "NO HDMI  USB OFF";
+            col = COL_BAR_NO;
+            pill = 0x2c1117U;
+        } else if (hdmi_state == 0) {
+            msg = "NO HDMI SIGNAL";
+            col = 0xfbbf24U;
+            pill = 0x2b200cU;
+        } else if (usb_state == 0) {
+            msg = "USB NOT CONFIGURED";
+            col = 0xfbbf24U;
+            pill = 0x2b200cU;
+        } else if (link_issue == JETKVM_LINK_ISSUE_STALE) {
+            msg = "DATA STALE";
+            col = 0xfbbf24U;
+            pill = 0x2b200cU;
+        } else if (sessions > 0) {
+            msg = sessions == 1 ? "1 VIEWER ACTIVE" : "VIEWERS ACTIVE";
+            col = COL_BAR_BUSY;
+            pill = 0x122238U;
+        } else if (hdmi_state < 0 || usb_state < 0) {
+            msg = "PORTS UNKNOWN";
+            col = COL_BAR_UNK;
+            pill = 0x222630U;
+        }
+        fill_rrect(fb_rgb565, 10.0f, 5.0f, 220.0f, 25.0f, 7.0f, pill, 1.0f);
+        draw_dot_aa(fb_rgb565, 22.0f, 17.5f, 4.0f, col);
+        char fitted[28];
+        jetkvm_fd_fit_text(&ui_font_font_book16, msg, 0, 184, fitted, sizeof(fitted));
+        draw_text_lv(fb_rgb565, &ui_font_font_book16, 33, 23, fitted, col, 0, 0);
+    } else {
+        draw_dot_aa(fb_rgb565, 14.0f, 17.5f, 3.5f, h_col);
+        draw_text_lv(fb_rgb565, &ui_font_font_book16, 22, 23,
+                     hdmi_state > 0 ? "HDMI" : (hdmi_state == 0 ? "NO VID" : "VID?"),
+                     h_col, 0, 0);
+        draw_dot_aa(fb_rgb565, 84.0f, 17.5f, 3.5f, u_col);
+        draw_text_lv(fb_rgb565, &ui_font_font_book16, 92, 23,
+                     usb_state > 0 ? "HID" : (usb_state == 0 ? "USB-" : "USB?"),
+                     u_col, 0, 0);
+        char right_s[36];
+        if (link_issue == JETKVM_LINK_ISSUE_OFFLINE) {
+            (void)snprintf(right_s, sizeof(right_s), "OFF  %sv", sess_buf);
+        } else if (link_issue == JETKVM_LINK_ISSUE_STALE) {
+            (void)snprintf(right_s, sizeof(right_s), "%lus  %sv",
+                           (unsigned long)(age_sec > 999U ? 999U : age_sec), sess_buf);
+        } else {
+            (void)snprintf(right_s, sizeof(right_s), "LIVE %sv", sess_buf);
+        }
+        uint32_t rc = link_issue == JETKVM_LINK_ISSUE_OFFLINE ? COL_BAR_NO :
+                      link_issue == JETKVM_LINK_ISSUE_STALE ? COL_BAR_UNK : s_col;
+        draw_text_lv(fb_rgb565, &ui_font_font_book16, 229, 23, right_s, rc, 2, -1);
+    }
+    if (contrast_mode != 0U) {
+        s_clip_h = BAR_H;
+        jetkvm_fd_apply_contrast(fb_rgb565, 0, contrast_mode);
+    }
+    s_clip_h = prev_h;
+}
+
 void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
                                    const jetkvm_screen_mac_telemetry_t *t)
 {
@@ -1723,7 +2088,33 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
     }
     s_clip_h = H;
     s_trace_peak_mode = (t->trace_scale_mode == 1U);
-    if (jetkvm_is_bambu_face(t->layout) || jetkvm_is_unraid_face(t->layout)) {
+
+    int8_t hdmi_s = t->port_status_set ? t->hdmi_state : -1;
+    int8_t usb_s = t->port_status_set ? t->usb_state : -1;
+    int16_t sess = t->port_status_set ? t->sessions : -1;
+    uint8_t issue = t->link_issue;
+    if (issue == JETKVM_LINK_ISSUE_NONE && t->missing) {
+        issue = JETKVM_LINK_ISSUE_OFFLINE;
+    }
+    bool show_port_bar = true;
+    if (t->port_bar_mode == 2U) {
+        show_port_bar = false;
+    } else if (t->port_bar_mode == 1U) {
+        show_port_bar = (issue != JETKVM_LINK_ISSUE_NONE) ||
+                        (hdmi_s == 0) || (usb_s == 0) || (sess > 0);
+    }
+
+    bool used_modern_renderer = false;
+    if (t->theme_id >= 2U && t->theme_id <= 7U) {
+        jetkvm_screen_themed_face_render(fb_rgb565, t, show_port_bar);
+        used_modern_renderer = true;
+    } else if (jetkvm_is_meticulous_face(t->layout)) {
+        jetkvm_screen_meticulous_render(fb_rgb565, t, show_port_bar);
+        used_modern_renderer = true;
+    } else if (jetkvm_is_network_face(t->layout)) {
+        jetkvm_screen_network_face_render(fb_rgb565, t, show_port_bar);
+        used_modern_renderer = true;
+    } else if (jetkvm_is_bambu_face(t->layout) || jetkvm_is_unraid_face(t->layout)) {
         jetkvm_screen_homelab_face_render(fb_rgb565, t);
     } else {
         float h_cpu[JETKVM_MAC_HIST_LEN];
@@ -1761,23 +2152,11 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
     }
     s_trace_peak_mode = false;
 
-    int8_t hdmi_s = t->port_status_set ? t->hdmi_state : -1;
-    int8_t usb_s = t->port_status_set ? t->usb_state : -1;
-    int16_t sess = t->port_status_set ? t->sessions : -1;
-    uint8_t issue = t->link_issue;
-    if (issue == JETKVM_LINK_ISSUE_NONE && t->missing) {
-        issue = JETKVM_LINK_ISSUE_OFFLINE;
-    }
-    bool show_port_bar = true;
-    if (t->port_bar_mode == 2U) {
-        show_port_bar = false;
-    } else if (t->port_bar_mode == 1U) {
-        show_port_bar = (issue != JETKVM_LINK_ISSUE_NONE) ||
-                        (hdmi_s == 0) || (usb_s == 0) || (sess > 0);
-    }
     if (show_port_bar) {
-        jetkvm_screen_port_bar_render(fb_rgb565, H, hdmi_s, usb_s, sess, issue);
-    } else {
+        jetkvm_screen_port_bar_render_styled(fb_rgb565, H, t->port_bar_style,
+                                             hdmi_s, usb_s, sess, issue,
+                                             t->contrast_mode, t->age_sec);
+    } else if (!used_modern_renderer) {
         render_minimal_top_bar(fb_rgb565, t, issue);
     }
     apply_fb_contrast(fb_rgb565, W * H, t->contrast_mode);

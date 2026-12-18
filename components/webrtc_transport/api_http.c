@@ -1313,11 +1313,14 @@ static uint32_t parse_hex_color_u32(const char *s, uint32_t fallback)
 
 static uint16_t clamp_tenths_u16(double v)
 {
-    if (v <= 0.0) {
+    if (!(v > 0.0)) {
         return 0U;
     }
     double t10 = v * 10.0 + 0.5;
-    return (uint16_t)(t10 > 65000.0 ? 65000.0 : t10);
+    if (!(t10 < 65000.0)) {
+        return 65000U;
+    }
+    return (uint16_t)t10;
 }
 
 static size_t json_array_count_bounded(const cJSON *arr, size_t max_items)
@@ -1340,7 +1343,7 @@ static void fill_u16_positive_series(const cJSON *arr, uint16_t *dst,
     for (size_t i = 0U; i < count; ++i) {
         if (el != NULL) {
             dst[i] = (cJSON_IsNumber(el) && el->valueint > 0) ?
-                         (uint16_t)el->valueint :
+                         (uint16_t)(el->valueint > 65535 ? 65535 : el->valueint) :
                          fallback;
             el = el->next;
         } else {
@@ -1957,6 +1960,181 @@ static void maybe_record_display_card_audit(
     api_wake_audit_flusher(false);
 }
 
+static uint8_t parse_metic_state_str(const char *s)
+{
+    if (s == NULL) return JETKVM_METIC_STATE_OFFLINE;
+    if (strcmp(s, "idle") == 0) return JETKVM_METIC_STATE_IDLE;
+    if (strcmp(s, "heating") == 0) return JETKVM_METIC_STATE_HEATING;
+    if (strcmp(s, "ready") == 0) return JETKVM_METIC_STATE_READY;
+    if (strcmp(s, "preinfusion") == 0) return JETKVM_METIC_STATE_PREINFUSION;
+    if (strcmp(s, "brewing") == 0) return JETKVM_METIC_STATE_BREWING;
+    if (strcmp(s, "finishing") == 0) return JETKVM_METIC_STATE_FINISHING;
+    if (strcmp(s, "complete") == 0) return JETKVM_METIC_STATE_COMPLETE;
+    if (strcmp(s, "purging") == 0) return JETKVM_METIC_STATE_PURGING;
+    if (strcmp(s, "error") == 0) return JETKVM_METIC_STATE_ERROR;
+    return JETKVM_METIC_STATE_OFFLINE;
+}
+
+static void parse_network_telemetry(const cJSON *src, jetkvm_network_telemetry_t *net,
+                                    uint16_t *present_mask)
+{
+    const cJSON *on_it = cJSON_GetObjectItemCaseSensitive(src, "online");
+    if (cJSON_IsBool(on_it)) {
+        net->online = cJSON_IsTrue(on_it);
+        *present_mask |= JETKVM_TELEM_NET_LINK;
+    } else {
+        net->online = true;
+    }
+    const cJSON *wan_it = cJSON_GetObjectItemCaseSensitive(src, "wan_up");
+    net->wan_up = cJSON_IsBool(wan_it) ? cJSON_IsTrue(wan_it) : net->online;
+    const cJSON *deg_it = cJSON_GetObjectItemCaseSensitive(src, "degraded");
+    net->degraded = cJSON_IsBool(deg_it) && cJSON_IsTrue(deg_it);
+    const cJSON *hp = cJSON_GetObjectItemCaseSensitive(src, "health_pct");
+    if (cJSON_IsNumber(hp)) {
+        net->health_pct = (uint8_t)(hp->valueint < 0 ? 0 : (hp->valueint > 100 ? 100 : hp->valueint));
+        *present_mask |= JETKVM_TELEM_NET_LINK;
+    }
+    const cJSON *dn = cJSON_GetObjectItemCaseSensitive(src, "down_mbps");
+    if (cJSON_IsNumber(dn)) {
+        net->down_mbps_tenths = clamp_tenths_u16(dn->valuedouble);
+        *present_mask |= JETKVM_TELEM_NET_TRAFFIC;
+    }
+    const cJSON *up = cJSON_GetObjectItemCaseSensitive(src, "up_mbps");
+    if (cJSON_IsNumber(up)) {
+        net->up_mbps_tenths = clamp_tenths_u16(up->valuedouble);
+        *present_mask |= JETKVM_TELEM_NET_TRAFFIC;
+    }
+    const cJSON *lat = cJSON_GetObjectItemCaseSensitive(src, "latency_ms");
+    if (cJSON_IsNumber(lat)) {
+        net->latency_tenths = clamp_tenths_u16(lat->valuedouble);
+        *present_mask |= JETKVM_TELEM_NET_LINK;
+    }
+    const cJSON *loss = cJSON_GetObjectItemCaseSensitive(src, "packet_loss_pct");
+    if (cJSON_IsNumber(loss) && loss->valuedouble >= 0.0) {
+        double v = loss->valuedouble * 100.0;
+        net->loss_hundredths = (uint16_t)(v > 10000.0 ? 10000U : (unsigned)(v + 0.5));
+    }
+    const cJSON *ct = cJSON_GetObjectItemCaseSensitive(src, "clients_total");
+    if (cJSON_IsNumber(ct) && ct->valueint >= 0) {
+        net->clients_total = (uint16_t)(ct->valueint > 9999 ? 9999 : ct->valueint);
+        *present_mask |= JETKVM_TELEM_NET_WIFI;
+    }
+    const cJSON *c2 = cJSON_GetObjectItemCaseSensitive(src, "clients_2g");
+    if (cJSON_IsNumber(c2) && c2->valueint >= 0) net->clients_2g = (uint16_t)(c2->valueint > 9999 ? 9999 : c2->valueint);
+    const cJSON *c5 = cJSON_GetObjectItemCaseSensitive(src, "clients_5g");
+    if (cJSON_IsNumber(c5) && c5->valueint >= 0) net->clients_5g = (uint16_t)(c5->valueint > 9999 ? 9999 : c5->valueint);
+    const cJSON *c6 = cJSON_GetObjectItemCaseSensitive(src, "clients_6g");
+    if (cJSON_IsNumber(c6) && c6->valueint >= 0) net->clients_6g = (uint16_t)(c6->valueint > 9999 ? 9999 : c6->valueint);
+    const cJSON *apo = cJSON_GetObjectItemCaseSensitive(src, "aps_online");
+    if (cJSON_IsNumber(apo) && apo->valueint >= 0) net->aps_online = (uint8_t)(apo->valueint > 255 ? 255 : apo->valueint);
+    const cJSON *apt = cJSON_GetObjectItemCaseSensitive(src, "aps_total");
+    if (cJSON_IsNumber(apt) && apt->valueint >= 0) net->aps_total = (uint8_t)(apt->valueint > 255 ? 255 : apt->valueint);
+    copy_json_str(src, "gateway", net->gateway, sizeof(net->gateway));
+    copy_json_str(src, "isp", net->isp, sizeof(net->isp));
+
+    const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
+    if (cJSON_IsObject(hist)) {
+        const cJSON *hd = cJSON_GetObjectItemCaseSensitive(hist, "down");
+        const cJSON *hu = cJSON_GetObjectItemCaseSensitive(hist, "up");
+        const cJSON *hl = cJSON_GetObjectItemCaseSensitive(hist, "latency");
+        size_t n = json_array_count_bounded(hd, JETKVM_MAC_HIST_LEN);
+        net->hist_count = (uint8_t)n;
+        fill_tenths_series(hd, net->hist_down_tenths, n, 0U);
+        fill_tenths_series(hu, net->hist_up_tenths, n, 0U);
+        fill_tenths_series(hl, net->hist_latency_tenths, n, 0U);
+    }
+}
+
+static void parse_meticulous_telemetry(const cJSON *src, jetkvm_meticulous_telemetry_t *m,
+                                       uint16_t *present_mask)
+{
+    const cJSON *st = cJSON_GetObjectItemCaseSensitive(src, "state");
+    if (cJSON_IsString(st) && st->valuestring != NULL) {
+        m->state = parse_metic_state_str(st->valuestring);
+        *present_mask |= JETKVM_TELEM_METIC_STATE;
+    }
+    const cJSON *cov = cJSON_GetObjectItemCaseSensitive(src, "cover_id");
+    if (cJSON_IsString(cov) && cov->valuestring != NULL) {
+        if (strcmp(cov->valuestring, "bloom") == 0) m->cover_id = 1U;
+        else if (strcmp(cov->valuestring, "crema") == 0) m->cover_id = 2U;
+        else m->cover_id = 0U;
+    } else if (cJSON_IsNumber(cov) && cov->valueint >= 0 && cov->valueint <= 2) {
+        m->cover_id = (uint8_t)cov->valueint;
+    }
+    const cJSON *rc = cJSON_GetObjectItemCaseSensitive(src, "ready_confirmed");
+    m->ready_confirmed = cJSON_IsBool(rc) && cJSON_IsTrue(rc);
+    const cJSON *tr = cJSON_GetObjectItemCaseSensitive(src, "target_reached");
+    m->target_reached = cJSON_IsBool(tr) && cJSON_IsTrue(tr);
+    const cJSON *sc = cJSON_GetObjectItemCaseSensitive(src, "shot_confirmed");
+    m->shot_confirmed = cJSON_IsBool(sc) && cJSON_IsTrue(sc);
+    const cJSON *sim = cJSON_GetObjectItemCaseSensitive(src, "simulating");
+    m->simulating = cJSON_IsBool(sim) && cJSON_IsTrue(sim);
+
+    const cJSON *wt = cJSON_GetObjectItemCaseSensitive(src, "water_temp_c");
+    if (cJSON_IsNumber(wt)) {
+        m->water_temp_tenths = clamp_tenths_u16(wt->valuedouble);
+        *present_mask |= JETKVM_TELEM_METIC_TEMPS;
+    }
+    const cJSON *tt = cJSON_GetObjectItemCaseSensitive(src, "target_temp_c");
+    if (cJSON_IsNumber(tt)) m->target_temp_tenths = clamp_tenths_u16(tt->valuedouble);
+    const cJSON *eta = cJSON_GetObjectItemCaseSensitive(src, "heat_eta_sec");
+    if (cJSON_IsNumber(eta) && eta->valueint >= 0) {
+        m->heat_eta_sec = (uint16_t)(eta->valueint > 65535 ? 65535 : eta->valueint);
+    }
+    const cJSON *dose = cJSON_GetObjectItemCaseSensitive(src, "dose_g");
+    if (cJSON_IsNumber(dose)) m->dose_tenths = clamp_tenths_u16(dose->valuedouble);
+    const cJSON *ty = cJSON_GetObjectItemCaseSensitive(src, "target_yield_g");
+    if (cJSON_IsNumber(ty)) m->target_yield_tenths = clamp_tenths_u16(ty->valuedouble);
+    const cJSON *w = cJSON_GetObjectItemCaseSensitive(src, "weight_g");
+    if (cJSON_IsNumber(w)) {
+        m->weight_tenths = clamp_tenths_u16(w->valuedouble);
+        *present_mask |= JETKVM_TELEM_METIC_SHOT;
+    }
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(src, "pressure_bar");
+    if (cJSON_IsNumber(p)) {
+        m->pressure_tenths = clamp_tenths_u16(p->valuedouble);
+        *present_mask |= JETKVM_TELEM_METIC_SHOT;
+    }
+    const cJSON *f = cJSON_GetObjectItemCaseSensitive(src, "flow_ml_s");
+    if (cJSON_IsNumber(f)) m->flow_tenths = clamp_tenths_u16(f->valuedouble);
+    const cJSON *el = cJSON_GetObjectItemCaseSensitive(src, "elapsed_sec");
+    if (cJSON_IsNumber(el)) m->elapsed_tenths = clamp_tenths_u16(el->valuedouble);
+    const cJSON *rat = cJSON_GetObjectItemCaseSensitive(src, "ratio");
+    if (cJSON_IsNumber(rat)) m->ratio_tenths = clamp_tenths_u16(rat->valuedouble);
+
+    copy_json_str(src, "profile", m->profile, sizeof(m->profile));
+    if (m->profile[0] != '\0') *present_mask |= JETKVM_TELEM_METIC_PROFILE;
+    copy_json_str(src, "stage", m->stage, sizeof(m->stage));
+    copy_json_str(src, "error", m->error_msg, sizeof(m->error_msg));
+
+    const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
+    if (cJSON_IsObject(hist)) {
+        const cJSON *hp = cJSON_GetObjectItemCaseSensitive(hist, "pressure");
+        const cJSON *hf = cJSON_GetObjectItemCaseSensitive(hist, "flow");
+        const cJSON *hw = cJSON_GetObjectItemCaseSensitive(hist, "weight");
+        size_t n = json_array_count_bounded(hp, JETKVM_MAC_HIST_LEN);
+        if (n == 0U) n = json_array_count_bounded(hw, JETKVM_MAC_HIST_LEN);
+        m->hist_count = (uint8_t)n;
+        const cJSON *it = cJSON_IsArray(hp) ? hp->child : NULL;
+        for (size_t i = 0U; i < n; ++i) {
+            if (it != NULL && cJSON_IsNumber(it)) {
+                uint16_t v = clamp_tenths_u16(it->valuedouble);
+                m->hist_pressure[i] = (uint8_t)(v > 120U ? 120U : v);
+            }
+            if (it != NULL) it = it->next;
+        }
+        it = cJSON_IsArray(hf) ? hf->child : NULL;
+        for (size_t i = 0U; i < n; ++i) {
+            if (it != NULL && cJSON_IsNumber(it)) {
+                uint16_t v = clamp_tenths_u16(it->valuedouble);
+                m->hist_flow[i] = (uint8_t)(v > 120U ? 120U : v);
+            }
+            if (it != NULL) it = it->next;
+        }
+        fill_tenths_series(hw, m->hist_weight_tenths, n, 0U);
+    }
+}
+
 static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
 {
     size_t pos = 0U;
@@ -1965,13 +2143,15 @@ static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
         return;
     }
     buf[pos++] = '[';
-    const struct { uint8_t bit; const char *name; } entries[3] = {
+    const struct { uint8_t bit; const char *name; } entries[5] = {
         { JETKVM_DECK_FAMILY_BIT_UNRAID, "\"unraid\"" },
         { JETKVM_DECK_FAMILY_BIT_MAC, "\"mac\"" },
         { JETKVM_DECK_FAMILY_BIT_BAMBU, "\"bambu\"" },
+        { JETKVM_DECK_FAMILY_BIT_NETWORK, "\"network\"" },
+        { JETKVM_DECK_FAMILY_BIT_METICULOUS, "\"meticulous\"" },
     };
     bool first = true;
-    for (size_t i = 0U; i < 3U; ++i) {
+    for (size_t i = 0U; i < 5U; ++i) {
         if ((fmask & entries[i].bit) == 0U) {
             continue;
         }
@@ -2314,6 +2494,10 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
             parse_bambu_telemetry(src, &mt->bambu, &mt->present_mask);
         } else if (jetkvm_is_unraid_face(mac_layout)) {
             parse_unraid_telemetry(src, &mt->unraid, &mt->present_mask);
+        } else if (jetkvm_is_network_face(mac_layout)) {
+            parse_network_telemetry(src, &mt->net, &mt->present_mask);
+        } else if (jetkvm_is_meticulous_face(mac_layout)) {
+            parse_meticulous_telemetry(src, &mt->meticulous, &mt->present_mask);
         } else {
             const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(src, "cpu");
             if (cJSON_IsNumber(cpu_it)) {
@@ -2418,19 +2602,20 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         if (active_name == NULL || active_name[0] == '\0') {
             active_name = "pulse";
         }
-        char fams_json[40];
+        char fams_json[72];
         format_deck_families_json(deck_snap.family_mask, fams_json,
                                   sizeof(fams_json));
         int64_t manual_age = deck_snap.manual_age_sec == UINT32_MAX ?
                                  -1 :
                                  (int64_t)deck_snap.manual_age_sec;
-        char ok_mac[320];
+        char ok_mac[384];
         int ok_len = snprintf(
             ok_mac, sizeof(ok_mac),
             "{\"ok\":true,\"view\":\"%s\",\"layout\":\"%s\",\"activeView\":\"%s\","
-            "\"deckRevision\":%" PRIu32 ",\"customized\":%s,\"enabledFamilies\":%s,"
-            "\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
+            "\"activeTheme\":\"%s\",\"deckRevision\":%" PRIu32 ",\"customized\":%s,"
+            "\"enabledFamilies\":%s,\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
             view_kind, active_name, jetkvm_deck_view_slug(active_v),
+            jetkvm_deck_theme_slug(deck_snap.active_theme),
             deck_snap.revision, deck_snap.customized ? "true" : "false", fams_json,
             deck_snap.auto_switch ? "true" : "false", manual_age);
         if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
@@ -2539,20 +2724,21 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
                            (deck_snap.active_slot < deck_snap.count ?
                                 deck_snap.order[deck_snap.active_slot] :
                                 JETKVM_DECK_VIEW_DESK_CARD);
-    char fams_json[40];
+    char fams_json[72];
     format_deck_families_json(deck_snap.family_mask, fams_json,
                               sizeof(fams_json));
     int64_t manual_age = deck_snap.manual_age_sec == UINT32_MAX ?
                              -1 :
                              (int64_t)deck_snap.manual_age_sec;
-    char ok_json[288];
+    char ok_json[352];
     int ok_len = snprintf(
         ok_json, sizeof(ok_json),
         "{\"ok\":true,\"view\":\"desk_hub\",\"activeView\":\"%s\","
-        "\"deckRevision\":%" PRIu32 ",\"customized\":%s,\"enabledFamilies\":%s,"
-        "\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
-        jetkvm_deck_view_slug(active_v), deck_snap.revision,
-        deck_snap.customized ? "true" : "false", fams_json,
+        "\"activeTheme\":\"%s\",\"deckRevision\":%" PRIu32 ",\"customized\":%s,"
+        "\"enabledFamilies\":%s,\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
+        jetkvm_deck_view_slug(active_v),
+        jetkvm_deck_theme_slug(deck_snap.active_theme),
+        deck_snap.revision, deck_snap.customized ? "true" : "false", fams_json,
         deck_snap.auto_switch ? "true" : "false", manual_age);
     if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_json)) {
         ok_len = (int)strlen(ok_json);
