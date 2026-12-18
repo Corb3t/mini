@@ -22,6 +22,12 @@ extern "C" {
 bool webrtc_activity_is_internal_daemon_actor(const char *agent,
                                               const char *token_name,
                                               const char *ua);
+bool webrtc_activity_can_suppress_daemon_audit(const char *agent,
+                                               const char *token_name,
+                                               const char *ua,
+                                               const char *token_client);
+bool webrtc_activity_is_readonly_daemon_tool(const char *tool,
+                                             const char *target);
 void webrtc_activity_note_kvm_interaction(uint64_t now_ms);
 void webrtc_activity_kvm_call_enter(void);
 void webrtc_activity_kvm_call_exit(void);

@@ -43,6 +43,7 @@ typedef struct {
     uint32_t resp_bytes;
     uint16_t audit_status;
     bool audit_is_input;
+    bool suppress_daemon_audit;
     char audit_kind[12];
     char audit_outcome[10];
     char audit_tool[32];

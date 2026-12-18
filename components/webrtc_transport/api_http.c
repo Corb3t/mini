@@ -805,11 +805,63 @@ static void report_input_activity(const api_call_t *call, const char *method,
 
 static bool reply_has_result(const char *reply, size_t size)
 {
-    cJSON *parsed = cJSON_ParseWithLength(reply, size);
-    bool result = parsed &&
-        cJSON_GetObjectItemCaseSensitive(parsed, "result") != NULL;
-    cJSON_Delete(parsed);
-    return result;
+    if (reply == NULL || size < 10U) {
+        return false;
+    }
+    const char *p = reply;
+    const char *end = reply + size;
+    int depth = 0;
+    bool expect_key = false;
+    while (p < end) {
+        char c = *p;
+        if (c == '{' || c == '[') {
+            ++depth;
+            if (depth == 1 && c == '{') {
+                expect_key = true;
+            }
+            ++p;
+        } else if (c == '}' || c == ']') {
+            --depth;
+            expect_key = false;
+            ++p;
+        } else if (c == ',') {
+            if (depth == 1) {
+                expect_key = true;
+            }
+            ++p;
+        } else if (c == '"') {
+            const char *s = p + 1;
+            ++p;
+            while (p < end && *p != '"') {
+                if (*p == '\\' && p + 1 < end) {
+                    p += 2;
+                } else {
+                    ++p;
+                }
+            }
+            if (p >= end) {
+                return false;
+            }
+            size_t slen = (size_t)(p - s);
+            ++p;
+            if (depth == 1 && expect_key) {
+                expect_key = false;
+                while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' ||
+                                   *p == '\n')) {
+                    ++p;
+                }
+                if (p < end && *p == ':') {
+                    ++p;
+                    if (slen == 6U && memcmp(s, "result", 6U) == 0) {
+                        return true;
+                    }
+                }
+            }
+        } else {
+            ++p;
+        }
+    }
+    return false;
 }
 
 static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
@@ -872,11 +924,20 @@ static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
         (void)httpd_resp_send(job->req, reply, (ssize_t)reply_size);
         api_add_resp_bytes(call, reply_size);
         call->audit_status = (uint16_t)call->rpc_status;
-        if (jetkvm_api_method_is_input(method->valuestring) &&
-            reply_has_result(reply, reply_size)) {
+        bool is_input = jetkvm_api_method_is_input(method->valuestring);
+        if (is_input && reply_has_result(reply, reply_size)) {
             report_input_activity(
                 call, method->valuestring,
                 cJSON_GetObjectItemCaseSensitive(request, "params"));
+        } else if (bg_daemon && !interactive && !is_input &&
+                   call->rpc_status == 200 &&
+                   webrtc_activity_can_suppress_daemon_audit(
+                       call->header_agent, call->identity.name,
+                       call->header_ua, call->identity.client) &&
+                   webrtc_activity_is_readonly_daemon_tool(method->valuestring,
+                                                           rpc_tgt) &&
+                   reply_has_result(reply, reply_size)) {
+            call->suppress_daemon_audit = true;
         }
     } else {
         ESP_LOGW(TAG, "no reply to %s of token %s", method->valuestring,
@@ -893,7 +954,8 @@ static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
     cJSON_Delete(request);
 }
 
-static void run_screenshot(const api_job_t *job, api_call_t *call)
+static void run_screenshot(const api_job_t *job, api_call_t *call,
+                           bool bg_daemon)
 {
     jetkvm_video_screenshot_request_t request = { 0 };
     jetkvm_video_screenshot_t screenshot = { 0 };
@@ -933,9 +995,21 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
     } else {
         reason = api_screenshot(&request, &screenshot);
     }
+    bool can_suppress =
+        bg_daemon && !job->has_region &&
+        webrtc_activity_can_suppress_daemon_audit(
+            call->header_agent, call->identity.name, call->header_ua,
+            call->identity.client);
     if (reason) {
-        ESP_LOGW(TAG, "no screenshot for token %s: %s", call->identity.name,
-                 reason);
+        bool routine_no_signal =
+            can_suppress &&
+            strcmp(reason, "the connected computer sends no picture") == 0;
+        if (!routine_no_signal) {
+            ESP_LOGW(TAG, "no screenshot for token %s: %s",
+                     call->identity.name, reason);
+        } else {
+            call->suppress_daemon_audit = true;
+        }
         error = make_error(503, -32603, "%s", reason);
         api_send_error(job->req, NULL, &error, call);
         return;
@@ -943,7 +1017,12 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
     api_note_audit_detail(call, "screenshot",
                           job->has_region ? "region" : "full", "ok", 200U,
                           "Took a screenshot");
-    api_report_activity_ex(call, "Took a screenshot", NULL, false, NULL, false);
+    if (!can_suppress) {
+        api_report_activity_ex(call, "Took a screenshot", NULL, false, NULL,
+                               false);
+    } else {
+        call->suppress_daemon_audit = true;
+    }
     httpd_resp_set_type(job->req, "image/jpeg");
     httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
     (void)httpd_resp_send(job->req, (const char *)screenshot.jpeg,
@@ -2428,6 +2507,7 @@ static void run_job(api_job_t *job, api_call_t *call)
         call->resp_bytes = 0U;
         call->audit_status = 0U;
         call->audit_is_input = false;
+        call->suppress_daemon_audit = false;
         call->audit_outcome[0] = '\0';
         call->audit_tool[0] = '\0';
         call->audit_target[0] = '\0';
@@ -2441,7 +2521,7 @@ static void run_job(api_job_t *job, api_call_t *call)
             run_rpc(job, call, bg_daemon);
             break;
         case API_ROUTE_SCREENSHOT:
-            run_screenshot(job, call);
+            run_screenshot(job, call, bg_daemon);
             break;
         case API_ROUTE_MCP:
             api_mcp_handle(call, job->req, job->body, job->body_size);
@@ -2466,8 +2546,10 @@ static void run_job(api_job_t *job, api_call_t *call)
                 call->activity_seq, (uint64_t)(end_us / 1000LL), dur_ms,
                 call->req_bytes, call->resp_bytes, st, outcome,
                 call->audit_tool, call->audit_target, call->audit_action);
-        } else if (call->audit_tool[0] != '\0' || call->audit_action[0] != '\0' ||
-                   strcmp(outcome, "ok") != 0) {
+        } else if (!call->suppress_daemon_audit &&
+                   (call->audit_tool[0] != '\0' ||
+                    call->audit_action[0] != '\0' ||
+                    strcmp(outcome, "ok") != 0)) {
             webrtc_activity_record_t rec = {
                 .now_ms = (uint64_t)(end_us / 1000LL),
                 .unix_sec = (int64_t)time(NULL),
