@@ -41,7 +41,12 @@ test("aliases normalize to canonical view slugs and labels across 30 views", () 
     activeView: "espresso",
     views: ["mac_pulse", "home_net", "espresso", "desk_hub"],
   });
-  assert.deepEqual(normalized.views, ["pulse", "home_net_overview", "meticulous_machine", "desk_card"]);
+  assert.deepEqual(normalized.views, [
+    "pulse",
+    "home_net_overview",
+    "meticulous_machine",
+    "desk_card",
+  ]);
   assert.equal(normalized.activeView, "meticulous_machine");
   assert.equal(normalized.activeSlot, 2);
   assert.equal(normalized.activeTheme, "meticulous");

@@ -175,7 +175,15 @@ export function deckViewFamily(slug: string): DeckFamilyId {
 export function compatibleThemesForView(slug: string): DeckThemeId[] {
   const fam = deckViewFamily(slug);
   if (fam === "meticulous") {
-    return ["meticulous", "swiftui", "material", "cyberpunk", "vice_coast", "blueprint", "pixel_grove"];
+    return [
+      "meticulous",
+      "swiftui",
+      "material",
+      "cyberpunk",
+      "vice_coast",
+      "blueprint",
+      "pixel_grove",
+    ];
   }
   return ["classic", "swiftui", "material", "cyberpunk", "vice_coast", "blueprint", "pixel_grove"];
 }
@@ -400,11 +408,7 @@ export function deckShowView(deck: DisplayDeck, slug: string): DisplayDeck {
   };
 }
 
-export function deckSetViewTheme(
-  deck: DisplayDeck,
-  slug: string,
-  theme: DeckThemeId,
-): DisplayDeck {
+export function deckSetViewTheme(deck: DisplayDeck, slug: string, theme: DeckThemeId): DisplayDeck {
   const canonical = canonicalDeckSlug(slug);
   if (!CATALOG_BY_SLUG.has(canonical)) return deck;
   if (theme !== "default" && !compatibleThemesForView(canonical).includes(theme)) return deck;

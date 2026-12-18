@@ -127,7 +127,15 @@ function MiniSimulatedPreview({ deck }: { readonly deck: DisplayDeck }) {
         >
           {deckViewFamily(viewSlug) === "meticulous" ? "93.2°C" : "42%"}
         </text>
-        <rect x="16" y={showStrip ? 132 : 116} width="208" height="10" rx="5" fill={pal.accent} opacity="0.25" />
+        <rect
+          x="16"
+          y={showStrip ? 132 : 116}
+          width="208"
+          height="10"
+          rx="5"
+          fill={pal.accent}
+          opacity="0.25"
+        />
         <rect x="16" y={showStrip ? 132 : 116} width="128" height="10" rx="5" fill={pal.accent} />
         <text
           x="16"
@@ -145,7 +153,8 @@ function MiniSimulatedPreview({ deck }: { readonly deck: DisplayDeck }) {
           Simulated preview ({DECK_THEME_LABELS[theme]})
         </div>
         <div>
-          Live readings stay on the Mini. Hold Bottom on the device to preview themes on real telemetry.
+          Live readings stay on the Mini. Hold Bottom on the device to preview themes on real
+          telemetry.
         </div>
       </div>
     </div>
@@ -336,7 +345,10 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                     <button
                       type="button"
                       disabled={disconnected}
-                      className={cx(CHIP_BTN_CLASS, "border-amber-500 text-amber-700 dark:text-amber-300")}
+                      className={cx(
+                        CHIP_BTN_CLASS,
+                        "border-amber-500 text-amber-700 dark:text-amber-300",
+                      )}
                       onClick={() => {
                         setConfirmReset(false);
                         writer.resetDefaults();

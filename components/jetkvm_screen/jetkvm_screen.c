@@ -1372,6 +1372,9 @@ static void screen_flush(lv_display_t *display, const lv_area_t *area, uint8_t *
     }
 }
 
+static int s_pending_deck_rotation = -1;
+static int s_pending_deck_brightness = -1;
+
 /* The display settings mutex is always acquired before this panel mutex.
  * The LVGL task must not acquire the settings mutex while holding the panel. */
 static esp_err_t screen_display_rotation(uint16_t rotation)
@@ -1395,8 +1398,6 @@ static esp_err_t screen_display_rotation(uint16_t rotation)
     xSemaphoreGive(s_screen.preview_mutex);
     return error;
 }
-static int s_pending_deck_rotation = -1;
-static int s_pending_deck_brightness = -1;
 
 /* Called only by the LVGL owner with preview_mutex held, outside direct mode. */
 static void screen_apply_pending_redraw(void)
