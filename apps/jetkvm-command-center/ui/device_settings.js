@@ -4,6 +4,16 @@ import { useSignal } from '@preact/signals'
 import { icon } from './icons.js'
 import { Indicator } from './views.js'
 import { Display } from './displays.js'
+import {
+  MINI_DECK_CATALOG,
+  MINI_FAMILY_LABELS,
+  MINI_PORT_STYLES,
+  MINI_THEME_LABELS,
+  MiniDeckPreview,
+  canonicalMiniDeckSlug,
+  compatibleMiniThemes,
+  miniViewMeta
+} from './theme_faces.js'
 import { Hardware } from './hardware.js'
 import { online, warning, isAuthFault, isUsbDetached, suggestedOsDisplay, extractTokenInput } from './data/model.js'
 import { readClientViewPrefs, writeClientViewPrefs } from './data/settings_sim.js'
@@ -1150,6 +1160,149 @@ export function DeviceSettings({
               </div>
             </form>
           `}
+
+          ${isMini && (caps.includes('display_deck') || Boolean(values.getDisplayDeck)) && values.getDisplayDeck && (() => {
+            const deck = values.getDisplayDeck
+            const deckViews = (Array.isArray(deck.views) ? deck.views : ['overview']).map(canonicalMiniDeckSlug)
+            const deckOpts = {
+              autoSwitch: deck.options?.autoSwitch !== false,
+              portBar: deck.options?.portBar || 'always',
+              portBarStyle: deck.options?.portBarStyle || 'port_labels',
+              autoCycleSec: deck.options?.autoCycleSec || 0,
+              traceScale: deck.options?.traceScale || '60s',
+              traceRange: deck.options?.traceRange || '60s',
+              contrast: deck.options?.contrast || 'standard',
+              eventMask: Number.isInteger(deck.options?.eventMask) ? deck.options.eventMask : 255
+            }
+            const deckThemes = { ...(deck.themes || {}) }
+            const deckViewOpts = { ...(deck.viewOpts || {}) }
+            const activeSlug = canonicalMiniDeckSlug(deck.transientView || deck.activeView || deckViews[0])
+            const updateDeck = async (patch, msg) => {
+              if (patch.reset) {
+                await onCallRpc('setDisplayDeck', { expectedRevision: deck.revision, reset: true }, msg, 'hardware')
+                return
+              }
+              const nextViews = patch.views ? patch.views.map(canonicalMiniDeckSlug) : deckViews
+              const candidateActive = patch.activeView ? canonicalMiniDeckSlug(patch.activeView) : canonicalMiniDeckSlug(deck.activeView || nextViews[0])
+              const nextActive = nextViews.includes(candidateActive) ? candidateActive : nextViews[0]
+              const payload = {
+                expectedRevision: deck.revision,
+                views: nextViews,
+                activeView: nextActive,
+                defaultTheme: patch.defaultTheme || deck.defaultTheme || 'classic',
+                themes: patch.themes ? { ...deckThemes, ...patch.themes } : deckThemes,
+                viewOpts: deckViewOpts,
+                options: patch.options ? { ...deckOpts, ...patch.options } : deckOpts
+              }
+              const res = await onCallRpc('setDisplayDeck', payload, msg, 'hardware')
+              if (res && res.error && res.error.code === -32009) {
+                await onCallRpc('getDisplayDeck', {}, 'Deck changed on Mini — reloaded', 'hardware')
+              }
+            }
+            const hiddenEntries = MINI_DECK_CATALOG.filter(v => !deckViews.includes(v.slug))
+            return html`
+              <h3 class="ds-section-h3">Mini Dashboard Deck & Themes</h3>
+              <${MiniDeckPreview} deck=${deck} isLive=${isLive} />
+              <${SettingRow} label="Active dashboard" hint="Cycles with Bottom tap; hold Bottom on Mini to customize on-device">
+                <select aria-label="Active Mini dashboard" disabled=${!canControl} value=${deckViews.includes(activeSlug) ? activeSlug : deckViews[0]}
+                  onChange=${e => updateDeck({ activeView: e.currentTarget.value }, 'Switched Mini dashboard')}>
+                  ${deckViews.map((slug, idx) => html`<option key=${slug} value=${slug}>${idx + 1}. ${miniViewMeta(slug).label}</option>`)}
+                </select>
+              <//>
+              <${SettingRow} label="Default theme" hint="Inherited by dashboards without a per-view override">
+                <select aria-label="Default Mini theme" disabled=${!canControl} value=${deck.defaultTheme || 'classic'}
+                  onChange=${e => updateDeck({ defaultTheme: e.currentTarget.value }, 'Updated default Mini theme')}>
+                  ${['classic', 'swiftui', 'material', 'cyberpunk', 'vice_coast', 'blueprint', 'pixel_grove'].map(t => html`
+                    <option key=${t} value=${t}>${MINI_THEME_LABELS[t]}</option>
+                  `)}
+                </select>
+              <//>
+              <${SettingRow} label="Status strip" hint="HDMI, USB, and viewer connection bar treatment and visibility">
+                <div class="ds-inline">
+                  <select aria-label="Status strip style" disabled=${!canControl} value=${deckOpts.portBarStyle || 'port_labels'}
+                    onChange=${e => updateDeck({ options: { portBarStyle: e.currentTarget.value } }, 'Updated status strip style')}>
+                    ${Object.entries(MINI_PORT_STYLES).map(([k, lbl]) => html`<option key=${k} value=${k}>${lbl}</option>`)}
+                  </select>
+                  <select aria-label="Status strip visibility" disabled=${!canControl} value=${deckOpts.portBar || 'always'}
+                    onChange=${e => updateDeck({ options: { portBar: e.currentTarget.value } }, 'Updated status strip visibility')}>
+                    <option value="always">Always</option>
+                    <option value="auto">Auto</option>
+                    <option value="hidden">Hidden</option>
+                  </select>
+                </div>
+              <//>
+              <${SettingRow} label="Auto-cycle & chart range" hint="Idle dashboard rotation and sparkline history window">
+                <div class="ds-inline">
+                  <select aria-label="Auto-cycle interval" disabled=${!canControl} value=${String(deckOpts.autoCycleSec || 0)}
+                    onChange=${e => updateDeck({ options: { autoCycleSec: Number(e.currentTarget.value) } }, 'Updated auto-cycle')}>
+                    <option value="0">Off</option>
+                    <option value="10">10s</option>
+                    <option value="30">30s</option>
+                    <option value="60">60s</option>
+                  </select>
+                  <select aria-label="Chart time range" disabled=${!canControl} value=${deckOpts.traceRange || '60s'}
+                    onChange=${e => updateDeck({ options: { traceRange: e.currentTarget.value } }, 'Updated chart range')}>
+                    <option value="60s">60s</option>
+                    <option value="30s">30s</option>
+                    <option value="15s">15s</option>
+                  </select>
+                  <select aria-label="Contrast preset" disabled=${!canControl} value=${deckOpts.contrast || 'standard'}
+                    onChange=${e => updateDeck({ options: { contrast: e.currentTarget.value } }, 'Updated contrast')}>
+                    <option value="standard">Std</option>
+                    <option value="high">High</option>
+                    <option value="night">Night</option>
+                  </select>
+                </div>
+              <//>
+              <${SettingRow} label="Enabled dashboards (${deckViews.length}/${MINI_DECK_CATALOG.length})" hint="Per-dashboard theme and order">
+                <div style="display:flex;flex-direction:column;gap:4px;width:100%;">
+                  ${deckViews.map((slug, idx) => {
+                    const meta = miniViewMeta(slug)
+                    const compat = compatibleMiniThemes(slug)
+                    return html`<div key=${slug} class="ds-inline" style="justify-content:space-between;">
+                      <span style="font-size:12px;">${idx + 1}. ${meta.label} <small style="opacity:0.6;">(${MINI_FAMILY_LABELS[meta.family]})</small></span>
+                      <div class="ds-inline">
+                        <select aria-label=${`Theme for ${meta.label}`} disabled=${!canControl} value=${deckThemes[slug] || 'default'}
+                          onChange=${e => updateDeck({ themes: { [slug]: e.currentTarget.value } }, `Set ${meta.label} theme`)}>
+                          <option value="default">Default</option>
+                          ${compat.map(t => html`<option key=${t} value=${t}>${MINI_THEME_LABELS[t]}</option>`)}
+                        </select>
+                        <button type="button" class="compact-btn" disabled=${!canControl || idx === 0}
+                          onClick=${() => {
+                            const next = [...deckViews]
+                            const [item] = next.splice(idx, 1)
+                            next.splice(idx - 1, 0, item)
+                            updateDeck({ views: next }, `Moved ${meta.label} up`)
+                          }}>↑</button>
+                        <button type="button" class="compact-btn" disabled=${!canControl || deckViews.length <= 1}
+                          onClick=${() => {
+                            const next = deckViews.filter(v => v !== slug)
+                            updateDeck({ views: next }, `Hid ${meta.label}`)
+                          }}>Hide</button>
+                      </div>
+                    </div>`
+                  })}
+                </div>
+              <//>
+              ${hiddenEntries.length > 0 && html`<${SettingRow} label="Add hidden dashboard" hint="Restores preserved theme and options">
+                <select aria-label="Add hidden dashboard" disabled=${!canControl} value=""
+                  onChange=${e => {
+                    const val = e.currentTarget.value
+                    if (!val) return
+                    e.currentTarget.value = ''
+                    updateDeck({ views: [...deckViews, val] }, `Added ${miniViewMeta(val).label}`)
+                  }}>
+                  <option value="">Choose dashboard to add...</option>
+                  ${hiddenEntries.map(v => html`<option key=${v.slug} value=${v.slug}>${MINI_FAMILY_LABELS[v.family]}: ${v.label}</option>`)}
+                </select>
+              <//>`}
+              <div class="row ds-form-actions">
+                <span class="spacer"></span>
+                <button type="button" class="compact-btn" disabled=${!canControl}
+                  onClick=${() => updateDeck({ reset: true }, 'Restored default Mini dashboard deck')}>Reset deck defaults</button>
+              </div>
+            `
+          })()}
 
           <h3 class="ds-section-h3">USB composite devices & identity</h3>
           <${SettingRow} label="USB gadget emulation" hint="Connects or detaches all virtual USB endpoints from host">

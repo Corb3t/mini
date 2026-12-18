@@ -1,15 +1,30 @@
 export type DeckPortBarMode = "always" | "auto" | "hidden";
+export type DeckPortBarStyle = "port_labels" | "twin_ports" | "smart_alert" | "link_stats";
 export type DeckContrastMode = "standard" | "high" | "night";
 export type DeckTraceScaleMode = "60s" | "peak";
+export type DeckTraceRangeMode = "60s" | "30s" | "15s";
 export type DeckAutoCycleSec = 0 | 10 | 30 | 60;
-export type DeckFamilyId = "builtin" | "mac" | "bambu" | "unraid";
+export type DeckFamilyId = "builtin" | "mac" | "bambu" | "unraid" | "network" | "meticulous";
+export type DeckThemeId =
+  | "default"
+  | "classic"
+  | "swiftui"
+  | "material"
+  | "cyberpunk"
+  | "vice_coast"
+  | "blueprint"
+  | "pixel_grove"
+  | "meticulous";
 
 export interface DisplayDeckOptions {
   autoSwitch: boolean;
   portBar: DeckPortBarMode;
+  portBarStyle: DeckPortBarStyle;
   autoCycleSec: DeckAutoCycleSec;
   traceScale: DeckTraceScaleMode;
+  traceRange: DeckTraceRangeMode;
   contrast: DeckContrastMode;
+  eventMask: number;
 }
 
 export interface DisplayDeck {
@@ -17,9 +32,13 @@ export interface DisplayDeck {
   customized: boolean;
   activeSlot: number;
   activeView: string;
+  activeTheme: DeckThemeId;
+  defaultTheme: DeckThemeId;
   transientView?: string;
   views: string[];
   enabledFamilies: string[];
+  themes: Record<string, DeckThemeId>;
+  viewOpts: Record<string, number>;
   options: DisplayDeckOptions;
 }
 
@@ -29,6 +48,9 @@ export interface DisplayDeckUpdate {
   reset?: boolean;
   views?: string[];
   activeView?: string;
+  defaultTheme?: DeckThemeId;
+  themes?: Record<string, DeckThemeId>;
+  viewOpts?: Record<string, number>;
   options?: Partial<DisplayDeckOptions>;
 }
 
@@ -40,9 +62,30 @@ export interface DeckViewCatalogEntry {
 
 export const DECK_FAMILY_LABELS: Record<DeckFamilyId, string> = {
   builtin: "JetKVM",
-  mac: "Mac",
+  mac: "Mac mini",
   bambu: "Bambu X2D",
   unraid: "Unraid Homelab",
+  network: "Home Network",
+  meticulous: "Meticulous Espresso",
+};
+
+export const DECK_THEME_LABELS: Record<DeckThemeId, string> = {
+  default: "Inherit Default",
+  classic: "Classic",
+  swiftui: "SwiftUI",
+  material: "Material",
+  cyberpunk: "Cyberpunk",
+  vice_coast: "Vice Coast",
+  blueprint: "Blueprint",
+  pixel_grove: "Pixel Grove",
+  meticulous: "Meticulous",
+};
+
+export const DECK_PORT_STYLE_LABELS: Record<DeckPortBarStyle, string> = {
+  port_labels: "Port Labels",
+  twin_ports: "Twin Ports",
+  smart_alert: "Smart Alert",
+  link_stats: "Link Stats",
 };
 
 export const DECK_VIEW_CATALOG: readonly DeckViewCatalogEntry[] = [
@@ -68,11 +111,31 @@ export const DECK_VIEW_CATALOG: readonly DeckViewCatalogEntry[] = [
   { slug: "unraid_load_rings", label: "Load Rings", family: "unraid" },
   { slug: "unraid_topology", label: "Topology", family: "unraid" },
   { slug: "unraid_strip_chart", label: "Strip Chart", family: "unraid" },
+  { slug: "home_net_overview", label: "Home Net", family: "network" },
+  { slug: "home_net_bands", label: "Wi-Fi Bands", family: "network" },
+  { slug: "meticulous_machine", label: "Espresso", family: "meticulous" },
+  { slug: "meticulous_dial", label: "Brew Dial", family: "meticulous" },
+  { slug: "meticulous_cover", label: "Profile Art", family: "meticulous" },
+  { slug: "meticulous_graph", label: "Shot Graph", family: "meticulous" },
+  { slug: "meticulous_scale", label: "Cup Scale", family: "meticulous" },
+  { slug: "meticulous_glance", label: "At a Glance", family: "meticulous" },
 ];
 
 const CATALOG_BY_SLUG = new Map<string, DeckViewCatalogEntry>(
   DECK_VIEW_CATALOG.map(entry => [entry.slug, entry]),
 );
+
+const VALID_THEMES = new Set<DeckThemeId>([
+  "default",
+  "classic",
+  "swiftui",
+  "material",
+  "cyberpunk",
+  "vice_coast",
+  "blueprint",
+  "pixel_grove",
+  "meticulous",
+]);
 
 const ALIAS_TO_SLUG: Record<string, string> = {
   desk_hub: "desk_card",
@@ -82,6 +145,14 @@ const ALIAS_TO_SLUG: Record<string, string> = {
   mac_traffic: "traffic",
   mac_agent_watch: "agent_watch",
   mac_mosaic: "mosaic",
+  home_net: "home_net_overview",
+  wifi_bands: "home_net_bands",
+  espresso: "meticulous_machine",
+  brew_dial: "meticulous_dial",
+  profile_art: "meticulous_cover",
+  shot_graph: "meticulous_graph",
+  cup_scale: "meticulous_scale",
+  at_a_glance: "meticulous_glance",
 };
 
 export function canonicalDeckSlug(slug: unknown): string {
@@ -101,6 +172,29 @@ export function deckViewFamily(slug: string): DeckFamilyId {
   return CATALOG_BY_SLUG.get(canonical)?.family ?? "builtin";
 }
 
+export function compatibleThemesForView(slug: string): DeckThemeId[] {
+  const fam = deckViewFamily(slug);
+  if (fam === "meticulous") {
+    return ["meticulous", "swiftui", "material", "cyberpunk", "vice_coast", "blueprint", "pixel_grove"];
+  }
+  return ["classic", "swiftui", "material", "cyberpunk", "vice_coast", "blueprint", "pixel_grove"];
+}
+
+export function effectiveThemeForView(deck: DisplayDeck, slug: string): DeckThemeId {
+  const canonical = canonicalDeckSlug(slug);
+  const compat = compatibleThemesForView(canonical);
+  const explicit = deck.themes[canonical];
+  if (explicit && explicit !== "default" && compat.includes(explicit)) {
+    return explicit;
+  }
+  if (deckViewFamily(canonical) === "meticulous") {
+    return compat.includes(deck.defaultTheme) && deck.defaultTheme !== "classic"
+      ? deck.defaultTheme
+      : "meticulous";
+  }
+  return compat.includes(deck.defaultTheme) ? deck.defaultTheme : "classic";
+}
+
 function computeEnabledFamilies(views: readonly string[]): string[] {
   const seen = new Set<string>();
   for (const slug of views) {
@@ -109,16 +203,19 @@ function computeEnabledFamilies(views: readonly string[]): string[] {
       seen.add(fam);
     }
   }
-  return ["mac", "bambu", "unraid"].filter(fam => seen.has(fam));
+  return ["mac", "bambu", "unraid", "network", "meticulous"].filter(fam => seen.has(fam));
 }
 
-export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
+const SAFE_SLUG_RE = /^[a-z0-9_]{1,32}$/;
+
+export function normalizeDisplayDeck(raw: DisplayDeck | null | undefined): DisplayDeck {
   const input = raw && typeof raw === "object" ? raw : ({} as Partial<DisplayDeck>);
   const rawViews = Array.isArray(input.views) ? input.views : [];
   const views: string[] = [];
   for (const item of rawViews) {
+    if (typeof item !== "string") continue;
     const slug = canonicalDeckSlug(item);
-    if (CATALOG_BY_SLUG.has(slug) && !views.includes(slug)) {
+    if (SAFE_SLUG_RE.test(slug) && !views.includes(slug)) {
       views.push(slug);
     }
   }
@@ -153,12 +250,57 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
   const autoCycleSec: DeckAutoCycleSec = ac === 10 || ac === 30 || ac === 60 ? ac : 0;
   const pb = opts?.portBar;
   const portBar: DeckPortBarMode = pb === "auto" || pb === "hidden" ? pb : "always";
+  const pbs = opts?.portBarStyle;
+  const portBarStyle: DeckPortBarStyle =
+    pbs === "twin_ports" || pbs === "smart_alert" || pbs === "link_stats" ? pbs : "port_labels";
   const ts = opts?.traceScale;
   const traceScale: DeckTraceScaleMode = ts === "peak" ? "peak" : "60s";
+  const tr = opts?.traceRange;
+  const traceRange: DeckTraceRangeMode = tr === "30s" || tr === "15s" ? tr : "60s";
   const ct = opts?.contrast;
   const contrast: DeckContrastMode = ct === "high" || ct === "night" ? ct : "standard";
+  const eventMask =
+    typeof opts?.eventMask === "number" && Number.isInteger(opts.eventMask)
+      ? opts.eventMask & 0xffff
+      : 0x00ff;
 
-  return {
+  const rawDefault = input.defaultTheme;
+  const defaultTheme: DeckThemeId =
+    typeof rawDefault === "string" &&
+    rawDefault !== "default" &&
+    rawDefault !== "meticulous" &&
+    VALID_THEMES.has(rawDefault as DeckThemeId)
+      ? (rawDefault as DeckThemeId)
+      : "classic";
+
+  const themes: Record<string, DeckThemeId> = {};
+  if (input.themes && typeof input.themes === "object") {
+    for (const [k, v] of Object.entries(input.themes)) {
+      const slug = canonicalDeckSlug(k);
+      if (
+        SAFE_SLUG_RE.test(slug) &&
+        typeof v === "string" &&
+        VALID_THEMES.has(v as DeckThemeId) &&
+        (!CATALOG_BY_SLUG.has(slug) ||
+          v === "default" ||
+          compatibleThemesForView(slug).includes(v as DeckThemeId))
+      ) {
+        themes[slug] = v as DeckThemeId;
+      }
+    }
+  }
+
+  const viewOpts: Record<string, number> = {};
+  if (input.viewOpts && typeof input.viewOpts === "object") {
+    for (const [k, v] of Object.entries(input.viewOpts)) {
+      const slug = canonicalDeckSlug(k);
+      if (SAFE_SLUG_RE.test(slug) && typeof v === "number" && Number.isInteger(v)) {
+        viewOpts[slug] = v & 0xff;
+      }
+    }
+  }
+
+  const normalized: DisplayDeck = {
     revision:
       Number.isInteger(input.revision) && (input.revision as number) >= 0
         ? (input.revision as number)
@@ -166,11 +308,26 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
     customized: Boolean(input.customized),
     activeSlot,
     activeView,
+    activeTheme: "classic",
+    defaultTheme,
     ...(transientView ? { transientView } : {}),
     views,
     enabledFamilies: computeEnabledFamilies(views),
-    options: { autoSwitch, portBar, autoCycleSec, traceScale, contrast },
+    themes,
+    viewOpts,
+    options: {
+      autoSwitch,
+      portBar,
+      portBarStyle,
+      autoCycleSec,
+      traceScale,
+      traceRange,
+      contrast,
+      eventMask,
+    },
   };
+  normalized.activeTheme = effectiveThemeForView(normalized, activeView);
+  return normalized;
 }
 
 export function deckSelectActive(deck: DisplayDeck, slug: string): DisplayDeck {
@@ -183,6 +340,7 @@ export function deckSelectActive(deck: DisplayDeck, slug: string): DisplayDeck {
     customized: deck.customized || views.length !== deck.views.length,
     activeSlot,
     activeView: canonical,
+    activeTheme: effectiveThemeForView(deck, canonical),
     views,
     enabledFamilies: computeEnabledFamilies(views),
   };
@@ -218,11 +376,13 @@ export function deckHideView(deck: DisplayDeck, slug: string): DisplayDeck {
   if (activeSlot < 0) {
     activeSlot = idx < views.length ? idx : 0;
   }
+  const activeView = views[activeSlot];
   return {
     ...deck,
     customized: true,
     activeSlot,
-    activeView: views[activeSlot],
+    activeView,
+    activeTheme: effectiveThemeForView(deck, activeView),
     views,
     enabledFamilies: computeEnabledFamilies(views),
   };
@@ -238,6 +398,35 @@ export function deckShowView(deck: DisplayDeck, slug: string): DisplayDeck {
     views,
     enabledFamilies: computeEnabledFamilies(views),
   };
+}
+
+export function deckSetViewTheme(
+  deck: DisplayDeck,
+  slug: string,
+  theme: DeckThemeId,
+): DisplayDeck {
+  const canonical = canonicalDeckSlug(slug);
+  if (!CATALOG_BY_SLUG.has(canonical)) return deck;
+  if (theme !== "default" && !compatibleThemesForView(canonical).includes(theme)) return deck;
+  const themes = { ...deck.themes, [canonical]: theme };
+  const next: DisplayDeck = {
+    ...deck,
+    customized: true,
+    themes,
+  };
+  next.activeTheme = effectiveThemeForView(next, next.activeView);
+  return next;
+}
+
+export function deckSetDefaultTheme(deck: DisplayDeck, theme: DeckThemeId): DisplayDeck {
+  if (theme === "default" || theme === "meticulous" || !VALID_THEMES.has(theme)) return deck;
+  const next: DisplayDeck = {
+    ...deck,
+    customized: true,
+    defaultTheme: theme,
+  };
+  next.activeTheme = effectiveThemeForView(next, next.activeView);
+  return next;
 }
 
 export function deckSetOptions(deck: DisplayDeck, patch: Partial<DisplayDeckOptions>): DisplayDeck {
@@ -258,11 +447,10 @@ export function hiddenViewsByFamily(
 ): { family: DeckFamilyId; label: string; entries: DeckViewCatalogEntry[] }[] {
   const enabled = new Set(deck.views.map(canonicalDeckSlug));
   const activeFam = deckViewFamily(deck.activeView);
+  const allFams: DeckFamilyId[] = ["unraid", "mac", "bambu", "network", "meticulous", "builtin"];
   const orderedFamilies: DeckFamilyId[] = [
     ...(activeFam !== "builtin" ? [activeFam] : []),
-    ...(["unraid", "mac", "bambu", "builtin"] as DeckFamilyId[]).filter(
-      fam => fam !== activeFam || activeFam === "builtin",
-    ),
+    ...allFams.filter(fam => fam !== activeFam || activeFam === "builtin"),
   ];
   const groups: { family: DeckFamilyId; label: string; entries: DeckViewCatalogEntry[] }[] = [];
   for (const family of orderedFamilies) {
@@ -318,6 +506,9 @@ export function createDeckWriter(io: DeckWriterIo): DeckWriter {
             expectedRevision: stored?.revision,
             views: targetDeck!.views,
             activeView: targetDeck!.activeView,
+            defaultTheme: targetDeck!.defaultTheme,
+            themes: targetDeck!.themes,
+            viewOpts: targetDeck!.viewOpts,
             options: targetDeck!.options,
           }
         : {

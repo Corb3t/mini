@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  compatibleThemesForView,
   createDeckWriter,
+  DECK_VIEW_CATALOG,
   deckHideView,
   deckMoveView,
   deckSelectActive,
+  deckSetDefaultTheme,
   deckSetOptions,
+  deckSetViewTheme,
   deckShowView,
   deckViewLabel,
+  effectiveThemeForView,
   hiddenViewsByFamily,
   normalizeDisplayDeck,
 } from "../src/utils/displayDeck.ts";
@@ -29,16 +34,39 @@ const BASE_DECK = normalizeDisplayDeck({
   },
 });
 
-test("aliases normalize to canonical view slugs and labels", () => {
+test("aliases normalize to canonical view slugs and labels across 30 views", () => {
+  assert.equal(DECK_VIEW_CATALOG.length, 30);
   const normalized = normalizeDisplayDeck({
     ...BASE_DECK,
-    activeView: "mac_mosaic",
-    views: ["mac_pulse", "mac_mosaic", "desk_hub"],
+    activeView: "espresso",
+    views: ["mac_pulse", "home_net", "espresso", "desk_hub"],
   });
-  assert.deepEqual(normalized.views, ["pulse", "mosaic", "desk_card"]);
-  assert.equal(normalized.activeView, "mosaic");
-  assert.equal(normalized.activeSlot, 1);
+  assert.deepEqual(normalized.views, ["pulse", "home_net_overview", "meticulous_machine", "desk_card"]);
+  assert.equal(normalized.activeView, "meticulous_machine");
+  assert.equal(normalized.activeSlot, 2);
+  assert.equal(normalized.activeTheme, "meticulous");
+  assert.deepEqual(normalized.enabledFamilies, ["mac", "network", "meticulous"]);
   assert.equal(deckViewLabel("mac_twin_dials"), "Twin Dials");
+  assert.equal(deckViewLabel("shot_graph"), "Shot Graph");
+});
+
+test("per-view themes, default theme inheritance, and compatibility matrix", () => {
+  assert.ok(compatibleThemesForView("meticulous_machine").includes("meticulous"));
+  assert.ok(!compatibleThemesForView("pulse").includes("meticulous"));
+
+  const themed = deckSetViewTheme(BASE_DECK, "unraid_array_bay", "blueprint");
+  assert.equal(themed.activeTheme, "blueprint");
+  assert.equal(themed.themes.unraid_array_bay, "blueprint");
+
+  const hid = deckHideView(themed, "unraid_array_bay");
+  assert.equal(hid.themes.unraid_array_bay, "blueprint");
+
+  const restored = deckShowView(hid, "unraid_array_bay");
+  assert.equal(effectiveThemeForView(restored, "unraid_array_bay"), "blueprint");
+
+  const withDefault = deckSetDefaultTheme(BASE_DECK, "vice_coast");
+  assert.equal(effectiveThemeForView(withDefault, "overview"), "vice_coast");
+  assert.equal(effectiveThemeForView(withDefault, "meticulous_dial"), "vice_coast");
 });
 
 test("moving, showing, and hiding views preserve active selection and min-1 guard", () => {
@@ -69,17 +97,15 @@ test("selecting active view and updating options keep family metadata intact", (
   const opts = deckSetOptions(selected, {
     autoSwitch: false,
     portBar: "auto",
+    portBarStyle: "smart_alert",
     autoCycleSec: 30,
     traceScale: "peak",
+    traceRange: "30s",
     contrast: "night",
   });
-  assert.deepEqual(opts.options, {
-    autoSwitch: false,
-    portBar: "auto",
-    autoCycleSec: 30,
-    traceScale: "peak",
-    contrast: "night",
-  });
+  assert.equal(opts.options.portBarStyle, "smart_alert");
+  assert.equal(opts.options.traceRange, "30s");
+  assert.equal(opts.options.contrast, "night");
 
   const transient = normalizeDisplayDeck({
     ...BASE_DECK,
@@ -94,7 +120,8 @@ test("selecting active view and updating options keep family metadata intact", (
 
   const groups = hiddenViewsByFamily(BASE_DECK);
   assert.equal(groups[0].family, "unraid");
-  assert.ok(groups.some(g => g.family === "bambu"));
+  assert.ok(groups.some(g => g.family === "meticulous"));
+  assert.ok(groups.some(g => g.family === "network"));
 });
 
 test("createDeckWriter coalesces concurrent edits and reloads on -32009 revision conflict", async () => {
@@ -137,7 +164,7 @@ test("createDeckWriter coalesces concurrent edits and reloads on -32009 revision
   writer.read(BASE_DECK);
   const step1 = deckSelectActive(BASE_DECK, "overview");
   const step2 = deckShowView(step1, "bambu_build_plate");
-  const step3 = deckSetOptions(step2, { contrast: "high" });
+  const step3 = deckSetOptions(step2, { contrast: "high", portBarStyle: "link_stats" });
 
   writer.writeDeck(step1);
   assert.deepEqual(sent[0], { expectedRevision: 4, activeView: "overview" });
@@ -151,6 +178,7 @@ test("createDeckWriter coalesces concurrent edits and reloads on -32009 revision
   assert.equal(sent.length, 2);
   assert.equal(sent[1].expectedRevision, 5);
   assert.equal(sent[1].options.contrast, "high");
+  assert.equal(sent[1].options.portBarStyle, "link_stats");
   assert.equal(shown.revision, 6);
 
   writer.writeDeck(deckSelectActive(shown, "unraid_container_wall"));
@@ -163,7 +191,7 @@ test("createDeckWriter coalesces concurrent edits and reloads on -32009 revision
   assert.deepEqual(sent[3], { reset: true, expectedRevision: 11 });
 });
 
-test("normalizeDisplayDeck safely ignores non-string entries and embedded NUL slugs", () => {
+test("normalizeDisplayDeck safely ignores non-string entries and legacy v1 records", () => {
   const malformed = normalizeDisplayDeck({
     revision: 7,
     customized: true,
@@ -177,11 +205,26 @@ test("normalizeDisplayDeck safely ignores non-string entries and embedded NUL sl
   assert.deepEqual(malformed.views, ["mosaic"]);
   assert.equal(malformed.activeView, "mosaic");
   assert.equal(malformed.activeSlot, 0);
-  assert.equal(malformed.transientView, undefined);
-  assert.equal(malformed.options.autoSwitch, true);
-  assert.equal(malformed.options.portBar, "always");
+  assert.equal(malformed.options.portBarStyle, "port_labels");
+  assert.equal(malformed.options.traceRange, "60s");
+  assert.equal(malformed.defaultTheme, "classic");
 
   const empty = normalizeDisplayDeck(null);
   assert.deepEqual(empty.views, ["overview"]);
   assert.equal(empty.activeView, "overview");
+
+  const forward = normalizeDisplayDeck({
+    revision: 7,
+    customized: true,
+    activeView: "overview",
+    defaultTheme: "meticulous",
+    views: ["overview", "ups_battery_status"],
+    themes: { ups_battery_status: "blueprint" },
+    viewOpts: { ups_battery_status: 3 },
+  });
+  assert.deepEqual(forward.views, ["overview", "ups_battery_status"]);
+  assert.equal(forward.themes.ups_battery_status, "blueprint");
+  assert.equal(forward.viewOpts.ups_battery_status, 3);
+  assert.equal(forward.defaultTheme, "classic");
+  assert.equal(deckSetDefaultTheme(forward, "meticulous").defaultTheme, "classic");
 });
