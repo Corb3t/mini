@@ -19,25 +19,11 @@ export function ViewerOverlay({ d, detailed = false }) {
   if (!items.length) return null
 
   const hasAgent = items.some(x => x.kind !== 'person')
-  const hasPerson = items.some(x => x.kind === 'person')
   const hasControl = items.some(x => x.isControl)
+  const totalViewers = items.reduce((sum, x) => sum + (x.count || 1), 0)
   const shownIcons = items.slice(0, 3)
-  const extraCount = Math.max(0, items.length - shownIcons.length)
-  const iconSize = detailed ? 22 : 18
-
-  let labelText = ''
-  if (detailed) {
-    labelText = items.map(x => x.detailLabel).join(' · ')
-  } else if (items.length === 1) {
-    labelText = items[0].shortLabel
-  } else if (hasPerson && hasAgent) {
-    const personItem = items.find(x => x.kind === 'person')
-    const firstAgent = items.find(x => x.kind !== 'person')
-    const moreAgents = items.filter(x => x.kind !== 'person').length - 1
-    labelText = personItem.count + ' + ' + firstAgent.shortLabel + (moreAgents > 0 ? ' +' + moreAgents : '')
-  } else {
-    labelText = items[0].shortLabel + ' +' + (items.length - 1)
-  }
+  const iconSize = detailed ? 20 : 16
+  const summaryText = items.map(x => x.detailLabel).join(' · ')
 
   const cls =
     'viewer-overlay' +
@@ -45,11 +31,17 @@ export function ViewerOverlay({ d, detailed = false }) {
     (detailed ? ' detailed' : ' compact') +
     (hasControl ? ' control-mode' : '')
 
-  return html`<span class=${cls} data-viewers=${items.length}>
-    <span class="eye-stack" aria-hidden="true">
-      ${shownIcons.map(item => html`<${EyeBadge} key=${item.key} kind=${item.kind} size=${iconSize} />`)}
-      ${extraCount > 0 && html`<span class="eye-overflow">+${extraCount}</span>`}
+  return html`<span class=${cls} data-viewers=${totalViewers} data-icons=${shownIcons.length} title=${summaryText}>
+    <svg class="viewer-wedge" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      <polygon class="wedge-fill" points="0,0 100,0 100,100" />
+      <line class="wedge-edge" x1="0" y1="0" x2="100" y2="100" vector-effect="non-scaling-stroke" />
+    </svg>
+    <span class="viewer-corner-row">
+      <span class="viewer-count">${totalViewers}</span>
+      <span class="eye-stack" aria-hidden="true">
+        ${shownIcons.map(item => html`<${EyeBadge} key=${item.key} kind=${item.kind} size=${iconSize} />`)}
+      </span>
     </span>
-    <span class="viewer-label">${labelText}</span>
+    <span class="sr">${summaryText}</span>
   </span>`
 }
