@@ -28,6 +28,7 @@ wifi_branch = SOURCE[:SOURCE.rindex("\n#else\n")]
 eth_branch = SOURCE[SOURCE.rindex("\n#else\n"):]
 
 STUB = r"""
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
