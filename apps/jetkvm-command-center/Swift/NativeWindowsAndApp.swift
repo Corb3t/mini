@@ -680,7 +680,109 @@ enum VerificationGate {
     }
 }
 
+@MainActor
+final class MainCommandCenterWindowManager: NSObject, NSWindowDelegate {
+    static let shared = MainCommandCenterWindowManager()
+
+    private var window: NSWindow?
+    private var controller: CommandCenterWebController?
+
+    func show(syncFrom primary: CommandCenterWebController?) {
+        if let existing = window {
+            if let primary, let controller {
+                controller.setAppearance(primary.appearance)
+                if controller.fleetMode != primary.fleetMode {
+                    controller.selectFleetMode(primary.fleetMode)
+                }
+            }
+            existing.makeKeyAndOrderFront(nil)
+            existing.orderFrontRegardless()
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let mode = primary?.fleetMode ?? AppOptions.current.initialMode
+        let appearance = primary?.appearance ?? .system
+        let subController = CommandCenterWebController(initialHash: "data=\(mode.rawValue)")
+        subController.fleetMode = mode
+        subController.appearance = appearance
+        subController.demoScenariosVisible = primary?.demoScenariosVisible ?? AppOptions.current.demoUnlocked
+        subController.onOpenDetachedConsole = { [weak subController] id, name, host, model in
+            guard let subController else { return }
+            DetachedWindowManager.shared.openConsole(
+                deviceId: id,
+                name: name,
+                host: host,
+                model: model,
+                fleetMode: subController.fleetMode,
+                appearance: subController.appearance
+            )
+        }
+
+        let root = ReviewWindowPanel(controller: subController)
+            .frame(width: 620)
+            .fixedSize()
+        let vc = NSHostingController(rootView: root)
+        let win = NSWindow(contentViewController: vc)
+        win.title = "JetKVM Command Center"
+        win.styleMask = [.titled, .closable, .miniaturizable]
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.center()
+
+        self.controller = subController
+        self.window = win
+        LiveFleetCoordinator.shared.registerCommandCenterWindow(win)
+
+        win.makeKeyAndOrderFront(nil)
+        win.orderFrontRegardless()
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window {
+            LiveFleetCoordinator.shared.unregisterCommandCenterWindow(window)
+            window.contentViewController = nil
+            window.delegate = nil
+        }
+        controller?.teardown()
+        controller = nil
+        window = nil
+    }
+}
+
+@MainActor
+final class JetKVMMenuAppDelegate: NSObject, NSApplicationDelegate {
+    static weak var primaryController: CommandCenterWebController?
+
+    private static var wasLaunchedAsLoginItem: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        let keyPropData: AEKeyword = 0x7072_6F70
+        let launchedAsLoginItem: OSType = 0x6C67_6974
+        return event.paramDescriptor(forKeyword: keyPropData)?.enumCodeValue == launchedAsLoginItem
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        if !Self.wasLaunchedAsLoginItem && !CommandLine.arguments.contains("--background") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                MainCommandCenterWindowManager.shared.show(syncFrom: Self.primaryController)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainCommandCenterWindowManager.shared.show(syncFrom: Self.primaryController)
+        return true
+    }
+}
+
 struct JetKVMMenuOnlyApp: App {
+    @NSApplicationDelegateAdaptor(JetKVMMenuAppDelegate.self) private var appDelegate
     @StateObject private var controller: CommandCenterWebController
 
     init() {
@@ -698,7 +800,7 @@ struct JetKVMMenuOnlyApp: App {
             )
         }
         _controller = StateObject(wrappedValue: c)
-        NSApplication.shared.setActivationPolicy(.accessory)
+        JetKVMMenuAppDelegate.primaryController = c
     }
 
     var body: some Scene {
