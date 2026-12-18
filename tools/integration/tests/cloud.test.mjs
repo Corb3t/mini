@@ -67,6 +67,30 @@ test('the Mini registers with a cloud, reports the adoption and opens its socket
   // The Mini opens its socket with the token that it was given.
   await until(() => cloud.connected() && cloud.asked().sockets > before.sockets, Boolean, 30);
   assert.equal(cloud.asked().appVersion, `${systemVersion}-mini`);
+
+  const exchanges = cloud.asked().tokenExchanges;
+  const again = await register(answer.state);
+  assert.equal(again.status, 403, `the code a second time: ${JSON.stringify(again.body)}`);
+  assert.equal(cloud.asked().tokenExchanges, exchanges, 'the Mini asked the cloud for no token');
+});
+
+test('the Mini refuses a registration without the code of its adopt button or with a wrong code, and stays unadopted', { timeout: 180_000, skip }, async t => {
+  const { mini, register } = await miniAtCloud(t);
+  const before = cloud.asked();
+  const refused = { error: 'Cloud adoption was not started from this device, or the adoption code expired' };
+
+  const missing = await register(null);
+  assert.equal(missing.status, 403, `no code: ${JSON.stringify(missing.body)}`);
+  assert.deepEqual(missing.body, refused);
+  assert.equal((await mini.rpc('getCloudState')).connected, false, 'no code: the Mini is not adopted');
+
+  const started = await mini.rpc('startCloudAdoption');
+  const wrong = await register(started.replace(/.$/, last => (last === '0' ? '1' : '0')));
+  assert.equal(wrong.status, 403, `a wrong code: ${JSON.stringify(wrong.body)}`);
+  assert.deepEqual(wrong.body, refused);
+  assert.equal((await mini.rpc('getCloudState')).connected, false, 'a wrong code: the Mini is not adopted');
+
+  assert.equal(cloud.asked().tokenExchanges, before.tokenExchanges, 'the Mini asked the cloud for no token');
 });
 
 test('the Mini opens a new socket within 30 seconds after the cloud drops its socket', { timeout: 180_000, skip }, async t => {
@@ -79,6 +103,21 @@ test('the Mini opens a new socket within 30 seconds after the cloud drops its so
   await until(() => cloud.asked().sockets, count => count > sockets, 30);
   t.diagnostic(`a new socket ${cloud.socketAt() - droppedAt} ms after the drop`);
   assert.equal(cloud.connected(), true);
+});
+
+test('the Mini leaves a cloud whose address refuses each connection', { timeout: 180_000, skip }, async t => {
+  const { mini, adopt } = await miniAtCloud(t);
+  await adopt();
+  const closed = net.createServer();
+  await new Promise(resolve => closed.listen(0, resolve));
+  const { port } = closed.address();
+  await new Promise(resolve => closed.close(resolve));
+  const apiUrl = `https://${new URL(cloud.url).hostname}:${port}`;
+  await mini.rpc('setCloudUrl', { apiUrl, appUrl: cloud.url });
+
+  await mini.rpc('deregisterDevice', {}, 30_000);
+  assert.deepEqual(await mini.rpc('getCloudState'), { connected: false, url: apiUrl, appUrl: cloud.url });
+  await until(() => stats(mini), now => now.cloudConnected === false, 10);
 });
 
 // The cloud's address is one that accepts a TCP connection and never

@@ -37,8 +37,9 @@ export async function adoption(mini, cloud) {
   const here = { apiUrl: cloud.url, appUrl: cloud.url };
   const origin = new URL(mini.url).origin;
 
-  const register = async () => {
+  const register = async state => {
     await mini.rpc('setCloudUrl', here);
+    const code = state === undefined ? await mini.rpc('startCloudAdoption') : state;
     // As in the UI, registration happens without a session.
     await mini.page.goto('about:blank');
     try {
@@ -46,10 +47,10 @@ export async function adoption(mini, cloud) {
       const answer = await fetch(`${origin}/cloud/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: origin },
-        body: JSON.stringify(cloud.adoption()),
+        body: JSON.stringify({ ...cloud.adoption(), ...(code === null ? {} : { state: code }) }),
         signal: AbortSignal.timeout(30_000),
       });
-      return { status: answer.status, body: await answer.json().catch(() => null) };
+      return { status: answer.status, body: await answer.json().catch(() => null), state: code };
     } finally {
       await mini.open();
     }

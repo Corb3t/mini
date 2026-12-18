@@ -56,58 +56,32 @@ static int dtls_srtp_entropy_func(void *ctx, unsigned char *buf, size_t len)
     return 0;
 }
 
-/* RFC 5280 4.1.2.2 requires a unique positive serial per issuer; NSS indexes
- * active peer certificates by (issuer, serial) and rejects a second device's
- * DTLS certificate when two devices share both. */
-#define DTLS_CERT_SERIAL_BYTES    16U
-#define DTLS_CERT_CN_RANDOM_BYTES 8U
-#define DTLS_CERT_VALID_FROM      "20230101000000"
-#define DTLS_CERT_VALID_UNTIL     "20491231235959"
-
-static int dtls_srtp_configure_cert(mbedtls_x509write_cert *crt,
-                                    int (*rng)(void *, unsigned char *, size_t),
-                                    void *rng_ctx)
+static int dtls_srtp_set_cert_identity(mbedtls_x509write_cert *crt, mbedtls_ctr_drbg_context *ctr_drbg)
 {
-    unsigned char random_bytes[DTLS_CERT_SERIAL_BYTES + DTLS_CERT_CN_RANDOM_BYTES];
-    int ret = rng(rng_ctx, random_bytes, sizeof(random_bytes));
-    if (ret != 0) {
-        return ret;
-    }
-    unsigned char *serial = random_bytes;
-    serial[0] = (unsigned char)((serial[0] & 0x7fU) | 0x01U);
-
-    const unsigned char *cn = random_bytes + DTLS_CERT_SERIAL_BYTES;
-    char subject[32];
-    snprintf(subject, sizeof(subject),
-             "CN=dtls_srtp-%02x%02x%02x%02x%02x%02x%02x%02x",
-             cn[0], cn[1], cn[2], cn[3], cn[4], cn[5], cn[6], cn[7]);
-
-    mbedtls_x509write_crt_set_version(crt, MBEDTLS_X509_CRT_VERSION_3);
-    mbedtls_x509write_crt_set_md_alg(crt, MBEDTLS_MD_SHA256);
-    ret = mbedtls_x509write_crt_set_subject_name(crt, subject);
-    if (ret != 0) {
-        return ret;
-    }
-    ret = mbedtls_x509write_crt_set_issuer_name(crt, subject);
-    if (ret != 0) {
-        return ret;
-    }
-#if (MBEDTLS_VERSION_MAJOR == 3 && MBEDTLS_VERSION_MINOR >= 4) || MBEDTLS_VERSION_MAJOR >= 4
-    ret = mbedtls_x509write_crt_set_serial_raw(crt, serial, DTLS_CERT_SERIAL_BYTES);
-#else
-    mbedtls_mpi mpi;
-    mbedtls_mpi_init(&mpi);
-    ret = mbedtls_mpi_read_binary(&mpi, serial, DTLS_CERT_SERIAL_BYTES);
+    static const char hex[] = "0123456789abcdef";
+    unsigned char serial[16];
+    unsigned char id[8];
+    char name[] = "CN=0000000000000000";
+    int ret = mbedtls_ctr_drbg_random(ctr_drbg, serial, sizeof(serial));
     if (ret == 0) {
-        ret = mbedtls_x509write_crt_set_serial(crt, &mpi);
+        ret = mbedtls_ctr_drbg_random(ctr_drbg, id, sizeof(id));
     }
-    mbedtls_mpi_free(&mpi);
-#endif
     if (ret != 0) {
         return ret;
     }
-    return mbedtls_x509write_crt_set_validity(crt, DTLS_CERT_VALID_FROM,
-                                              DTLS_CERT_VALID_UNTIL);
+    serial[0] = (serial[0] & 0x7f) | 0x40;
+    for (size_t i = 0; i < sizeof(id); i++) {
+        name[3 + 2 * i] = hex[id[i] >> 4];
+        name[4 + 2 * i] = hex[id[i] & 0x0f];
+    }
+    ret = mbedtls_x509write_crt_set_subject_name(crt, name);
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_issuer_name(crt, name);
+    }
+    if (ret == 0) {
+        ret = mbedtls_x509write_crt_set_serial_raw(crt, serial, sizeof(serial));
+    }
+    return ret;
 }
 
 /* Pin DTLS stack to 1.2 for stable interop across mbedTLS versions. */
