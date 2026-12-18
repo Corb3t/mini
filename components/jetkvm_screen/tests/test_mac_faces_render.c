@@ -241,6 +241,25 @@ int main(int argc, char **argv)
     jetkvm_screen_mac_face_render(s_fb, &tb);
     assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
 
+    tb.missing = false;
+    tb.bambu.idle = true;
+    tb.bambu.done = false;
+    tb.bambu.held = false;
+    tb.bambu.pct = 0U;
+    tb.bambu.layer = 0U;
+    tb.bambu.total_layers = 0U;
+    tb.bambu.z_tenths = 0U;
+    snprintf(tb.bambu.job, sizeof(tb.bambu.job), "Ready");
+    snprintf(tb.bambu.phase, sizeof(tb.bambu.phase), "Idle");
+    snprintf(tb.bambu.eta, sizeof(tb.bambu.eta), "RH 16%%");
+    snprintf(tb.bambu.time_str, sizeof(tb.bambu.time_str), "Ready");
+    for (uint8_t layout = JETKVM_BAMBU_FACE_BUILD_PLATE;
+         layout <= JETKVM_BAMBU_FACE_JOB_TICKET; ++layout) {
+        tb.layout = layout;
+        jetkvm_screen_mac_face_render(s_fb, &tb);
+        assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 1000);
+    }
+
     printf("Native 240x240 face renderer host tests passed (18 layouts + missing + port bar)\n");
     return 0;
 }

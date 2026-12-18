@@ -22,6 +22,20 @@ static void fmt_mbps_compact(char *buf, size_t cap, uint16_t tenths)
     }
 }
 
+static void fmt_bambu_layer(char *buf, size_t cap,
+                            const jetkvm_bambu_telemetry_t *b, bool with_word)
+{
+    if (b->idle && b->total_layers == 0U && b->layer == 0U) {
+        (void)snprintf(buf, cap, "No job");
+    } else if (with_word) {
+        (void)snprintf(buf, cap, "Layer %u/%u", (unsigned)b->layer,
+                       (unsigned)b->total_layers);
+    } else {
+        (void)snprintf(buf, cap, "%u / %u", (unsigned)b->layer,
+                       (unsigned)b->total_layers);
+    }
+}
+
 static void render_homelab_missing(uint16_t *fb, bool printer, uint8_t issue,
                                    uint32_t bg, uint32_t accent, uint32_t fg)
 {
@@ -152,7 +166,7 @@ static void render_bambu_build_plate(uint16_t *fb, const jetkvm_screen_mac_telem
     jetkvm_fd_meter(fb, 13.0f, 164.0f, 214.0f, 8.0f, b->pct, mint, 0x2a463cU, 28, 2.0f);
 
     jetkvm_fd_icon(fb, JETKVM_FD_ICON_LAYER, 13.0f, 180.0f, 16.0f, muted, 2.2f);
-    (void)snprintf(buf, sizeof(buf), "Layer %u/%u", (unsigned)b->layer, (unsigned)b->total_layers);
+    fmt_bambu_layer(buf, sizeof(buf), b, true);
     jetkvm_fd_text(fb, &ui_font_font_book16, 35, 194, buf, JETKVM_FD_WHITE, 0, 0);
     (void)snprintf(buf, sizeof(buf), "%s %s", b->source[0] ? b->source : "AMS", b->material[0] ? b->material : "PLA");
     jetkvm_fd_text(fb, &ui_font_font_book16, 227, 194, buf, mint, 2, 0);
@@ -199,11 +213,15 @@ static void render_bambu_time_dial(uint16_t *fb, const jetkvm_screen_mac_telemet
                    120, 118, big, JETKVM_FD_WHITE, 1, -1);
 
     char buf[24];
-    (void)snprintf(buf, sizeof(buf), "%u%% done", (unsigned)b->pct);
+    if (b->idle) {
+        (void)snprintf(buf, sizeof(buf), "%s", b->eta[0] ? b->eta : "Standby");
+    } else {
+        (void)snprintf(buf, sizeof(buf), "%u%% done", (unsigned)b->pct);
+    }
     jetkvm_fd_text(fb, &ui_font_font_book16, 120, 141, buf, sun, 1, 0);
 
     jetkvm_fd_icon(fb, JETKVM_FD_ICON_LAYER, 64.0f, 162.0f, 17.0f, pink, 2.2f);
-    (void)snprintf(buf, sizeof(buf), "%u / %u", (unsigned)b->layer, (unsigned)b->total_layers);
+    fmt_bambu_layer(buf, sizeof(buf), b, false);
     jetkvm_fd_text(fb, &ui_font_font_book18, 86, 177, buf, JETKVM_FD_WHITE, 0, 0);
 
     jetkvm_fd_fill_rrect(fb, 13.0f, 190.0f, 214.0f, 1.0f, 0.0f, 0x513648U, 1.0f);
@@ -271,7 +289,7 @@ static void render_bambu_thermals(uint16_t *fb, const jetkvm_screen_mac_telemetr
 
     jetkvm_fd_fill_rrect(fb, 13.0f, 200.0f, 214.0f, 1.0f, 0.0f, 0x32435dU, 1.0f);
     jetkvm_fd_icon(fb, JETKVM_FD_ICON_LAYER, 12.0f, 207.0f, 16.0f, ice, 2.2f);
-    (void)snprintf(buf, sizeof(buf), "%u / %u", (unsigned)b->layer, (unsigned)b->total_layers);
+    fmt_bambu_layer(buf, sizeof(buf), b, false);
     jetkvm_fd_text(fb, &ui_font_font_book16, 34, 221, buf, JETKVM_FD_WHITE, 0, 0);
     (void)snprintf(buf, sizeof(buf), "%s %s", b->source[0] ? b->source : "AMS", b->material[0] ? b->material : "PLA");
     jetkvm_fd_text(fb, &ui_font_font_book16, 227, 221, buf, lime, 2, 0);
@@ -339,7 +357,7 @@ static void render_bambu_spool_rack(uint16_t *fb, const jetkvm_screen_mac_teleme
     jetkvm_fd_text(fb, &ui_font_font_book16, 227, 178, b->eta[0] ? b->eta : "Ready", fg, 2, 0);
 
     jetkvm_fd_icon(fb, JETKVM_FD_ICON_LAYER, 12.0f, 184.0f, 16.0f, 0xbea3ffU, 2.2f);
-    (void)snprintf(buf, sizeof(buf), "Layer %u/%u", (unsigned)b->layer, (unsigned)b->total_layers);
+    fmt_bambu_layer(buf, sizeof(buf), b, true);
     jetkvm_fd_text(fb, &ui_font_font_book16, 34, 198, buf, fg, 0, 0);
 
     draw_heat_pair(fb, b, 12, 206, 0xffbb82U, 0x7eeaffU, fg, 0);
@@ -381,10 +399,14 @@ static void render_bambu_layer_stack(uint16_t *fb, const jetkvm_screen_mac_telem
 
     char buf[24];
     jetkvm_fd_text(fb, &ui_font_font_book16, 98, 82, "LAYER", blue, 0, 0);
-    (void)snprintf(buf, sizeof(buf), "%u", (unsigned)b->layer);
-    jetkvm_fd_text(fb, &ui_font_font_bold30, 97, 112, buf, JETKVM_FD_WHITE, 0, -1);
-    (void)snprintf(buf, sizeof(buf), "/ %u", (unsigned)b->total_layers);
-    jetkvm_fd_text(fb, &ui_font_font_book16, 166, 110, buf, 0xc0c9fcU, 0, 0);
+    if (b->idle && b->total_layers == 0U && b->layer == 0U) {
+        jetkvm_fd_text(fb, &ui_font_font_bold30, 97, 112, "--", JETKVM_FD_WHITE, 0, -1);
+    } else {
+        (void)snprintf(buf, sizeof(buf), "%u", (unsigned)b->layer);
+        jetkvm_fd_text(fb, &ui_font_font_bold30, 97, 112, buf, JETKVM_FD_WHITE, 0, -1);
+        (void)snprintf(buf, sizeof(buf), "/ %u", (unsigned)b->total_layers);
+        jetkvm_fd_text(fb, &ui_font_font_book16, 166, 110, buf, 0xc0c9fcU, 0, 0);
+    }
     (void)snprintf(buf, sizeof(buf), "%u.%u mm", (unsigned)(b->z_tenths / 10U), (unsigned)(b->z_tenths % 10U));
     jetkvm_fd_text(fb, &ui_font_font_book18, 98, 134, buf, blue, 0, 0);
     (void)snprintf(buf, sizeof(buf), "%u%%", (unsigned)b->pct);
@@ -430,7 +452,11 @@ static void render_bambu_job_ticket(uint16_t *fb, const jetkvm_screen_mac_teleme
 
     jetkvm_fd_icon(fb, JETKVM_FD_ICON_LAYER, 12.0f, 152.0f, 16.0f, JETKVM_FD_INK, 2.2f);
     jetkvm_fd_text(fb, &ui_font_font_book16, 35, 166, "Layer", JETKVM_FD_INK, 0, 0);
-    (void)snprintf(buf, sizeof(buf), "%u / %u", (unsigned)b->layer, (unsigned)b->total_layers);
+    if (b->idle && b->total_layers == 0U && b->layer == 0U) {
+        (void)snprintf(buf, sizeof(buf), "--");
+    } else {
+        (void)snprintf(buf, sizeof(buf), "%u / %u", (unsigned)b->layer, (unsigned)b->total_layers);
+    }
     jetkvm_fd_text(fb, &ui_font_font_book16, 227, 166, buf, JETKVM_FD_INK, 2, 0);
 
     jetkvm_fd_icon(fb, JETKVM_FD_ICON_SPOOL, 12.0f, 174.0f, 16.0f, accent, 2.2f);
@@ -535,11 +561,11 @@ static void render_unraid_array_bay(uint16_t *fb, const jetkvm_screen_mac_teleme
         int y = 64 + i * 20;
         const jetkvm_unraid_disk_t *dk = &u->disks[i];
         jetkvm_fd_fill_rrect(fb, 12.0f, (float)y, 216.0f, 17.0f, 4.0f, 0x2b2d33U, 1.0f);
-        char lbl[8];
+        char lbl[16];
         if (dk->label[0]) {
             (void)snprintf(lbl, sizeof(lbl), "%.4s", dk->label);
         } else {
-            (void)snprintf(lbl, sizeof(lbl), "D%d", i + 1);
+            (void)snprintf(lbl, sizeof(lbl), "D%u", (unsigned)(i + 1));
         }
         jetkvm_fd_text(fb, &ui_font_font_book16, 17, y + 13, lbl, JETKVM_FD_WHITE, 0, -1);
         jetkvm_fd_meter(fb, 54.0f, (float)(y + 4), 116.0f, 9.0f, dk->pct,
@@ -665,12 +691,15 @@ static void render_unraid_airwaves(uint16_t *fb, const jetkvm_screen_mac_telemet
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_UP, 96.0f, 131.0f, 17.0f, pink, 2.8f);
         fmt_mbps_compact(buf, sizeof(buf), u->up_mbps_tenths);
         jetkvm_fd_text(fb, &ui_font_font_bold20, 117, 146, buf, pink, 0, -1);
-        jetkvm_fd_text(fb, &ui_font_font_book16, 227, 145, "Mbps", 0xc8c9ebU, 2, 0);
+        jetkvm_fd_text(fb, &ui_font_font_book16, 227, 145, "Mb/s", 0xc8c9ebU, 2, 0);
     } else if (u->net_present) {
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_NET, 12.0f, 40.0f, 22.0f, blue, 2.3f);
         jetkvm_fd_text(fb, &ui_font_font_bold20, 40, 58, "Unraid LAN", JETKVM_FD_WHITE, 0, 0);
         jetkvm_fd_text(fb, &ui_font_font_book16, 227, 57, "Live", blue, 2, 0);
-        jetkvm_fd_text(fb, &ui_font_font_book16, 13, 77, "No Wi-Fi AP feed", 0xc8c9ebU, 0, 0);
+        (void)snprintf(buf, sizeof(buf), "%.12s %.6s (60s)",
+                       u->host[0] ? u->host : "Server",
+                       u->net_label[0] ? u->net_label : "LAN");
+        jetkvm_fd_text(fb, &ui_font_font_book16, 13, 77, buf, 0xc8c9ebU, 0, 0);
         jetkvm_fd_trace(fb, rx, cnt, 13.0f, 86.0f, 213.0f, 38.0f, max_v, blue, 2.2f, true, false, false);
         jetkvm_fd_trace(fb, tx, cnt, 13.0f, 86.0f, 213.0f, 38.0f, max_v, pink, 2.2f, true, false, false);
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_DOWN, 12.0f, 131.0f, 17.0f, blue, 2.8f);
@@ -679,7 +708,7 @@ static void render_unraid_airwaves(uint16_t *fb, const jetkvm_screen_mac_telemet
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_UP, 96.0f, 131.0f, 17.0f, pink, 2.8f);
         fmt_mbps_compact(buf, sizeof(buf), u->up_mbps_tenths);
         jetkvm_fd_text(fb, &ui_font_font_bold20, 117, 146, buf, pink, 0, -1);
-        jetkvm_fd_text(fb, &ui_font_font_book16, 227, 145, "Mbps", 0xc8c9ebU, 2, 0);
+        jetkvm_fd_text(fb, &ui_font_font_book16, 227, 145, "Mb/s", 0xc8c9ebU, 2, 0);
     } else {
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_OFFLINE, 102.0f, 48.0f, 34.0f, pink, 2.2f);
         jetkvm_fd_text(fb, &ui_font_font_bold20, 120, 106, "No Wi-Fi data", JETKVM_FD_WHITE, 1, 0);
@@ -873,7 +902,7 @@ static void render_unraid_strip_chart(uint16_t *fb, const jetkvm_screen_mac_tele
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_UP, 94.0f, 147.0f, 16.0f, red, 2.8f);
         fmt_mbps_compact(buf, sizeof(buf), u->up_mbps_tenths);
         jetkvm_fd_text(fb, &ui_font_font_bold20, 114, 162, buf, red, 0, -1);
-        jetkvm_fd_text(fb, &ui_font_font_book16, 227, 161, "Mbps", JETKVM_FD_INK, 2, 0);
+        jetkvm_fd_text(fb, &ui_font_font_book16, 227, 161, "Mb/s", JETKVM_FD_INK, 2, 0);
     } else {
         jetkvm_fd_icon(fb, JETKVM_FD_ICON_OFFLINE, 12.0f, 132.0f, 18.0f, red, 2.2f);
         jetkvm_fd_text(fb, &ui_font_font_book16, 38, 147, "Check Wi-Fi feed", JETKVM_FD_INK, 0, 0);

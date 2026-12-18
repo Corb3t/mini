@@ -13,6 +13,7 @@ idf_component_register(
         "jetkvm_screen_regulatory.c"
         "jetkvm_screen_access_point.c"
         "jetkvm_screen_activity.c"
+        "jetkvm_screen_deck.c"
         "jetkvm_screen_mac_faces.c"
         "jetkvm_screen_homelab_faces.c"
         "regulatory.c"

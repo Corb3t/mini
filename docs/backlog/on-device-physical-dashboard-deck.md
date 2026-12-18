@@ -1,6 +1,6 @@
 # Backlog Spec: On-Device Two-Button Physical Dashboard Deck Customization
 
-Status: Ready for implementation
+Status: Core deck shipped in #21 and #22 (activity auto-switch in flight on feat/activity-auto-switch-deck). Post-audit hardening tracked in [audit-remediation-2026-12-18.md](audit-remediation-2026-12-18.md) (AUD-05, AUD-08, AUD-09).
 Target components: `components/jetkvm_screen`, `components/webrtc_transport/api_http.c`, `apps/jetkvm-command-center`, `Corb3t/jetkvm-desk-vision`
 
 ## User Story

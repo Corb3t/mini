@@ -863,6 +863,37 @@ static void test_kvm_busy_preemption_and_daemon_exclusion(void)
     webrtc_activity_get_summary_at(56100U, &sum_after_bg);
     assert(!sum_after_bg.has_active_agent);
     assert(sum_after_bg.active_actor_count == 0U);
+    assert(sum_after_bg.agent_calls == 3U);
+
+    assert(webrtc_activity_is_readonly_daemon_tool("getActivityState", "rpc:getActivityState"));
+    assert(webrtc_activity_is_readonly_daemon_tool("getDeviceHealth", "rpc:getDeviceHealth"));
+    assert(webrtc_activity_is_readonly_daemon_tool("listStorageFiles", "rpc:listStorageFiles"));
+    assert(webrtc_activity_is_readonly_daemon_tool("isAuthenticated", "rpc:isAuthenticated"));
+    assert(webrtc_activity_is_readonly_daemon_tool("ping", "rpc:ping"));
+    assert(webrtc_activity_is_readonly_daemon_tool("display_card", "screen"));
+    assert(webrtc_activity_is_readonly_daemon_tool("screenshot", "full"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("screenshot", "region"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("getMqttSettings", "rpc:getMqttSettings"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("getWifiAccessPoint", "rpc:getWifiAccessPoint"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("getKeyboardMacros", "rpc:getKeyboardMacros"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("getUpdateStatus", "rpc:getUpdateStatus"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("getAuditLedger", "rpc:getAuditLedger"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("getApiAccess", "rpc:getApiAccess"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("setDisplayDeck", "rpc:setDisplayDeck"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("wakeHost", "rpc:wakeHost"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("reboot", "rpc:reboot"));
+    assert(!webrtc_activity_is_readonly_daemon_tool("absMouseReport", "rpc:absMouseReport"));
+
+    assert(webrtc_activity_can_suppress_daemon_audit(
+        "jetkvm-desk-hub", "antigravity-admin", "jetkvm-desk-hub/1.0", "antigravity"));
+    assert(webrtc_activity_can_suppress_daemon_audit(
+        "", "macbook", "JetKVMCommandCenter/2.2 (macOS)", ""));
+    assert(!webrtc_activity_can_suppress_daemon_audit(
+        "jetkvm-desk-hub", "claude-token", "jetkvm-desk-hub/1.0", "claude-code"));
+    assert(!webrtc_activity_can_suppress_daemon_audit(
+        "jetkvm-command-center", "cursor-dev", "JetKVMCommandCenter/2.2", "cursor"));
+    assert(webrtc_activity_can_suppress_daemon_audit(
+        "jetkvm-desk-hub", "jetkvm-desk-hub", "jetkvm-desk-hub/1.0", "mcp"));
 }
 
 int main(void)

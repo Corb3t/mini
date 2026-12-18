@@ -127,6 +127,11 @@ typedef struct {
     uint32_t tick;
     uint16_t ttl_sec;
     bool activate;
+    bool force_activate;
+    bool auto_switch;
+    uint8_t port_bar_mode;
+    uint8_t contrast_mode;
+    uint8_t trace_scale_mode;
     union {
         struct {
             uint8_t cpu;

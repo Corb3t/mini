@@ -3032,6 +3032,60 @@ static void test_activity_state(void)
     assert(strcmp(out, "{\"jsonrpc\":\"2.0\",\"id\":94,\"result\":{\"verified\":true}}") == 0);
 }
 
+static bool deck_test_get(void *result_cjson, void *ctx)
+{
+    uint32_t *rev = (uint32_t *)ctx;
+    cJSON *res = (cJSON *)result_cjson;
+    return cJSON_AddNumberToObject(res, "revision", (double)*rev) != NULL &&
+           cJSON_AddStringToObject(res, "activeView", "unraid_array_bay") != NULL;
+}
+
+static const char *deck_test_set(const void *params_cjson, void *result_cjson,
+                                 bool *invalid_params, bool *conflict, void *ctx)
+{
+    uint32_t *rev = (uint32_t *)ctx;
+    const cJSON *p = (const cJSON *)params_cjson;
+    const cJSON *exp = cJSON_GetObjectItemCaseSensitive(p, "expectedRevision");
+    if (cJSON_IsNumber(exp) && (uint32_t)exp->valuedouble != *rev) {
+        *conflict = true;
+        return "Deck revision changed on device";
+    }
+    const cJSON *act = cJSON_GetObjectItemCaseSensitive(p, "activeView");
+    if (!cJSON_IsString(act)) {
+        *invalid_params = true;
+        return "activeView required";
+    }
+    (*rev)++;
+    return deck_test_get(result_cjson, ctx) ? NULL : "oom";
+}
+
+static void test_display_deck(void)
+{
+    assert(!jetkvm_control_rpc_counts_as_activity("getDisplayDeck"));
+    assert(jetkvm_control_rpc_counts_as_activity("setDisplayDeck"));
+    jetkvm_control_set_default_display_deck_context(NULL);
+    display_test_error("getDisplayDeck", "null", -32603);
+    display_test_error("setDisplayDeck", "{\"activeView\":\"overview\"}", -32603);
+
+    uint32_t rev = 2U;
+    jetkvm_display_deck_context_t deck = {
+        .get_json = deck_test_get,
+        .set_json = deck_test_set,
+        .ctx = &rev,
+    };
+    jetkvm_control_set_default_display_deck_context(&deck);
+    expect_rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getDeviceCapabilities\"}",
+               "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[\"display_deck\"]}");
+    expect_rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getDisplayDeck\"}",
+               "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"revision\":2,\"activeView\":\"unraid_array_bay\"}}");
+    display_test_error("getDisplayDeck", "{\"x\":1}", -32602);
+    display_test_error("setDisplayDeck", "[]", -32602);
+    display_test_error("setDisplayDeck", "{\"expectedRevision\":99,\"activeView\":\"overview\"}", -32009);
+    expect_rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"setDisplayDeck\",\"params\":{\"expectedRevision\":2,\"activeView\":\"overview\"}}",
+               "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"revision\":3,\"activeView\":\"unraid_array_bay\"}}");
+    jetkvm_control_set_default_display_deck_context(NULL);
+}
+
 int main(void)
 {
     test_api_access_rpc();
@@ -5024,6 +5078,7 @@ int main(void)
 
     test_local_display();
     test_display_schedule();
+    test_display_deck();
     test_activity_state();
     puts("JetKVM control protocol vectors: OK");
     return 0;

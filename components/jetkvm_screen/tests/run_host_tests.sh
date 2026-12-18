@@ -30,6 +30,17 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic \
     -o "$build_dir/test_jetkvm_screen_orientation"
 
 ASAN_OPTIONS=detect_leaks=1 "$build_dir/test_jetkvm_screen_orientation"
+
+cc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -DJETKVM_DECK_NO_LVGL=1 \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I"$component_dir" -I"$component_dir/include" \
+    "$component_dir/jetkvm_screen_orientation.c" \
+    "$component_dir/jetkvm_screen_deck.c" \
+    "$component_dir/tests/test_jetkvm_screen_deck.c" \
+    -o "$build_dir/test_jetkvm_screen_deck"
+
+ASAN_OPTIONS=detect_leaks=1 "$build_dir/test_jetkvm_screen_deck"
 python3 "$component_dir/tests/test_lvgl_memory_domain_static.py"
 python3 "$component_dir/tests/test_direct_preview_static.py"
 "$component_dir/tests/check_ui_contract.sh"

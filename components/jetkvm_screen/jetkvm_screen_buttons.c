@@ -12,6 +12,7 @@
 #include "jetkvm_board_config.h"
 #include "jetkvm_screen_activity.h"
 #include "jetkvm_screen_button.h"
+#include "jetkvm_screen_deck.h"
 #include "jetkvm_screen_home_address.h"
 #include "jetkvm_screen_orientation.h"
 #include "jetkvm_screen_regulatory.h"
@@ -170,16 +171,77 @@ static bool qr_view(void)
     return lv_screen_active() == objects.home_screen && jetkvm_screen_access_point_qr_shown();
 }
 
+static bool deck_view(void)
+{
+    return lv_screen_active() == objects.home_screen && jetkvm_screen_deck_ui_open();
+}
+
+static bool deck_reorder(void)
+{
+    return deck_view() && jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_REORDER;
+}
+
 static bool home(void)
 {
     lv_obj_t *screen = lv_screen_active();
-    return !wifi_setup_page() && !qr_view() &&
+    return !wifi_setup_page() && !qr_view() && !deck_view() &&
            (screen == objects.home_screen || screen == objects.no_network_screen);
 }
 
 static bool qr_offer(void)
 {
     return s_access_point && home() && lv_screen_active() == objects.home_screen;
+}
+
+static bool deck_hold_eligible(void)
+{
+    return pressed == BUTTON_BOTTOM &&
+           (deck_view() ||
+            (home() && lv_screen_active() == objects.home_screen && !qr_offer()));
+}
+
+static bool s_deck_hold_strip;
+
+static void changed(lv_event_t *event);
+
+static void deck_hold_strip_show(bool holding)
+{
+    if (strip == NULL) {
+        return;
+    }
+    if (holding && !deck_view() && s_fullbleed && lv_screen_active() == objects.home_screen) {
+        if (!s_deck_hold_strip) {
+            s_deck_hold_strip = true;
+            lv_obj_add_flag(home_marks, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(top_icon, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(bottom_icon, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(strip, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    if (!holding && s_deck_hold_strip) {
+        s_deck_hold_strip = false;
+        changed(NULL);
+    }
+}
+
+static void deck_hold_act(void)
+{
+    s_deck_hold_strip = false;
+    if (jetkvm_screen_deck_hold_bottom(jetkvm_screen_deck_clock_ms())) {
+        changed(NULL);
+    }
+}
+
+static bool deck_tap_act(int side)
+{
+    uint64_t now_ms = jetkvm_screen_deck_clock_ms();
+    bool acted = side == BUTTON_TOP ? jetkvm_screen_deck_tap_top(now_ms) :
+                                      jetkvm_screen_deck_tap_bottom(now_ms);
+    if (acted) {
+        changed(NULL);
+    }
+    return acted;
 }
 
 static lv_obj_t *plain(lv_obj_t *parent, int x, int y, int w, int h, unsigned color)
@@ -361,7 +423,11 @@ static void focus(void)
 static void changed(lv_event_t *event)
 {
     (void)event;
+    s_deck_hold_strip = false;
     lv_obj_t *screen = lv_screen_active();
+    if (screen != objects.home_screen && jetkvm_screen_deck_overlay_visible()) {
+        jetkvm_screen_deck_close();
+    }
     item_count = selection = 0;
     hold_accept = NULL;
     s_qr_strip = qr_view();
@@ -390,6 +456,7 @@ static void changed(lv_event_t *event)
     /* Top button: open the menu on the home screen, end Wi-Fi setup on its
      * page, otherwise go back. */
     lv_label_set_text(top_icon, home()              ? LV_SYMBOL_LIST
+                                : deck_reorder()    ? LV_SYMBOL_OK
                                 : wifi_setup_page() ? (s_wifi_setup_stoppable ? LV_SYMBOL_CLOSE : "")
                                                     : LV_SYMBOL_LEFT);
     /* Bottom button: open the menu, step down, hold to accept, or scroll. */
@@ -398,7 +465,7 @@ static void changed(lv_event_t *event)
                                    : hold_accept                    ? LV_SYMBOL_OK
                                                                     : LV_SYMBOL_DOWN);
     /* In a menu a held bottom button accepts the entry; the small check says so. */
-    lv_label_set_text(hold_hint, item_count ? LV_SYMBOL_OK : "");
+    lv_label_set_text(hold_hint, (item_count || (deck_view() && !deck_reorder())) ? LV_SYMBOL_OK : "");
     lv_obj_set_style_text_color(top_icon, lv_color_white(), 0);
     lv_obj_set_style_text_color(bottom_icon, lv_color_white(), 0);
     lv_obj_add_flag(track, LV_OBJ_FLAG_HIDDEN);
@@ -419,7 +486,7 @@ static void changed(lv_event_t *event)
     lv_obj_set_flag(bottom_dot, LV_OBJ_FLAG_HIDDEN, qr_offer());
     lv_obj_set_flag(qr_mark, LV_OBJ_FLAG_HIDDEN, !qr_offer());
     if (screen == objects.boot_screen || screen == objects.rebooting_screen ||
-        (screen == objects.home_screen && s_fullbleed)) {
+        (screen == objects.home_screen && s_fullbleed && !deck_view())) {
         lv_obj_add_flag(strip, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_remove_flag(strip, LV_OBJ_FLAG_HIDDEN);
@@ -574,13 +641,15 @@ static void buttons_tick(void)
     }
     uint32_t elapsed = jetkvm_screen_button_held_ms(&s_buttons[pressed_button].state);
     uint32_t needed = hold_ms();
-    if ((pressed == BUTTON_BOTTOM && (item_count || hold_accept)) || wifi_setup_hold()) {
+    if ((pressed == BUTTON_BOTTOM && (item_count || hold_accept)) || wifi_setup_hold() || deck_hold_eligible()) {
         if (elapsed >= BUTTON_HOLD_SHOW_MS) {
             fill_width = elapsed < needed ? (int)(TRACK_WIDTH * elapsed / needed) : TRACK_WIDTH;
             place_track();
+            deck_hold_strip_show(true);
             lv_obj_remove_flag(track, LV_OBJ_FLAG_HIDDEN);
         } else {
             /* A released sample or a sampling gap restarted the hold. */
+            deck_hold_strip_show(false);
             lv_obj_add_flag(track, LV_OBJ_FLAG_HIDDEN);
         }
         if (elapsed >= needed) {
@@ -588,6 +657,11 @@ static void buttons_tick(void)
             if (wifi_setup_hold()) {
                 /* The icon stays until the state reports that setup ended. */
                 ui_call_rpc_handler("stopWifiSetup", NULL);
+                return;
+            }
+            if (deck_hold_eligible()) {
+                lv_obj_add_flag(track, LV_OBJ_FLAG_HIDDEN);
+                deck_hold_act();
                 return;
             }
             if (hold_accept != NULL) {
@@ -626,9 +700,14 @@ static void buttons_release(void)
     lv_obj_set_style_bg_color(bottom_dot, lv_color_white(), 0);
     lv_obj_set_style_text_color(qr_mark, lv_color_white(), 0);
     lv_obj_add_flag(track, LV_OBJ_FLAG_HIDDEN);
+    deck_hold_strip_show(false);
     if (press_used) {
         /* The hold has acted or the press lit a dark display; the release
          * is not a tap. */
+        return;
+    }
+    if (deck_view()) {
+        (void)deck_tap_act(side);
         return;
     }
     if (wifi_setup_page() || (side == BUTTON_BOTTOM && hold_accept != NULL)) {
@@ -727,6 +806,7 @@ void jetkvm_screen_buttons_init(TaskHandle_t task, uint32_t notify_bits)
 
 void jetkvm_screen_buttons_set_rotation(uint16_t degrees)
 {
+    jetkvm_screen_deck_set_rotation(degrees);
     if (degrees == s_degrees) {
         return;
     }
@@ -789,11 +869,11 @@ void jetkvm_screen_buttons_set_fullbleed(bool fullbleed)
 bool jetkvm_screen_buttons_poll(bool preview)
 {
     bool busy = false;
-    uint32_t changed = __atomic_exchange_n(&s_changed, 0, __ATOMIC_RELAXED);
+    uint32_t edges = __atomic_exchange_n(&s_changed, 0, __ATOMIC_RELAXED);
     for (unsigned i = 0; i < BUTTON_COUNT; i++) {
         jetkvm_screen_button_t *button = &s_buttons[i].state;
         jetkvm_screen_button_edge_t edge = jetkvm_screen_button_sample(
-            button, gpio_get_level(s_buttons[i].pin) == 0, (changed >> i) & 1U, lv_tick_get());
+            button, gpio_get_level(s_buttons[i].pin) == 0, (edges >> i) & 1U, lv_tick_get());
         if (preview) {
             buttons_preview_edge(i, edge);
         } else if (edge == JETKVM_SCREEN_BUTTON_PRESSED) {
@@ -809,7 +889,12 @@ bool jetkvm_screen_buttons_poll(bool preview)
         }
     }
     if (!preview) {
+        bool was_deck = deck_view();
         buttons_tick();
+        jetkvm_screen_deck_tick(jetkvm_screen_deck_clock_ms());
+        if (was_deck && !deck_view()) {
+            changed(NULL);
+        }
     }
     return busy;
 }

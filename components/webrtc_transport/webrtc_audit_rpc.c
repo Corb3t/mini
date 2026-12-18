@@ -273,6 +273,12 @@ static bool populate_lite_activity_json(
                                  (double)sum->sd_file_bytes)) {
         return false;
     }
+    if (!cJSON_AddNumberToObject(result, "agentCalls",
+                                 (double)sum->agent_calls) ||
+        !cJSON_AddNumberToObject(result, "agentInputCalls",
+                                 (double)sum->agent_input_calls)) {
+        return false;
+    }
     if (sum->has_last_agent) {
         const char *shown_last =
             (!is_admin && sum->last_agent_is_token) ? "API client" :

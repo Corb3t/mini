@@ -5,6 +5,7 @@
 
 #include "api_server.h"
 
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@
 #include "jetkvm_hid_input.h"
 #include "jetkvm_memory_policy.h"
 #include "jetkvm_screen.h"
+#include "jetkvm_screen_deck.h"
 #include "jetkvm_virtual_media.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
@@ -803,11 +805,63 @@ static void report_input_activity(const api_call_t *call, const char *method,
 
 static bool reply_has_result(const char *reply, size_t size)
 {
-    cJSON *parsed = cJSON_ParseWithLength(reply, size);
-    bool result = parsed &&
-        cJSON_GetObjectItemCaseSensitive(parsed, "result") != NULL;
-    cJSON_Delete(parsed);
-    return result;
+    if (reply == NULL || size < 10U) {
+        return false;
+    }
+    const char *p = reply;
+    const char *end = reply + size;
+    int depth = 0;
+    bool expect_key = false;
+    while (p < end) {
+        char c = *p;
+        if (c == '{' || c == '[') {
+            ++depth;
+            if (depth == 1 && c == '{') {
+                expect_key = true;
+            }
+            ++p;
+        } else if (c == '}' || c == ']') {
+            --depth;
+            expect_key = false;
+            ++p;
+        } else if (c == ',') {
+            if (depth == 1) {
+                expect_key = true;
+            }
+            ++p;
+        } else if (c == '"') {
+            const char *s = p + 1;
+            ++p;
+            while (p < end && *p != '"') {
+                if (*p == '\\' && p + 1 < end) {
+                    p += 2;
+                } else {
+                    ++p;
+                }
+            }
+            if (p >= end) {
+                return false;
+            }
+            size_t slen = (size_t)(p - s);
+            ++p;
+            if (depth == 1 && expect_key) {
+                expect_key = false;
+                while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' ||
+                                   *p == '\n')) {
+                    ++p;
+                }
+                if (p < end && *p == ':') {
+                    ++p;
+                    if (slen == 6U && memcmp(s, "result", 6U) == 0) {
+                        return true;
+                    }
+                }
+            }
+        } else {
+            ++p;
+        }
+    }
+    return false;
 }
 
 static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
@@ -870,11 +924,20 @@ static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
         (void)httpd_resp_send(job->req, reply, (ssize_t)reply_size);
         api_add_resp_bytes(call, reply_size);
         call->audit_status = (uint16_t)call->rpc_status;
-        if (jetkvm_api_method_is_input(method->valuestring) &&
-            reply_has_result(reply, reply_size)) {
+        bool is_input = jetkvm_api_method_is_input(method->valuestring);
+        if (is_input && reply_has_result(reply, reply_size)) {
             report_input_activity(
                 call, method->valuestring,
                 cJSON_GetObjectItemCaseSensitive(request, "params"));
+        } else if (bg_daemon && !interactive && !is_input &&
+                   call->rpc_status == 200 &&
+                   webrtc_activity_can_suppress_daemon_audit(
+                       call->header_agent, call->identity.name,
+                       call->header_ua, call->identity.client) &&
+                   webrtc_activity_is_readonly_daemon_tool(method->valuestring,
+                                                           rpc_tgt) &&
+                   reply_has_result(reply, reply_size)) {
+            call->suppress_daemon_audit = true;
         }
     } else {
         ESP_LOGW(TAG, "no reply to %s of token %s", method->valuestring,
@@ -891,7 +954,8 @@ static void run_rpc(const api_job_t *job, api_call_t *call, bool bg_daemon)
     cJSON_Delete(request);
 }
 
-static void run_screenshot(const api_job_t *job, api_call_t *call)
+static void run_screenshot(const api_job_t *job, api_call_t *call,
+                           bool bg_daemon)
 {
     jetkvm_video_screenshot_request_t request = { 0 };
     jetkvm_video_screenshot_t screenshot = { 0 };
@@ -931,9 +995,21 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
     } else {
         reason = api_screenshot(&request, &screenshot);
     }
+    bool can_suppress =
+        bg_daemon && !job->has_region &&
+        webrtc_activity_can_suppress_daemon_audit(
+            call->header_agent, call->identity.name, call->header_ua,
+            call->identity.client);
     if (reason) {
-        ESP_LOGW(TAG, "no screenshot for token %s: %s", call->identity.name,
-                 reason);
+        bool routine_no_signal =
+            can_suppress &&
+            strcmp(reason, "the connected computer sends no picture") == 0;
+        if (!routine_no_signal) {
+            ESP_LOGW(TAG, "no screenshot for token %s: %s",
+                     call->identity.name, reason);
+        } else {
+            call->suppress_daemon_audit = true;
+        }
         error = make_error(503, -32603, "%s", reason);
         api_send_error(job->req, NULL, &error, call);
         return;
@@ -941,7 +1017,12 @@ static void run_screenshot(const api_job_t *job, api_call_t *call)
     api_note_audit_detail(call, "screenshot",
                           job->has_region ? "region" : "full", "ok", 200U,
                           "Took a screenshot");
-    api_report_activity_ex(call, "Took a screenshot", NULL, false, NULL, false);
+    if (!can_suppress) {
+        api_report_activity_ex(call, "Took a screenshot", NULL, false, NULL,
+                               false);
+    } else {
+        call->suppress_daemon_audit = true;
+    }
     httpd_resp_set_type(job->req, "image/jpeg");
     httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
     (void)httpd_resp_send(job->req, (const char *)screenshot.jpeg,
@@ -1724,6 +1805,39 @@ static void maybe_record_display_card_audit(
     api_wake_audit_flusher(false);
 }
 
+static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
+{
+    size_t pos = 0U;
+    if (cap < 4U) {
+        if (cap > 0U) buf[0] = '\0';
+        return;
+    }
+    buf[pos++] = '[';
+    const struct { uint8_t bit; const char *name; } entries[3] = {
+        { JETKVM_DECK_FAMILY_BIT_UNRAID, "\"unraid\"" },
+        { JETKVM_DECK_FAMILY_BIT_MAC, "\"mac\"" },
+        { JETKVM_DECK_FAMILY_BIT_BAMBU, "\"bambu\"" },
+    };
+    bool first = true;
+    for (size_t i = 0U; i < 3U; ++i) {
+        if ((fmask & entries[i].bit) == 0U) {
+            continue;
+        }
+        size_t n = strlen(entries[i].name);
+        if (pos + n + 3U >= cap) {
+            break;
+        }
+        if (!first) {
+            buf[pos++] = ',';
+        }
+        memcpy(buf + pos, entries[i].name, n);
+        pos += n;
+        first = false;
+    }
+    buf[pos++] = ']';
+    buf[pos] = '\0';
+}
+
 /* Handled outside s_queue so display widget pushes never occupy KVM/HID/MCP
  * worker slots and keep large structs off httpd's internal-RAM stack. */
 static esp_err_t api_display_card_handler(httpd_req_t *req)
@@ -1924,6 +2038,20 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_GetObjectItemCaseSensitive(root, "activate");
     bool req_activate =
         cJSON_IsBool(activate_top) ? cJSON_IsTrue(activate_top) : true;
+    const cJSON *force_act_top =
+        cJSON_GetObjectItemCaseSensitive(root, "forceActivate");
+    bool is_desk_hub_daemon =
+        strcasecmp(work->h_agent, "jetkvm-desk-hub") == 0;
+    bool req_force_activate =
+        cJSON_IsBool(force_act_top) ? cJSON_IsTrue(force_act_top) :
+                                      !is_desk_hub_daemon;
+    const cJSON *auto_sw_top =
+        cJSON_GetObjectItemCaseSensitive(root, "auto_switch");
+    if (!cJSON_IsBool(auto_sw_top)) {
+        auto_sw_top = cJSON_GetObjectItemCaseSensitive(root, "autoSwitch");
+    }
+    bool req_auto_switch =
+        cJSON_IsBool(auto_sw_top) && cJSON_IsTrue(auto_sw_top);
     if (kvm_busy && !req_activate) {
         cJSON_Delete(root);
         jetkvm_memory_policy_control_free(work);
@@ -1973,6 +2101,8 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         const cJSON *act_it =
             cJSON_GetObjectItemCaseSensitive(root, "activate");
         mt->activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
+        mt->force_activate = mt->activate && req_force_activate;
+        mt->auto_switch = mt->activate && req_auto_switch;
         if (!mt->use_local_mcp) {
             const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
             const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
@@ -2072,16 +2202,40 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_mac_telemetry(mt);
+        jetkvm_screen_deck_snapshot_t deck_snap;
+        jetkvm_screen_deck_get_snapshot(&deck_snap);
+        uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
+                               deck_snap.active_view :
+                               (deck_snap.active_slot < deck_snap.count ?
+                                    deck_snap.order[deck_snap.active_slot] :
+                                    JETKVM_DECK_VIEW_OVERVIEW);
+        uint8_t cur_native = jetkvm_deck_view_to_native_layout(active_v);
+        const char *view_kind =
+            cur_native != JETKVM_MAC_FACE_NONE ?
+                "mac_face" :
+                jetkvm_deck_view_slug(active_v);
         const char *active_name =
-            jetkvm_mac_face_name(jetkvm_screen_get_mac_face_layout());
+            jetkvm_mac_face_name(cur_native != JETKVM_MAC_FACE_NONE ?
+                                     cur_native :
+                                     mac_layout);
         if (active_name == NULL || active_name[0] == '\0') {
             active_name = "pulse";
         }
-        char ok_mac[128];
+        char fams_json[40];
+        format_deck_families_json(deck_snap.family_mask, fams_json,
+                                  sizeof(fams_json));
+        int64_t manual_age = deck_snap.manual_age_sec == UINT32_MAX ?
+                                 -1 :
+                                 (int64_t)deck_snap.manual_age_sec;
+        char ok_mac[320];
         int ok_len = snprintf(
             ok_mac, sizeof(ok_mac),
-            "{\"ok\":true,\"view\":\"mac_face\",\"layout\":\"%s\"}",
-            active_name);
+            "{\"ok\":true,\"view\":\"%s\",\"layout\":\"%s\",\"activeView\":\"%s\","
+            "\"deckRevision\":%" PRIu32 ",\"customized\":%s,\"enabledFamilies\":%s,"
+            "\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
+            view_kind, active_name, jetkvm_deck_view_slug(active_v),
+            deck_snap.revision, deck_snap.customized ? "true" : "false", fams_json,
+            deck_snap.auto_switch ? "true" : "false", manual_age);
         if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
             ok_len = (int)strlen(ok_mac);
         }
@@ -2092,7 +2246,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         (void)httpd_resp_send(req, ok_mac, (ssize_t)ok_len);
         webrtc_activity_add_api_tx((size_t)ok_len);
-        if (activate) {
+        if (activate && !(req_auto_switch && is_desk_hub_daemon)) {
             int64_t end_us = esp_timer_get_time();
             uint32_t dur_ms = end_us > start_us ?
                                   (uint32_t)((end_us - start_us) / 1000LL) :
@@ -2133,6 +2287,8 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_GetObjectItemCaseSensitive(root, "activate");
     card->activate =
         cJSON_IsBool(activate_it) ? cJSON_IsTrue(activate_it) : true;
+    card->force_activate = card->activate && req_force_activate;
+    card->auto_switch = card->activate && req_auto_switch;
 
     const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
     if (cJSON_IsArray(bars)) {
@@ -2183,21 +2339,45 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
     portEXIT_CRITICAL(&s_lock);
     jetkvm_screen_set_desk_card(card);
+    jetkvm_screen_deck_snapshot_t deck_snap;
+    jetkvm_screen_deck_get_snapshot(&deck_snap);
+    uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
+                           deck_snap.active_view :
+                           (deck_snap.active_slot < deck_snap.count ?
+                                deck_snap.order[deck_snap.active_slot] :
+                                JETKVM_DECK_VIEW_DESK_CARD);
+    char fams_json[40];
+    format_deck_families_json(deck_snap.family_mask, fams_json,
+                              sizeof(fams_json));
+    int64_t manual_age = deck_snap.manual_age_sec == UINT32_MAX ?
+                             -1 :
+                             (int64_t)deck_snap.manual_age_sec;
+    char ok_json[288];
+    int ok_len = snprintf(
+        ok_json, sizeof(ok_json),
+        "{\"ok\":true,\"view\":\"desk_hub\",\"activeView\":\"%s\","
+        "\"deckRevision\":%" PRIu32 ",\"customized\":%s,\"enabledFamilies\":%s,"
+        "\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
+        jetkvm_deck_view_slug(active_v), deck_snap.revision,
+        deck_snap.customized ? "true" : "false", fams_json,
+        deck_snap.auto_switch ? "true" : "false", manual_age);
+    if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_json)) {
+        ok_len = (int)strlen(ok_json);
+    }
 
     bool close_sock = kvm_busy || viewer_streaming;
-    static const char ok_json[] = "{\"ok\":true,\"view\":\"desk_hub\"}";
     api_set_json_headers(req, 200);
     if (close_sock) {
         (void)httpd_resp_set_hdr(req, "Connection", "close");
     }
-    (void)httpd_resp_send(req, ok_json, (ssize_t)(sizeof(ok_json) - 1U));
-    webrtc_activity_add_api_tx(sizeof(ok_json) - 1U);
-    if (activate) {
+    (void)httpd_resp_send(req, ok_json, (ssize_t)ok_len);
+    webrtc_activity_add_api_tx((size_t)ok_len);
+    if (activate && !(req_auto_switch && is_desk_hub_daemon)) {
         int64_t end_us = esp_timer_get_time();
         uint32_t dur_ms =
             end_us > start_us ? (uint32_t)((end_us - start_us) / 1000LL) : 0U;
         maybe_record_display_card_audit(
-            &identity, ts, work, (uint32_t)received, sizeof(ok_json) - 1U,
+            &identity, ts, work, (uint32_t)received, (uint32_t)ok_len,
             dur_ms, dedup_title[0] != '\0' ? dedup_title : "desk_hub",
             "Updated Desk Hub display card");
     }
@@ -2351,6 +2531,7 @@ static void run_job(api_job_t *job, api_call_t *call)
         call->resp_bytes = 0U;
         call->audit_status = 0U;
         call->audit_is_input = false;
+        call->suppress_daemon_audit = false;
         call->audit_outcome[0] = '\0';
         call->audit_tool[0] = '\0';
         call->audit_target[0] = '\0';
@@ -2364,7 +2545,7 @@ static void run_job(api_job_t *job, api_call_t *call)
             run_rpc(job, call, bg_daemon);
             break;
         case API_ROUTE_SCREENSHOT:
-            run_screenshot(job, call);
+            run_screenshot(job, call, bg_daemon);
             break;
         case API_ROUTE_MCP:
             api_mcp_handle(call, job->req, job->body, job->body_size);
@@ -2389,8 +2570,10 @@ static void run_job(api_job_t *job, api_call_t *call)
                 call->activity_seq, (uint64_t)(end_us / 1000LL), dur_ms,
                 call->req_bytes, call->resp_bytes, st, outcome,
                 call->audit_tool, call->audit_target, call->audit_action);
-        } else if (call->audit_tool[0] != '\0' || call->audit_action[0] != '\0' ||
-                   strcmp(outcome, "ok") != 0) {
+        } else if (!call->suppress_daemon_audit &&
+                   (call->audit_tool[0] != '\0' ||
+                    call->audit_action[0] != '\0' ||
+                    strcmp(outcome, "ok") != 0)) {
             webrtc_activity_record_t rec = {
                 .now_ms = (uint64_t)(end_us / 1000LL),
                 .unix_sec = (int64_t)time(NULL),
