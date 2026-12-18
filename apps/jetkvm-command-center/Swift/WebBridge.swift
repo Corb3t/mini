@@ -12,6 +12,8 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     @Published var statusState = MenuBarStatusState()
     @Published var fleetMode: FleetSourceMode = .live
     @Published var appearance: AppearanceMode = .system
+    @Published var deviceView: String = "a"
+    @Published var privacyBlur: Bool = false
     @Published var demoScenariosVisible: Bool = AppOptions.current.demoUnlocked
     @Published var popoverHeight: CGFloat = 478
     var onOpenDetachedConsole: ((String, String, String, String) -> Void)?
@@ -163,6 +165,12 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let activeViewers = body["activeViewers"] as? Int ?? statusState.activePersonViewers
             let activeMCP = body["activeMCP"] as? Int ?? statusState.activeMCPSessions
             let scRaw = body["scenario"] as? String ?? fleetMode.rawValue
+            if let view = body["deviceView"] as? String, (view == "a" || view == "b"), deviceView != view {
+                deviceView = view
+            }
+            if let blur = body["privacyBlur"] as? Bool, privacyBlur != blur {
+                privacyBlur = blur
+            }
             let nextMode = FleetSourceMode(rawValue: scRaw) ?? .live
             if fleetMode != nextMode {
                 fleetMode = nextMode
@@ -558,6 +566,9 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 self.finishInputAction(reqId: reqId, id: id, op: "click", ok: res.ok, message: res.message, quiet: quiet)
             }
 
+        case "openSettings":
+            CommandCenterMenu.shared.showSettings()
+
         case "setLaunchAtLogin":
             let enabled = body["enabled"] as? Bool ?? false
             setLaunchAtLogin(enabled)
@@ -850,7 +861,25 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
     }
 
     func openPreferences() {
-        webView.evaluateJavaScript("window.openPreferences?.()", completionHandler: nil)
+        CommandCenterMenu.shared.showSettings()
+    }
+
+    func setDeviceView(_ view: String) {
+        let normalized = (view == "b") ? "b" : "a"
+        deviceView = normalized
+        if let json = jsJSON(normalized) {
+            webView.evaluateJavaScript("window.setDeviceView?.(\(json));", completionHandler: nil)
+        }
+    }
+
+    func setPrivacyBlur(_ enabled: Bool) {
+        privacyBlur = enabled
+        let flag = enabled ? "true" : "false"
+        webView.evaluateJavaScript("window.setPrivacyBlur?.(\(flag));", completionHandler: nil)
+    }
+
+    func resetDemoFleet() {
+        webView.evaluateJavaScript("window.resetDemoFleet?.();", completionHandler: nil)
     }
 
     func setAppearance(_ mode: AppearanceMode) {

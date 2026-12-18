@@ -29,6 +29,7 @@ import {
   writeClipboard,
   syncMenuBarState,
   syncPopoverHeight,
+  openNativeSettings,
   hasNativeHost,
   hasWebBackend,
   hasSimulatedTransport,
@@ -944,6 +945,16 @@ function go(action, value) {
     case 'next':
       step(1)
       break
+    case 'prefs':
+      if (hasNativeHost()) {
+        openNativeSettings()
+        return
+      }
+      releaseCapture('dialog')
+      regionZoomState.value = null
+      notify('')
+      panel.value = 'prefs'
+      break
     case 'prev':
       step(-1)
       break
@@ -975,6 +986,9 @@ window.jumpTo = node => change({ node })
 window.selectDevice = id => nav({ id })
 window.openPreferences = () => go('prefs')
 window.setAppearance = theme => nav({ theme })
+window.setDeviceView = v => nav({ v: v === 'b' ? 'b' : 'a' })
+window.setPrivacyBlur = enabled => { privacyBlur.value = !!enabled }
+window.resetDemoFleet = () => go('reset')
 window.triggerGlobalPause = () => go('killSwitch')
 
 document.addEventListener('keydown', e => {
@@ -1277,10 +1291,12 @@ function App() {
         faults: faultCount,
         activeViewers,
         activeMCP: active,
-        scenario: data
+        scenario: data,
+        deviceView: v,
+        privacyBlur: blurOn
       })
     }
-  }, [theme, layout, webHost, list.length, down, faultCount, activeViewers, active, data, isDetached, badge.isAlert, badge.text, d?.name])
+  }, [theme, layout, webHost, list.length, down, faultCount, activeViewers, active, data, v, blurOn, isDetached, badge.isAlert, badge.text, d?.name])
 
   useLayoutEffect(() => {
     if (webHost) {
