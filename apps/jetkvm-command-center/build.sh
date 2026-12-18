@@ -116,7 +116,16 @@ sign_app() {
   codesign --verify "$target_app"
 }
 
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+sync_launchservices() {
+  "$LSREGISTER" -u "$PWD/$app" 2>/dev/null || true
+  if [ -d "$HOME/Applications/JetKVM Command Center.app" ]; then
+    "$LSREGISTER" -f "$HOME/Applications/JetKVM Command Center.app" 2>/dev/null || true
+  fi
+}
+
 sign_app "$app"
+sync_launchservices
 echo "Signed $app with identity: $SIGN_IDENTITY"
 
 case "${1:-}" in
@@ -126,6 +135,7 @@ case "${1:-}" in
     echo "=== Running pure Swift + live WebKit verification gate ==="
     rm -rf .build/snapshots/*
     "$bin" --self-test
+    sync_launchservices
     ;;
   --serve)
     shift
@@ -135,6 +145,7 @@ case "${1:-}" in
     echo "=== Running non-secret live Tailscale + JetKVM Mini telemetry & UI probe ==="
     shift
     "$bin" --live-probe "$@"
+    sync_launchservices
     ;;
   --window)
     pkill -x JetKVMCommandCenter 2>/dev/null || true
@@ -149,11 +160,16 @@ case "${1:-}" in
     ;;
   --install)
     pkill -x JetKVMCommandCenter 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8; do
+      pgrep -x JetKVMCommandCenter >/dev/null 2>&1 || break
+      sleep 0.2
+    done
     dest="$HOME/Applications/JetKVM Command Center.app"
     mkdir -p "$HOME/Applications"
     rm -rf "$dest"
     cp -R "$app" "$dest"
     sign_app "$dest"
+    sync_launchservices
     open "$dest"
     echo "Installed and launched: $dest"
     ;;
