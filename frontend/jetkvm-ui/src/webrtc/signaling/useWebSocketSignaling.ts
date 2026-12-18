@@ -287,7 +287,9 @@ export const useWebSocketSignaling: SignalingHook = ({
         cache: "no-store",
         signal: controller.signal,
       });
-      if (response.status === 401 && !controller.signal.aborted) {
+      if (response.status === 421 && !controller.signal.aborted) {
+        window.location.reload();
+      } else if (response.status === 401 && !controller.signal.aborted) {
         window.location.assign(await localLoginPath(response));
       }
     } catch {
@@ -299,10 +301,11 @@ export const useWebSocketSignaling: SignalingHook = ({
   }, []);
 
   const networkReconnectNotBefore = useRef(0);
-  // A takeover (the message, or close code 4001) and an expired login (close
-  // code 4003) end the session; any other close reconnects.
+  // A takeover (the message, or close code 4001), an expired login (close
+  // code 4003) and an unknown host (close code 4421) end the session; any
+  // other close reconnects.
   const willReconnect = (event: CloseEvent) =>
-    !sessionSupersededRef.current && event.code !== 4001 && event.code !== 4003;
+    !sessionSupersededRef.current && ![4001, 4003, 4421].includes(event.code);
 
   const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
 
@@ -330,6 +333,10 @@ export const useWebSocketSignaling: SignalingHook = ({
         console.debug("[Websocket] onClose", event);
         endVersionCheck();
         retirePeer(willReconnect(event) ? "connecting" : "closed");
+        if (event.code === 4421) {
+          window.location.reload();
+          return;
+        }
         if (event.code === 4003) {
           window.location.assign(sessionExpiredLoginPath);
           return;
