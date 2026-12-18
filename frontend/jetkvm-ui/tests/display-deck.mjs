@@ -20,6 +20,7 @@ const BASE_DECK = normalizeDisplayDeck({
   views: ["unraid_array_bay", "unraid_container_wall", "overview"],
   enabledFamilies: ["unraid"],
   options: {
+    autoSwitch: true,
     portBar: "always",
     autoCycleSec: 0,
     traceScale: "60s",
@@ -65,17 +66,30 @@ test("selecting active view and updating options keep family metadata intact", (
   assert.equal(selected.activeSlot, 2);
 
   const opts = deckSetOptions(selected, {
+    autoSwitch: false,
     portBar: "auto",
     autoCycleSec: 30,
     traceScale: "peak",
     contrast: "night",
   });
   assert.deepEqual(opts.options, {
+    autoSwitch: false,
     portBar: "auto",
     autoCycleSec: 30,
     traceScale: "peak",
     contrast: "night",
   });
+
+  const transient = normalizeDisplayDeck({
+    ...BASE_DECK,
+    activeSlot: 1,
+    activeView: "bambu_build_plate",
+    views: ["mosaic", "pulse"],
+  });
+  assert.equal(transient.activeSlot, 1);
+  assert.equal(transient.activeView, "pulse");
+  assert.equal(transient.transientView, "bambu_build_plate");
+  assert.equal(deckSetOptions(transient, { autoSwitch: false }).transientView, undefined);
 
   const groups = hiddenViewsByFamily(BASE_DECK);
   assert.equal(groups[0].family, "unraid");

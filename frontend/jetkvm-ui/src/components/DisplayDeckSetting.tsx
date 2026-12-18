@@ -143,20 +143,35 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
       <SettingsItem
         className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
         title="Active Dashboard"
-        description="Tap the bottom button on JetKVM Mini to cycle enabled views, or hold it to edit on-device."
+        description={
+          deck.transientView
+            ? `Activity auto-switch is currently showing ${deckViewLabel(deck.transientView)}. Tap the Mini's bottom button or choose a view to override.`
+            : "Tap the bottom button on JetKVM Mini to cycle enabled views, or hold it to edit on-device."
+        }
       >
         <SelectMenuBasic
           size="SM"
           label=""
           fullWidth
-          className="sm:min-w-[12rem] shrink-0"
+          className="sm:min-w-[12rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
           disabled={disconnected}
-          value={deck.activeView}
-          options={deck.views.map((slug, index) => ({
-            value: slug,
-            label: `${index + 1}. ${deckViewLabel(slug)}`,
-          }))}
+          value={deck.transientView ?? deck.activeView}
+          options={[
+            ...(deck.transientView && !deck.views.includes(deck.transientView)
+              ? [
+                  {
+                    value: deck.transientView,
+                    label: `Auto: ${deckViewLabel(deck.transientView)}`,
+                  },
+                ]
+              : []),
+            ...deck.views.map((slug, index) => ({
+              value: slug,
+              label: `${index + 1}. ${deckViewLabel(slug)}`,
+            })),
+          ]}
           onChange={e => {
+            if (e.target.value === deck.transientView) return;
             writer.writeDeck(deckSelectActive(deck, e.target.value));
           }}
         />
@@ -204,7 +219,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                 {deck.views.map((slug, index) => {
                   const label = deckViewLabel(slug);
                   const famLabel = DECK_FAMILY_LABELS[deckViewFamily(slug)];
-                  const isActive = slug === deck.activeView;
+                  const isActive = !deck.transientView && slug === deck.activeView;
                   return (
                     <li
                       key={slug}
@@ -312,6 +327,30 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
               <SettingsItem
                 className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
                 size="SM"
+                title="Activity Auto-Switch"
+                description="Switch automatically for active 3D prints, MCP agents, bursts, and alerts"
+              >
+                <SelectMenuBasic
+                  size="SM"
+                  label=""
+                  fullWidth
+                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
+                  disabled={disconnected}
+                  value={deck.options.autoSwitch ? "on" : "off"}
+                  options={[
+                    { value: "on", label: "Automatic" },
+                    { value: "off", label: "Off (manual only)" },
+                  ]}
+                  onChange={e => {
+                    writer.writeDeck(
+                      deckSetOptions(deck, { autoSwitch: e.target.value === "on" }),
+                    );
+                  }}
+                />
+              </SettingsItem>
+              <SettingsItem
+                className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
+                size="SM"
                 title="Port Status Bar"
                 description="Top HDMI, USB, and session status bar across telemetry faces"
               >
@@ -319,7 +358,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0"
+                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.portBar}
                   options={[
@@ -344,7 +383,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0"
+                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={String(deck.options.autoCycleSec)}
                   options={[
@@ -372,7 +411,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0"
+                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.traceScale}
                   options={[
@@ -398,7 +437,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                   size="SM"
                   label=""
                   fullWidth
-                  className="sm:min-w-[11rem] shrink-0"
+                  className="sm:min-w-[11rem] shrink-0 [&_select]:min-h-[44px] md:[&_select]:min-h-[36px]"
                   disabled={disconnected}
                   value={deck.options.contrast}
                   options={[

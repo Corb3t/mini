@@ -93,7 +93,8 @@ typedef struct __attribute__((packed)) {
     uint32_t deck_revision;
     uint32_t enabled_mask;
     uint8_t order[JETKVM_DECK_MAX_VIEWS];
-    uint16_t reserved;
+    uint8_t auto_switch_off;
+    uint8_t reserved;
     uint32_t crc32;
 } jetkvm_screen_deck_nvs_t;
 
@@ -103,7 +104,9 @@ _Static_assert(sizeof(jetkvm_screen_deck_nvs_t) == 48U,
 typedef struct {
     uint32_t revision;
     bool customized;
+    bool auto_switch;
     uint8_t active_slot;
+    uint8_t active_view;
     uint8_t count;
     uint8_t order[JETKVM_DECK_MAX_VIEWS];
     uint32_t enabled_mask;
@@ -112,6 +115,7 @@ typedef struct {
     uint8_t port_bar_mode;
     uint8_t contrast_mode;
     uint8_t trace_scale_mode;
+    uint32_t manual_age_sec;
 } jetkvm_screen_deck_snapshot_t;
 
 typedef struct {
@@ -124,6 +128,8 @@ typedef struct {
     uint32_t expected_revision;
     bool force;
     bool reset_defaults;
+    bool has_auto_switch;
+    bool auto_switch;
     bool has_auto_cycle_sec;
     uint8_t auto_cycle_sec;
     bool has_port_bar_mode;
@@ -161,12 +167,16 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
 
 uint8_t jetkvm_screen_deck_active_view(void);
 uint8_t jetkvm_screen_deck_cycle_next(void);
+uint8_t jetkvm_screen_deck_auto_advance(void);
 void jetkvm_screen_deck_select_builtin_view(uint8_t builtin_mode);
 void jetkvm_screen_deck_set_view_sync_cb(void (*cb)(uint8_t active_view, bool immediate));
 bool jetkvm_screen_deck_on_remote_native(uint8_t native_layout,
                                          bool activate,
-                                         bool force_activate);
-bool jetkvm_screen_deck_on_remote_desk_card(bool activate, bool force_activate);
+                                         bool force_activate,
+                                         bool auto_switch);
+bool jetkvm_screen_deck_on_remote_desk_card(bool activate,
+                                            bool force_activate,
+                                            bool auto_switch);
 void jetkvm_screen_deck_note_family_live(jetkvm_deck_family_t family);
 
 void jetkvm_screen_deck_ui_init(void);

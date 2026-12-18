@@ -2045,6 +2045,13 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     bool req_force_activate =
         cJSON_IsBool(force_act_top) ? cJSON_IsTrue(force_act_top) :
                                       !is_desk_hub_daemon;
+    const cJSON *auto_sw_top =
+        cJSON_GetObjectItemCaseSensitive(root, "auto_switch");
+    if (!cJSON_IsBool(auto_sw_top)) {
+        auto_sw_top = cJSON_GetObjectItemCaseSensitive(root, "autoSwitch");
+    }
+    bool req_auto_switch =
+        cJSON_IsBool(auto_sw_top) && cJSON_IsTrue(auto_sw_top);
     if (kvm_busy && !req_activate) {
         cJSON_Delete(root);
         jetkvm_memory_policy_control_free(work);
@@ -2095,6 +2102,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
             cJSON_GetObjectItemCaseSensitive(root, "activate");
         mt->activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
         mt->force_activate = mt->activate && req_force_activate;
+        mt->auto_switch = mt->activate && req_auto_switch;
         if (!mt->use_local_mcp) {
             const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
             const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
@@ -2196,9 +2204,11 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         jetkvm_screen_set_mac_telemetry(mt);
         jetkvm_screen_deck_snapshot_t deck_snap;
         jetkvm_screen_deck_get_snapshot(&deck_snap);
-        uint8_t active_v = deck_snap.active_slot < deck_snap.count ?
-                               deck_snap.order[deck_snap.active_slot] :
-                               JETKVM_DECK_VIEW_OVERVIEW;
+        uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
+                               deck_snap.active_view :
+                               (deck_snap.active_slot < deck_snap.count ?
+                                    deck_snap.order[deck_snap.active_slot] :
+                                    JETKVM_DECK_VIEW_OVERVIEW);
         uint8_t cur_native = jetkvm_deck_view_to_native_layout(active_v);
         const char *view_kind =
             cur_native != JETKVM_MAC_FACE_NONE ?
@@ -2214,13 +2224,18 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         char fams_json[40];
         format_deck_families_json(deck_snap.family_mask, fams_json,
                                   sizeof(fams_json));
-        char ok_mac[240];
+        int64_t manual_age = deck_snap.manual_age_sec == UINT32_MAX ?
+                                 -1 :
+                                 (int64_t)deck_snap.manual_age_sec;
+        char ok_mac[320];
         int ok_len = snprintf(
             ok_mac, sizeof(ok_mac),
             "{\"ok\":true,\"view\":\"%s\",\"layout\":\"%s\",\"activeView\":\"%s\","
-            "\"deckRevision\":%" PRIu32 ",\"enabledFamilies\":%s}",
+            "\"deckRevision\":%" PRIu32 ",\"customized\":%s,\"enabledFamilies\":%s,"
+            "\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
             view_kind, active_name, jetkvm_deck_view_slug(active_v),
-            deck_snap.revision, fams_json);
+            deck_snap.revision, deck_snap.customized ? "true" : "false", fams_json,
+            deck_snap.auto_switch ? "true" : "false", manual_age);
         if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_mac)) {
             ok_len = (int)strlen(ok_mac);
         }
@@ -2231,7 +2246,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         (void)httpd_resp_send(req, ok_mac, (ssize_t)ok_len);
         webrtc_activity_add_api_tx((size_t)ok_len);
-        if (activate) {
+        if (activate && !(req_auto_switch && is_desk_hub_daemon)) {
             int64_t end_us = esp_timer_get_time();
             uint32_t dur_ms = end_us > start_us ?
                                   (uint32_t)((end_us - start_us) / 1000LL) :
@@ -2273,6 +2288,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     card->activate =
         cJSON_IsBool(activate_it) ? cJSON_IsTrue(activate_it) : true;
     card->force_activate = card->activate && req_force_activate;
+    card->auto_switch = card->activate && req_auto_switch;
 
     const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
     if (cJSON_IsArray(bars)) {
@@ -2325,18 +2341,26 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     jetkvm_screen_set_desk_card(card);
     jetkvm_screen_deck_snapshot_t deck_snap;
     jetkvm_screen_deck_get_snapshot(&deck_snap);
-    uint8_t active_v = deck_snap.active_slot < deck_snap.count ?
-                           deck_snap.order[deck_snap.active_slot] :
-                           JETKVM_DECK_VIEW_DESK_CARD;
+    uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
+                           deck_snap.active_view :
+                           (deck_snap.active_slot < deck_snap.count ?
+                                deck_snap.order[deck_snap.active_slot] :
+                                JETKVM_DECK_VIEW_DESK_CARD);
     char fams_json[40];
     format_deck_families_json(deck_snap.family_mask, fams_json,
                               sizeof(fams_json));
-    char ok_json[200];
+    int64_t manual_age = deck_snap.manual_age_sec == UINT32_MAX ?
+                             -1 :
+                             (int64_t)deck_snap.manual_age_sec;
+    char ok_json[288];
     int ok_len = snprintf(
         ok_json, sizeof(ok_json),
         "{\"ok\":true,\"view\":\"desk_hub\",\"activeView\":\"%s\","
-        "\"deckRevision\":%" PRIu32 ",\"enabledFamilies\":%s}",
-        jetkvm_deck_view_slug(active_v), deck_snap.revision, fams_json);
+        "\"deckRevision\":%" PRIu32 ",\"customized\":%s,\"enabledFamilies\":%s,"
+        "\"autoSwitch\":%s,\"manualAgeSec\":%" PRId64 "}",
+        jetkvm_deck_view_slug(active_v), deck_snap.revision,
+        deck_snap.customized ? "true" : "false", fams_json,
+        deck_snap.auto_switch ? "true" : "false", manual_age);
     if (ok_len < 0 || (size_t)ok_len >= sizeof(ok_json)) {
         ok_len = (int)strlen(ok_json);
     }
@@ -2348,7 +2372,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
     (void)httpd_resp_send(req, ok_json, (ssize_t)ok_len);
     webrtc_activity_add_api_tx((size_t)ok_len);
-    if (activate) {
+    if (activate && !(req_auto_switch && is_desk_hub_daemon)) {
         int64_t end_us = esp_timer_get_time();
         uint32_t dur_ms =
             end_us > start_us ? (uint32_t)((end_us - start_us) / 1000LL) : 0U;
