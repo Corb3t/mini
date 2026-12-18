@@ -1518,6 +1518,9 @@ export function DeviceSettings({
 
         ${tab === 'tailscale' && (() => {
           const hasLocalAccess = typeof values.getLocalAccess?.enabled === 'boolean'
+          const supportsTailscaleOnlyRpc = hasLocalAccess
+            || typeof values.getTailscaleOnlyAccess?.enabled === 'boolean'
+            || (Array.isArray(values.getDeviceCapabilities) && values.getDeviceCapabilities.includes('tailscale_only'))
           const localAccessOff = hasLocalAccess ? !values.getLocalAccess.enabled : !!values.getTailscaleOnlyAccess?.enabled
           return html`
           <h3 class="ds-section-h3">On-device Tailscale client</h3>
@@ -1537,6 +1540,7 @@ export function DeviceSettings({
               checked=${values.getTailscaleStatus?.enabled !== false}
               onChange=${e => onCallRpc('setTailscaleConfig', { enabled: e.currentTarget.checked }, e.currentTarget.checked ? 'Enabled Tailscale' : 'Disabled Tailscale', 'tailscale')} />
           <//>
+          ${supportsTailscaleOnlyRpc ? html`
           <${SettingRow} label="Web interface & API through Tailscale only" hint="Blocks plain LAN HTTP/WebRTC requests outside Tailscale">
             <input type="checkbox" aria-label="Web interface and API through Tailscale only"
               disabled=${!canAdmin || !values.getTailscaleStatus?.loggedIn}
@@ -1550,6 +1554,11 @@ export function DeviceSettings({
                 }
               }} />
           <//>
+          ` : html`
+          <${SettingRow} label="Local LAN access restriction" hint="Managed in device Web UI > Access (Web UI session required)">
+            <span>Web UI only</span>
+          <//>
+          `}
           <form onSubmit=${e => {
             e.preventDefault()
             if (!tsAuthKey.value.trim()) return
