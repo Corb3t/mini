@@ -29,26 +29,81 @@ export interface AuditEventRecord {
   hash?: string;
 }
 
-export function verifyEventsChainClient(eventsNewestFirst: AuditEventRecord[]): {
+const HEX64_RE = /^[0-9a-f]{64}$/i;
+
+export interface ClientChainVerification {
   checked: number;
+  total: number;
+  hasGaps: boolean;
+  verified: boolean;
   intact: boolean;
   brokenSeq: number;
-} {
-  const ordered = [...eventsNewestFirst]
-    .filter(ev => ev.hash && ev.hash.length === 64 && ev.prevHash && ev.prevHash.length === 64)
-    .sort((a, b) => a.seq - b.seq);
+}
+
+export function verifyEventsChainClient(
+  eventsNewestFirst: AuditEventRecord[],
+  options?: { allowGaps?: boolean },
+): ClientChainVerification {
+  const list = Array.isArray(eventsNewestFirst) ? eventsNewestFirst : [];
+  const total = list.length;
+  const allowGaps = Boolean(options?.allowGaps);
+  const chained: AuditEventRecord[] = [];
+  for (const ev of list) {
+    const hasHashField = ev.hash !== undefined && ev.hash !== "";
+    const hasPrevField = ev.prevHash !== undefined && ev.prevHash !== "";
+    if (!hasHashField && !hasPrevField) {
+      continue;
+    }
+    if (
+      !Number.isInteger(ev.seq) ||
+      ev.seq <= 0 ||
+      typeof ev.hash !== "string" ||
+      !HEX64_RE.test(ev.hash) ||
+      typeof ev.prevHash !== "string" ||
+      !HEX64_RE.test(ev.prevHash)
+    ) {
+      return {
+        checked: 0,
+        total,
+        hasGaps: false,
+        verified: false,
+        intact: false,
+        brokenSeq: Number.isInteger(ev?.seq) && ev.seq > 0 ? ev.seq : 1,
+      };
+    }
+    chained.push(ev);
+  }
+  const ordered = chained.sort((a, b) => a.seq - b.seq);
   let prev: string | null = null;
   let prevSeq = 0;
   let checked = 0;
+  let hasGaps = false;
   for (const ev of ordered) {
-    if (prev !== null && ev.seq === prevSeq + 1 && ev.prevHash !== prev) {
-      return { checked, intact: false, brokenSeq: ev.seq };
+    if (prev !== null) {
+      if (ev.seq <= prevSeq) {
+        return { checked, total, hasGaps, verified: false, intact: false, brokenSeq: ev.seq };
+      }
+      if (ev.seq > prevSeq + 1) {
+        hasGaps = true;
+        if (!allowGaps) {
+          return { checked, total, hasGaps: true, verified: false, intact: false, brokenSeq: ev.seq };
+        }
+      } else if ((ev.prevHash ?? "").toLowerCase() !== prev.toLowerCase()) {
+        return { checked, total, hasGaps, verified: false, intact: false, brokenSeq: ev.seq };
+      }
     }
     prev = ev.hash ?? null;
     prevSeq = ev.seq;
     checked++;
   }
-  return { checked, intact: true, brokenSeq: 0 };
+  return {
+    checked,
+    total,
+    hasGaps,
+    verified: checked > 0 && !hasGaps,
+    intact: true,
+    brokenSeq: 0,
+  };
 }
 
 function csvCell(val: string | number | boolean | undefined): string {

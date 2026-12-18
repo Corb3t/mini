@@ -281,18 +281,22 @@ export default function AuditConsoleModal({
     [send, actorFilter, outcomeFilter, modeFilter, debouncedQuery],
   );
 
+  const hasFilter =
+    actorFilter !== "all" ||
+    outcomeFilter !== "all" ||
+    modeFilter !== "all" ||
+    debouncedQuery.length > 0;
+
   useEffect(() => {
     if (open) {
-      const hasFilter =
-        actorFilter !== "all" ||
-        outcomeFilter !== "all" ||
-        modeFilter !== "all" ||
-        debouncedQuery.length > 0;
       fetchLedger(0, false, !hasFilter);
     }
-  }, [open, fetchLedger, actorFilter, outcomeFilter, modeFilter, debouncedQuery]);
+  }, [open, fetchLedger, hasFilter]);
 
-  const clientCheck = useMemo(() => verifyEventsChainClient(events), [events]);
+  const clientCheck = useMemo(
+    () => verifyEventsChainClient(events, { allowGaps: hasFilter }),
+    [events, hasFilter],
+  );
 
   if (!open) return null;
 
@@ -310,9 +314,44 @@ export default function AuditConsoleModal({
       ? series60s.map(p => p[1])
       : series60m.map(m => m.udpRxBytes + m.apiRxBytes);
 
-  const readFailed = Boolean(ledger?.chain.readError || rpcError);
-  const chainOk = !readFailed && (ledger?.chain.chainIntact ?? true) && clientCheck.intact;
+  const sdReadError = Boolean(ledger?.chain.readError);
+  const rpcFailure = Boolean(rpcError && !sdReadError);
   const cardAvail = ledger?.chain.cardAvailable ?? false;
+  const chainIntact = Boolean(ledger?.chain.chainIntact) && clientCheck.intact;
+  const isInitialLoading = !ledger && loading;
+
+  let badgeTone = "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200";
+  let badgeIcon: "ok" | "alert" | "neutral" = "neutral";
+  let badgeText = "No verified records yet";
+  if (isInitialLoading) {
+    badgeText = "Loading audit ledger…";
+  } else if (sdReadError) {
+    badgeTone = "bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200";
+    badgeIcon = "alert";
+    badgeText = "MicroSD Read Error";
+  } else if (rpcFailure && !ledger) {
+    badgeTone = "bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200";
+    badgeIcon = "alert";
+    badgeText = "Audit RPC Error";
+  } else if (!ledger) {
+    badgeText = "Ledger unavailable";
+  } else if (!cardAvail) {
+    badgeTone = "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200";
+    badgeIcon = "alert";
+    badgeText = "RAM Only (No MicroSD)";
+  } else if (!chainIntact) {
+    badgeTone = "bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200";
+    badgeIcon = "alert";
+    badgeText = `Chain break at #${ledger.chain.brokenSeq || clientCheck.brokenSeq}`;
+  } else if (hasFilter) {
+    badgeTone = "bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-200";
+    badgeIcon = "neutral";
+    badgeText = `Filtered subset (${events.length} shown · tail ${ledger.chain.verifiedLines} verified)`;
+  } else if (ledger.chain.verifiedLines > 0 && clientCheck.verified) {
+    badgeTone = "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200";
+    badgeIcon = "ok";
+    badgeText = `Tail SHA-256 Verified · ${ledger.chain.verifiedLines} records (32 KiB tail)${(ledger.chain.v1Lines ?? 0) > 0 ? ` · ${ledger.chain.v1Lines} legacy` : ""}`;
+  }
 
   const exportJsonl = () => {
     const content = events.map(ev => JSON.stringify(ev)).join("\n") + "\n";
@@ -334,35 +373,32 @@ export default function AuditConsoleModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-800/20 bg-white text-xs text-slate-800 shadow-2xl dark:border-slate-300/20 dark:bg-slate-900 dark:text-slate-200">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/15 px-4 py-3 dark:border-slate-300/15">
-          <div className="flex items-center gap-x-2.5">
-            <span className="text-sm font-semibold">Network & MCP Audit Ledger</span>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="audit-console-title"
+        className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-800/20 bg-white text-xs text-slate-800 shadow-2xl dark:border-slate-300/20 dark:bg-slate-900 dark:text-slate-200"
+      >
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/15 px-4 py-2.5 dark:border-slate-300/15">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span id="audit-console-title" className="text-sm font-semibold">
+              Network & MCP Audit Ledger
+            </span>
             <span
               className={cx(
                 "inline-flex items-center gap-x-1 rounded-xs px-2 py-0.5 text-[11px] font-medium",
-                !cardAvail
-                  ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
-                  : chainOk
-                    ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200"
-                    : "bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200",
+                badgeTone,
               )}
             >
-              {chainOk ? (
-                <LuShieldCheck className="h-3.5 w-3.5" />
-              ) : (
-                <LuShieldAlert className="h-3.5 w-3.5" />
-              )}
-              {readFailed
-                ? "MicroSD Read Error"
-                : !cardAvail
-                  ? "RAM Only (No MicroSD)"
-                  : chainOk
-                    ? `SHA-256 Verified · ${ledger?.chain.verifiedLines ?? 0} records${(ledger?.chain.v1Lines ?? 0) > 0 ? ` (${ledger?.chain.v1Lines} legacy)` : ""}`
-                    : `Chain break at #${ledger?.chain.brokenSeq || clientCheck.brokenSeq}`}
+              {badgeIcon === "ok" ? (
+                <LuShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              ) : badgeIcon === "alert" ? (
+                <LuShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              ) : null}
+              {badgeText}
             </span>
             {ledger?.chain.headHash && (
-              <span className="hidden font-mono text-[10px] text-slate-500 sm:inline dark:text-slate-400">
+              <span className="hidden font-mono text-[10px] text-slate-600 sm:inline dark:text-slate-400">
                 head {ledger.chain.headHash.slice(0, 12)}
               </span>
             )}
@@ -372,7 +408,7 @@ export default function AuditConsoleModal({
               type="button"
               onClick={() => fetchLedger(0, false, true)}
               disabled={loading}
-              className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3 dark:border-slate-700 dark:hover:bg-slate-800"
             >
               <LuRefreshCw className={cx("h-3 w-3", loading && "animate-spin")} />
               Verify
@@ -380,7 +416,7 @@ export default function AuditConsoleModal({
             <button
               type="button"
               onClick={exportJsonl}
-              className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3 dark:border-slate-700 dark:hover:bg-slate-800"
             >
               <LuDownload className="h-3 w-3" />
               JSONL
@@ -388,7 +424,7 @@ export default function AuditConsoleModal({
             <button
               type="button"
               onClick={exportCsv}
-              className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="inline-flex cursor-pointer items-center gap-x-1 rounded-xs border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3 dark:border-slate-700 dark:hover:bg-slate-800"
             >
               <LuDownload className="h-3 w-3" />
               CSV
@@ -397,15 +433,16 @@ export default function AuditConsoleModal({
               type="button"
               onClick={onClose}
               aria-label="Close audit console"
-              className="ml-1 cursor-pointer rounded-xs p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="ml-1 inline-flex cursor-pointer items-center justify-center rounded-xs p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             >
               <LuX className="h-4 w-4" />
             </button>
           </div>
         </div>
 
+        <div className="min-h-0 flex-1 overflow-y-auto">
         {rpcError && (
-          <div className="flex items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-50 px-4 py-2 text-[11px] text-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+          <div className="flex items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-50 px-4 py-2 text-[11px] text-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
             <span className="flex items-center gap-x-1.5 font-medium">
               <LuShieldAlert className="h-3.5 w-3.5 shrink-0" />
               {rpcError}
@@ -414,7 +451,7 @@ export default function AuditConsoleModal({
               type="button"
               onClick={() => fetchLedger(0, false, true)}
               disabled={loading}
-              className="shrink-0 cursor-pointer rounded-xs border border-rose-400/50 px-2 py-0.5 font-medium hover:bg-rose-100 dark:hover:bg-rose-900/60"
+              className="shrink-0 cursor-pointer rounded-xs border border-rose-400/50 px-2 py-0.5 font-medium hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3 dark:hover:bg-rose-900/60"
             >
               Retry
             </button>
@@ -423,7 +460,7 @@ export default function AuditConsoleModal({
 
         <div className="grid grid-cols-1 gap-3 border-b border-slate-800/15 bg-slate-50/70 p-3 md:grid-cols-4 dark:border-slate-300/15 dark:bg-slate-950/40">
           <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
               Person vs Agent Split
             </div>
             <div className="mt-1 flex items-baseline justify-between tabular-nums">
@@ -437,7 +474,7 @@ export default function AuditConsoleModal({
             <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-sky-500/30">
               <div className="bg-emerald-500" style={{ width: `${personPct}%` }} />
             </div>
-            <div className="mt-1.5 flex justify-between text-[10px] text-slate-500 dark:text-slate-400">
+            <div className="mt-1.5 flex justify-between text-[10px] text-slate-600 dark:text-slate-400">
               <span>Takeovers: {totals?.personControlTakes ?? 0}</span>
               <span>
                 View {totals?.agentViewCalls ?? 0} · Input {totals?.agentInputCalls ?? 0}
@@ -447,7 +484,7 @@ export default function AuditConsoleModal({
 
           <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                 Traffic ({seriesMode})
               </span>
               <div className="flex gap-x-1 text-[10px]">
@@ -455,7 +492,7 @@ export default function AuditConsoleModal({
                   type="button"
                   onClick={() => setSeriesMode("60s")}
                   className={cx(
-                    "cursor-pointer rounded-xs px-1",
+                    "cursor-pointer rounded-xs px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11",
                     seriesMode === "60s" && "bg-slate-200 font-semibold dark:bg-slate-700",
                   )}
                 >
@@ -465,7 +502,7 @@ export default function AuditConsoleModal({
                   type="button"
                   onClick={() => setSeriesMode("60m")}
                   className={cx(
-                    "cursor-pointer rounded-xs px-1",
+                    "cursor-pointer rounded-xs px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:min-w-11",
                     seriesMode === "60m" && "bg-slate-200 font-semibold dark:bg-slate-700",
                   )}
                 >
@@ -474,12 +511,12 @@ export default function AuditConsoleModal({
               </div>
             </div>
             <DualSparkline txValues={txVals} rxValues={rxVals} />
-            <div className="mt-1 flex justify-between text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-              <span className="inline-flex items-center gap-x-0.5 text-emerald-600 dark:text-emerald-400">
+            <div className="mt-1 flex justify-between text-[10px] tabular-nums text-slate-600 dark:text-slate-400">
+              <span className="inline-flex items-center gap-x-0.5 text-emerald-700 dark:text-emerald-400">
                 <LuArrowUp className="h-2.5 w-2.5" />
                 {fmtRate(network?.txBps ?? 0)}
               </span>
-              <span className="inline-flex items-center gap-x-0.5 text-sky-600 dark:text-sky-400">
+              <span className="inline-flex items-center gap-x-0.5 text-sky-700 dark:text-sky-400">
                 <LuArrowDown className="h-2.5 w-2.5" />
                 {fmtRate(network?.rxBps ?? 0)}
               </span>
@@ -487,7 +524,7 @@ export default function AuditConsoleModal({
           </div>
 
           <div className="rounded-md border border-slate-800/10 bg-white p-2.5 dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
               Model & Actor Rollups
             </div>
             <div className="mt-1 max-h-20 space-y-1 overflow-y-auto pr-0.5">
@@ -509,33 +546,33 @@ export default function AuditConsoleModal({
                       )}
                       <span className="truncate font-medium">{a.model || a.agent}</span>
                     </span>
-                    <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                    <span className="shrink-0 text-[10px] text-slate-600 dark:text-slate-400">
                       {a.calls}x · {fmtBytes(a.reqBytes + a.respBytes)}
                     </span>
                   </div>
                 ))
               ) : (
-                <div className="text-[11px] text-slate-400">No rollups yet</div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">No rollups yet</div>
               )}
             </div>
           </div>
 
           <div className="rounded-md border border-slate-800/10 bg-white p-2.5 tabular-nums dark:border-slate-300/10 dark:bg-slate-900">
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
               Security & MicroSD Health
             </div>
             <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px]">
-              <span className="text-slate-500 dark:text-slate-400">Denied (401/403)</span>
-              <span className="text-right font-semibold text-rose-600 dark:text-rose-400">
+              <span className="text-slate-600 dark:text-slate-400">Denied (401/403)</span>
+              <span className="text-right font-semibold text-rose-700 dark:text-rose-400">
                 {totals?.deniedCalls ?? 0}
               </span>
-              <span className="text-slate-500 dark:text-slate-400">Busy (503)</span>
-              <span className="text-right font-medium text-amber-600 dark:text-amber-400">
+              <span className="text-slate-600 dark:text-slate-400">Busy (503)</span>
+              <span className="text-right font-medium text-amber-700 dark:text-amber-400">
                 {totals?.busyCalls ?? 0}
               </span>
-              <span className="text-slate-500 dark:text-slate-400">Dropped Lines</span>
+              <span className="text-slate-600 dark:text-slate-400">Dropped Lines</span>
               <span className="text-right font-medium">{totals?.droppedAuditLines ?? 0}</span>
-              <span className="text-slate-500 dark:text-slate-400">MicroSD Ledger</span>
+              <span className="text-slate-600 dark:text-slate-400">MicroSD Ledger</span>
               <span className="text-right font-medium">
                 {fmtBytes(ledger?.chain.fileBytes)} ({ledger?.chain.segments ?? 0} seg)
               </span>
@@ -544,14 +581,14 @@ export default function AuditConsoleModal({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/15 px-4 py-2 dark:border-slate-300/15">
-          <div className="flex items-center gap-x-1">
+          <div className="flex flex-wrap items-center gap-1">
             {(["all", "person", "agent", "system"] as const).map(val => (
               <button
                 key={val}
                 type="button"
                 onClick={() => setActorFilter(val)}
                 className={cx(
-                  "cursor-pointer rounded-xs px-2 py-0.5 capitalize",
+                  "cursor-pointer rounded-xs px-2 py-0.5 capitalize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
                   actorFilter === val
                     ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
@@ -561,14 +598,14 @@ export default function AuditConsoleModal({
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-x-1">
+          <div className="flex flex-wrap items-center gap-1">
             {(["all", "ok", "denied", "busy", "error"] as const).map(val => (
               <button
                 key={val}
                 type="button"
                 onClick={() => setOutcomeFilter(val)}
                 className={cx(
-                  "cursor-pointer rounded-xs px-2 py-0.5 uppercase",
+                  "cursor-pointer rounded-xs px-2 py-0.5 uppercase focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
                   outcomeFilter === val
                     ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
@@ -578,14 +615,14 @@ export default function AuditConsoleModal({
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-x-1">
+          <div className="flex flex-wrap items-center gap-1">
             {(["all", "input", "view"] as const).map(val => (
               <button
                 key={val}
                 type="button"
                 onClick={() => setModeFilter(val)}
                 className={cx(
-                  "cursor-pointer rounded-xs px-2 py-0.5 capitalize",
+                  "cursor-pointer rounded-xs px-2 py-0.5 capitalize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 max-sm:px-3",
                   modeFilter === val
                     ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300",
@@ -596,18 +633,19 @@ export default function AuditConsoleModal({
             ))}
           </div>
           <div className="relative ml-auto min-w-[180px] flex-1 sm:max-w-xs">
-            <LuSearch className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <LuSearch className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
             <input
               type="text"
+              aria-label="Filter audit events"
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="Filter model, agent, peer, tool..."
-              className="w-full rounded-xs border border-slate-300 bg-white py-1 pr-2 pl-7 text-xs dark:border-slate-700 dark:bg-slate-950"
+              className="w-full rounded-xs border border-slate-300 bg-white py-1 pr-2 pl-7 text-xs placeholder:text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 dark:border-slate-700 dark:bg-slate-950 dark:placeholder:text-slate-400"
             />
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-2">
+        <div className="overflow-x-auto px-4 py-2">
           <table className="w-full border-collapse text-left text-[11px]">
             <thead>
               <tr className="border-b border-slate-800/15 text-slate-500 dark:border-slate-300/15 dark:text-slate-400">
@@ -715,12 +753,13 @@ export default function AuditConsoleModal({
                 type="button"
                 disabled={loading}
                 onClick={() => fetchLedger(ledger.nextBeforeSeq, true)}
-                className="cursor-pointer rounded-xs border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                className="cursor-pointer rounded-xs border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 max-sm:min-h-11 dark:border-slate-700 dark:hover:bg-slate-800"
               >
                 Load older from MicroSD
               </button>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>
