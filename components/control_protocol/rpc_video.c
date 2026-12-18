@@ -98,6 +98,9 @@ static cJSON *device_capabilities_json(const jetkvm_control_context_t *context)
                                     s_default_local_display.set_schedule &&
                                     s_default_local_display.schedule_timezone,
                         "display_schedule") ||
+        !add_capability(result, s_default_display_deck.get_json &&
+                                    s_default_display_deck.set_json,
+                        "display_deck") ||
         !add_capability(result, s_default_tailscale_only.get && s_default_tailscale_only.set,
                         "tailscale_only")) {
         cJSON_Delete(result);

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { BacklightSettings, useCapability, useSettingsStore } from "@hooks/stores";
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 import { Checkbox } from "@components/Checkbox";
+import { DisplayDeckSetting } from "@components/DisplayDeckSetting";
 import {
   DisplayRuleGroup,
   DisplayScheduleTimezone,
@@ -32,6 +33,7 @@ export default function SettingsHardwareRoute() {
   const settings = useSettingsStore();
   const { setDisplayRotation } = useSettingsStore();
   const displayButtons = useCapability("display_buttons");
+  const displayDeck = useCapability("display_deck");
   // A device with the capability dims or turns off its display also between
   // two times of day; its rows are grouped by what happens to the display.
   const displaySchedule = useCapability("display_schedule");
@@ -287,6 +289,8 @@ export default function SettingsHardwareRoute() {
               : m.hardware_display_wake_up_note()}
         </p>
       </div>
+
+      <DisplayDeckSetting supported={displayDeck} />
 
       <div className="space-y-4">
         <div className="h-px w-full bg-slate-800/10 dark:bg-slate-300/20" />

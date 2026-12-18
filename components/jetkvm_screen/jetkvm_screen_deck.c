@@ -403,7 +403,9 @@ static void deck_seed_default_locked(jetkvm_deck_family_t fam, uint8_t preferred
         }
     }
     for (uint8_t b = 0U; b <= JETKVM_DECK_VIEW_DESK_CARD && n < JETKVM_DECK_MAX_VIEWS; ++b) {
-        if (fam != JETKVM_DECK_FAMILY_NONE && b == JETKVM_DECK_VIEW_DESK_CARD) {
+        if (fam != JETKVM_DECK_FAMILY_NONE &&
+            b == JETKVM_DECK_VIEW_DESK_CARD &&
+            preferred_view != JETKVM_DECK_VIEW_DESK_CARD) {
             continue;
         }
         s_deck.order[n++] = b;
@@ -706,9 +708,9 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
                 slot = (int)s_deck.count;
                 s_deck.order[s_deck.count++] = upd->active_view;
                 s_deck.enabled_mask |= (1UL << upd->active_view);
+                s_deck.customized = 1U;
             }
             s_deck.active_slot = (uint8_t)slot;
-            s_deck.customized = 1U;
         }
         if (upd->has_auto_cycle_sec) {
             s_deck.auto_cycle_sec = upd->auto_cycle_sec;
@@ -731,7 +733,9 @@ const char *jetkvm_screen_deck_apply_update(const jetkvm_screen_deck_update_t *u
 
     jetkvm_deck_nvs_seal(&s_deck);
     s_remote_view_dirty = true;
-    deck_schedule_nvs_save_locked(deck_now_ms_default());
+    if (upd->reset_defaults || s_deck.customized != 0U) {
+        deck_schedule_nvs_save_locked(deck_now_ms_default());
+    }
     fill_snapshot_locked(out);
     deck_unlock();
 
