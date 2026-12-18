@@ -86,7 +86,14 @@ export function verifyEventsChainClient(
       if (ev.seq > prevSeq + 1) {
         hasGaps = true;
         if (!allowGaps) {
-          return { checked, total, hasGaps: true, verified: false, intact: false, brokenSeq: ev.seq };
+          return {
+            checked,
+            total,
+            hasGaps: true,
+            verified: false,
+            intact: false,
+            brokenSeq: ev.seq,
+          };
         }
       } else if ((ev.prevHash ?? "").toLowerCase() !== prev.toLowerCase()) {
         return { checked, total, hasGaps, verified: false, intact: false, brokenSeq: ev.seq };

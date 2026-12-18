@@ -142,25 +142,27 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
   const transientView =
     activeIdx < 0 && CATALOG_BY_SLUG.has(candidateActive)
       ? candidateActive
-      : explicitTransient && !views.includes(explicitTransient) && CATALOG_BY_SLUG.has(explicitTransient)
+      : explicitTransient &&
+          !views.includes(explicitTransient) &&
+          CATALOG_BY_SLUG.has(explicitTransient)
         ? explicitTransient
         : undefined;
   const opts = input.options && typeof input.options === "object" ? input.options : undefined;
   const autoSwitch = opts?.autoSwitch !== false;
   const ac = opts?.autoCycleSec;
-  const autoCycleSec: DeckAutoCycleSec =
-    ac === 10 || ac === 30 || ac === 60 ? ac : 0;
+  const autoCycleSec: DeckAutoCycleSec = ac === 10 || ac === 30 || ac === 60 ? ac : 0;
   const pb = opts?.portBar;
-  const portBar: DeckPortBarMode =
-    pb === "auto" || pb === "hidden" ? pb : "always";
+  const portBar: DeckPortBarMode = pb === "auto" || pb === "hidden" ? pb : "always";
   const ts = opts?.traceScale;
   const traceScale: DeckTraceScaleMode = ts === "peak" ? "peak" : "60s";
   const ct = opts?.contrast;
-  const contrast: DeckContrastMode =
-    ct === "high" || ct === "night" ? ct : "standard";
+  const contrast: DeckContrastMode = ct === "high" || ct === "night" ? ct : "standard";
 
   return {
-    revision: Number.isInteger(input.revision) && (input.revision as number) >= 0 ? (input.revision as number) : 0,
+    revision:
+      Number.isInteger(input.revision) && (input.revision as number) >= 0
+        ? (input.revision as number)
+        : 0,
     customized: Boolean(input.customized),
     activeSlot,
     activeView,
@@ -174,9 +176,7 @@ export function normalizeDisplayDeck(raw: DisplayDeck): DisplayDeck {
 export function deckSelectActive(deck: DisplayDeck, slug: string): DisplayDeck {
   const canonical = canonicalDeckSlug(slug);
   if (!CATALOG_BY_SLUG.has(canonical)) return deck;
-  const views = deck.views.includes(canonical)
-    ? [...deck.views]
-    : [...deck.views, canonical];
+  const views = deck.views.includes(canonical) ? [...deck.views] : [...deck.views, canonical];
   const activeSlot = views.indexOf(canonical);
   const next: DisplayDeck = {
     ...deck,
@@ -240,10 +240,7 @@ export function deckShowView(deck: DisplayDeck, slug: string): DisplayDeck {
   };
 }
 
-export function deckSetOptions(
-  deck: DisplayDeck,
-  patch: Partial<DisplayDeckOptions>,
-): DisplayDeck {
+export function deckSetOptions(deck: DisplayDeck, patch: Partial<DisplayDeckOptions>): DisplayDeck {
   const options: DisplayDeckOptions = { ...deck.options, ...patch };
   const next: DisplayDeck = {
     ...deck,

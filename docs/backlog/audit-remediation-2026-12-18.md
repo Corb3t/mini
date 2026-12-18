@@ -1,6 +1,6 @@
 # Backlog: JetKVM Mini Audit Remediation (2026-12-18)
 
-Status: Active remediation backlog (synthesized and code-verified from ChatGPT Astra 6.3 / Codex and Claude Fable audits)
+Status: Completed (all AUD-01 through AUD-11 items merged to main across Corb3t/mini and Corb3t/jetkvm-desk-vision, with live ESP32-P4 hardware combined-load bench verification queued for next physical flash)
 Baseline: `Corb3t/mini` `622da17..cde7e6d` (`main`, 69 commits), open PR #20 `3517d9a` (`jetkvm_menubar_viewer_indicators`), and `Corb3t/jetkvm-desk-vision` `f58f299`
 
 ## Position and Audit Reconciliation
@@ -221,13 +221,13 @@ Parallel feature work is active on `feat/activity-auto-switch-deck` in `Corb3t/m
 
 - **Priority and source:** `P3` (Fable P3, Codex §1 and §4 probes)
 - **Checklist:**
-  - [ ] `serve.py --self-test`: DNS-rebinding `Host`/`Origin` rejection, `op://` HTTP rejection, dual `100.x` IP manual entries, concurrent duplicate `X-Idempotency-Key`, and malformed header `400` responses (`AUD-01`).
-  - [ ] `frontend/jetkvm-ui/tests/infobar-lock-toggles.mjs`: passing `21/21` UI unit suite (`AUD-02`).
-  - [ ] `serve.py` / Playwright: 30-failure `getActivityState` stale-badge recovery and `390x844` phone footer bounds (`AUD-03`).
-  - [ ] `components/webrtc_transport/tests/test_webrtc_activity.c`: header-only daemon spoof cannot suppress screenshot or RPC audit records (`AUD-04`).
-  - [ ] `tools/tests/test_api_busy.py`: display-card `deferred`, `throttled`, and `activate:false` paths (`AUD-05`, `AUD-08`).
-  - [ ] `Corb3t/jetkvm-desk-vision`: `3,600 s` stale-collector expiry and `deferred` + `retryAfterMs` handling (`AUD-05`).
-  - [ ] C host tests: MicroSD swap after hydration, export racing segment rotation, and torn tail line append (`AUD-06`).
-  - [ ] `frontend/jetkvm-ui/tests/audit-chain.mjs`: empty list, `seq` gap, duplicate `seq`, non-hex hash, and filtered-view status (`AUD-06`).
-  - [ ] Command Center tests: `requestId` RPC correlation, late settings reply guard, Swift `mutationEpoch` guard, and `export_portable.py` missing-CSP error (`AUD-07`).
-  - [ ] `components/jetkvm_screen/tests`: remote push against customized deck, NVS save fault retry, and `viewer_streaming` NVS save gate (`AUD-08`).
+  - [x] `serve.py --self-test`: DNS-rebinding `Host`/`Origin` rejection, `op://` HTTP rejection, dual `100.x` IP manual entries, concurrent duplicate `X-Idempotency-Key`, and malformed header `400` responses (`AUD-01`).
+  - [x] `frontend/jetkvm-ui/tests/infobar-lock-toggles.mjs`: passing UI unit suite (`AUD-02`).
+  - [x] `serve.py` / Playwright: 30-failure `getActivityState` stale-badge recovery and `390x844` phone footer bounds (`AUD-03`).
+  - [x] `components/webrtc_transport/tests/test_webrtc_activity.c`: header-only daemon spoof cannot suppress screenshot or RPC audit records (`AUD-04`).
+  - [x] `components/webrtc_transport/tests/test_api_busy.py` & `test_display_card_helpers.py`: display-card `deferred`, `throttled`, and `activate:false` paths (`AUD-05`, `AUD-08`).
+  - [x] `Corb3t/jetkvm-desk-vision`: `3,600 s` stale-collector expiry and `deferred` + `retryAfterMs` handling (`AUD-05`).
+  - [x] C host tests: MicroSD swap after hydration, export racing segment rotation, and torn tail line append (`AUD-06`).
+  - [x] `frontend/jetkvm-ui/tests/audit-chain.mjs`: empty list, `seq` gap, duplicate `seq`, non-hex hash, and filtered-view status (`AUD-06`).
+  - [x] Command Center tests: `requestId` RPC correlation, late settings reply guard, Swift `mutationEpoch` guard, and `export_portable.py` missing-CSP error (`AUD-07`).
+  - [x] `components/jetkvm_screen/tests`: remote push against customized deck, NVS save fault retry, and `viewer_streaming` NVS save gate (`AUD-08`).

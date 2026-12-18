@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+
 import { eventsToCsv, verifyEventsChainClient } from "../src/utils/auditChain.ts";
 
 const H0 = "0".repeat(64);
@@ -45,10 +46,7 @@ test("verifyEventsChainClient validates contiguous chain and rejects empty verif
 });
 
 test("verifyEventsChainClient detects breaks, duplicates, gaps, short hashes, and non-hex hashes", () => {
-  const broken = verifyEventsChainClient([
-    makeEvent(2, "f".repeat(64), H2),
-    makeEvent(1, H0, H1),
-  ]);
+  const broken = verifyEventsChainClient([makeEvent(2, "f".repeat(64), H2), makeEvent(1, H0, H1)]);
   assert.equal(broken.intact, false);
   assert.equal(broken.verified, false);
   assert.equal(broken.brokenSeq, 2);
@@ -61,19 +59,15 @@ test("verifyEventsChainClient detects breaks, duplicates, gaps, short hashes, an
   assert.equal(dup.intact, false);
   assert.equal(dup.brokenSeq, 2);
 
-  const gapStrict = verifyEventsChainClient([
-    makeEvent(3, H2, H3),
-    makeEvent(1, H0, H1),
-  ]);
+  const gapStrict = verifyEventsChainClient([makeEvent(3, H2, H3), makeEvent(1, H0, H1)]);
   assert.equal(gapStrict.intact, false);
   assert.equal(gapStrict.hasGaps, true);
   assert.equal(gapStrict.verified, false);
   assert.equal(gapStrict.brokenSeq, 3);
 
-  const gapFiltered = verifyEventsChainClient(
-    [makeEvent(3, H2, H3), makeEvent(1, H0, H1)],
-    { allowGaps: true },
-  );
+  const gapFiltered = verifyEventsChainClient([makeEvent(3, H2, H3), makeEvent(1, H0, H1)], {
+    allowGaps: true,
+  });
   assert.equal(gapFiltered.intact, true);
   assert.equal(gapFiltered.hasGaps, true);
   assert.equal(gapFiltered.verified, false);
