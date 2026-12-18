@@ -38,11 +38,14 @@ static int dtls_srtp_selfsign_cert(dtls_srtp_t *dtls_srtp, bool export_for_cache
         goto _exit;
     }
 
-    ret = dtls_srtp_configure_cert(&crt, mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
+    mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
+    mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
+    ret = dtls_srtp_set_cert_identity(&crt, &dtls_srtp->ctr_drbg);
     if (ret != 0) {
-        ESP_LOGE(TAG, "dtls_srtp_configure_cert failed, ret=%d", ret);
+        ESP_LOGE(TAG, "dtls_srtp_set_cert_identity failed, ret=%d", ret);
         goto _exit;
     }
+    mbedtls_x509write_crt_set_validity(&crt, "20230101000000", "20280101000000");
     mbedtls_x509write_crt_set_subject_key(&crt, &dtls_srtp->pkey);
     mbedtls_x509write_crt_set_issuer_key(&crt, &dtls_srtp->pkey);
     ret = mbedtls_x509write_crt_pem(&crt, cert_buf, DTLS_CERT_PEM_BUF_SIZE, mbedtls_ctr_drbg_random,

@@ -70,7 +70,7 @@ export function startFakeCloud(jwksUrl, { tls = true } = {}) {
   const adoption = () => {
     tempToken = randomBytes(16).toString('hex');
     problem = null;
-    return { token: tempToken, oidcGoogle: login(), clientId: CLIENT_ID };
+    return { token: tempToken, oidcGoogle: login() };
   };
   const sendText = text => {
     const payload = Buffer.from(text);
@@ -117,9 +117,11 @@ export function startFakeCloud(jwksUrl, { tls = true } = {}) {
     } else if (page && pathname === '/signup') {
       const returnTo = searchParams.get('returnTo');
       if (!URL.canParse(returnTo ?? '')) return json(response, 400, { message: 'No returnTo' });
-      const { token, oidcGoogle, clientId } = adoption();
+      const { token, oidcGoogle } = adoption();
       const adopt = new URL(returnTo);
-      adopt.search = new URLSearchParams({ tempToken: token, deviceId: searchParams.get('deviceId') ?? '', oidcGoogle, clientId });
+      adopt.searchParams.set('tempToken', token);
+      adopt.searchParams.set('deviceId', searchParams.get('deviceId') ?? '');
+      adopt.searchParams.set('oidcGoogle', oidcGoogle);
       response.writeHead(302, { Location: adopt.toString(), 'Cache-Control': 'no-store' }).end();
     } else if (page) {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -136,7 +138,7 @@ export function startFakeCloud(jwksUrl, { tls = true } = {}) {
         tempToken = null;
         tokenExchanges++;
         secretToken = randomBytes(20).toString('hex');
-        json(response, 200, { secretToken });
+        json(response, 200, { secretToken, googleClientId: CLIENT_ID });
       });
     } else if (request.method === 'DELETE' && /^\/devices\/[^/]+$/.test(pathname)) {
       if (!secretToken || request.headers.authorization !== `Bearer ${secretToken}`) return json(response, 404, { message: 'Device not found' });
@@ -225,12 +227,13 @@ export function startFakeCloud(jwksUrl, { tls = true } = {}) {
   const url = `${tls ? 'https' : 'http'}://${hostname}:${port}`;
   return {
     url,
-    signInPage(deviceId, miniUrl) {
+    signInPage(deviceId, miniUrl, state) {
       const returnTo = new URL(miniUrl);
       returnTo.pathname = '/adopt';
       returnTo.search = '';
       returnTo.hash = '';
-      return `${url}/signup?deviceId=${deviceId}&returnTo=${returnTo.toString()}`;
+      returnTo.searchParams.set('state', state);
+      return `${url}/signup?deviceId=${deviceId}&returnTo=${encodeURIComponent(returnTo.toString())}`;
     },
     isNamePage: pathname => NAME_PAGE.test(pathname),
     adoption,

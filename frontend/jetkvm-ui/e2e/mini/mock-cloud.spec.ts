@@ -44,6 +44,12 @@ test.describe.configure({ mode: "serial" });
 // shows its host addresses instead.
 test.use({ launchOptions: { args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] } });
 
+declare global {
+  interface Window {
+    __e2eAdoptionSends: string[];
+  }
+}
+
 interface CloudState {
   connected: boolean;
   url: string;
@@ -140,14 +146,48 @@ test.afterEach(async ({ page: _page }, testInfo) => {
   }
 });
 
-test("adoption through the access settings", async ({ page }) => {
-  // The page shows the Mini's cloud URLs once its cloud state arrives, and
-  // replaces what was typed before then; so the URLs are set first.
-  await onLocalSession(page, () => setCloudUrl(page, cloud!.url, cloud!.url));
+async function openAdoptionSettings(page: Page): Promise<void> {
   await openAccessSettings(page);
   await expect(page.getByPlaceholder("https://api.example.com")).toHaveValue(cloud!.url);
   await expect(page.getByPlaceholder("https://app.example.com")).toHaveValue(cloud!.url);
-  await page.getByRole("button", { name: "Adopt KVM to Cloud" }).click();
+}
+
+test("adoption through the access settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__e2eAdoptionSends = [];
+    const send = RTCDataChannel.prototype.send;
+    RTCDataChannel.prototype.send = function (data) {
+      if (this.label === "rpc" && typeof data === "string") {
+        const { method } = JSON.parse(data);
+        window.__e2eAdoptionSends.push(method);
+        if (method === "startCloudAdoption" && !sessionStorage.getItem("e2eAdoptionDropped")) {
+          sessionStorage.setItem("e2eAdoptionDropped", "1");
+          this.close();
+          return;
+        }
+      }
+      return send.call(this, data as never);
+    };
+  });
+  // The page shows the Mini's cloud URLs once its cloud state arrives, and
+  // replaces what was typed before then; so the URLs are set first.
+  await onLocalSession(page, () => setCloudUrl(page, cloud!.url, cloud!.url));
+  await openAdoptionSettings(page);
+  const adopt = page.getByRole("button", { name: "Adopt KVM to Cloud" });
+  await adopt.click();
+  await expect
+    .poll(() => page.evaluate(() => window.__e2eAdoptionSends))
+    .toContain("startCloudAdoption");
+  await adopt.click();
+  await expect(page.getByText("The connection to the KVM closed. Try again.")).toBeVisible();
+  await openAdoptionSettings(page);
+  const setCloudUrlSends = await adopt.evaluate((button: HTMLButtonElement) => {
+    window.__e2eAdoptionSends = [];
+    button.click();
+    button.click();
+    return window.__e2eAdoptionSends.filter(method => method === "setCloudUrl").length;
+  });
+  expect(setCloudUrlSends, "setCloudUrl requests from two quick presses").toBe(1);
 
   // /signup sends the browser to the Mini's /adopt, which registers with the
   // mock and then opens the cloud app's setup page.

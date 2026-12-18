@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import https from 'node:https';
 import net from 'node:net';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { pageRpc } from '../../combined_load/runner/page.mjs';
+import { adoption, cloudKeysUrl, standInCloud } from '../lib/cloud.mjs';
 import { connect, until } from '../lib/mini.mjs';
 
 // The Mini's own HTTPS port (443), which the TLS setting of the access
@@ -121,10 +122,9 @@ test('"self-signed" serves the page and a session on port 443 for under 8 KiB of
     const freeOn = await internalFree(mini);
     t.diagnostic(`free internal RAM beside the HTTP page's session: ${freeBefore} B with the port closed, ${freeOn} B with it open`);
     assert.ok(freeBefore - freeOn < 8192, `the open port takes ${freeBefore - freeOn} B of internal RAM`);
-    // The Mini closes the connection of each file of the page, so a browser
-    // opens one connection for each. Only the first one must need a full
-    // handshake, whose signature holds the server task: the later ones
-    // resume its TLS session.
+    // A browser opens up to six connections at once to load the page. Only
+    // the first one must need a full handshake, whose signature holds the
+    // server task: the later ones resume its TLS session.
     const sessions = new https.Agent({ keepAlive: false });
     try {
       assert.equal((await secureGet(hostname, '/device/status', sessions)).resumed, false);
@@ -185,6 +185,119 @@ test('a client of port 443 that sends nothing does not hold port 80', { timeout:
     silent.destroy();
   }
 });
+
+test('a browser that accepted the certificate warning loads every file of the page from port 443', { timeout: 240_000 }, async t => {
+  const bench = await portClosed(t);
+  if (!bench) return;
+  const { mini, hostname } = bench;
+  await bench.open();
+  const address = `https://${hostname}/`;
+  const context = await mini.page.context().browser().newContext();
+  try {
+    const warning = await context.newPage();
+    const refused = await warning.goto(address, { timeout: 20_000 }).then(() => null, error => error.message);
+    assert.match(refused ?? '', /ERR_CERT_AUTHORITY_INVALID/, 'the browser shows its certificate warning first');
+    await warning.locator('#details-button').waitFor({ timeout: 10_000 });
+    await warning.bringToFront();
+    await Promise.all([
+      warning.waitForEvent('load', { timeout: 20_000 }),
+      warning.keyboard.type('thisisunsafe'),
+    ]);
+    let previous = warning;
+    for (let load = 0; load < 5; load++) {
+      const page = await context.newPage();
+      await previous.close();
+      previous = page;
+      const failed = [];
+      page.on('requestfailed', request => failed.push(`${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
+      await page.goto(address, { waitUntil: 'load', timeout: 30_000 });
+      assert.deepEqual(failed, [], `load ${load + 1}: no request failed`);
+      const rules = await page.evaluate(() => [...document.styleSheets].reduce((sum, sheet) => sum + sheet.cssRules.length, 0));
+      assert.ok(rules > 100, `load ${load + 1}: the page has its styles (${rules} rules)`);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+async function keptConnectionCloses(t, start, prepare = async () => null) {
+  const bench = await portClosed(t);
+  if (!bench) return;
+  const { mini, hostname } = bench;
+  await bench.open();
+  const agent = new https.Agent({ keepAlive: true, maxSockets: 1 });
+  let stop = null;
+  let leave = null;
+  try {
+    leave = await prepare(mini);
+    const socket = await new Promise((resolve, reject) => {
+      const request = https.get({ hostname: hostname.replace(/^\[|\]$/g, ''), port: 443, path: '/', rejectUnauthorized: false, agent, timeout: 10_000 },
+        answer => {
+          const { socket } = answer;
+          answer.resume();
+          answer.on('end', () => resolve(socket));
+        });
+      request.on('timeout', () => request.destroy(new Error('no answer from port 443 in 10 s')));
+      request.on('error', reject);
+    });
+    const closed = once(socket, 'close');
+    await sleep(3000);
+    assert.equal(socket.destroyed, false, 'the page file left its connection open');
+    await mini.leave();
+    stop = await start(mini);
+    const outcome = await Promise.race([closed.then(() => 'closed'), sleep(10_000).then(() => 'open')]);
+    assert.equal(outcome, 'closed', 'the Mini closed the kept connection when the session started');
+  } finally {
+    try {
+      await stop?.();
+    } finally {
+      agent.destroy();
+      await leave?.();
+    }
+  }
+}
+
+test('a kept connection of port 443 stays open while it waits, and closes when a page offers its session', { timeout: 180_000 },
+  t => keptConnectionCloses(t, async mini => {
+    const session = await mini.session();
+    return () => session.close();
+  }));
+
+test('a kept connection of port 443 closes when a session starts through POST /webrtc/session', { timeout: 180_000 },
+  t => keptConnectionCloses(t, async mini => {
+    assert.equal(await mini.http('/webrtc/session', { method: 'POST' }), 200);
+    return null;
+  }));
+
+let cloud = null;
+after(() => cloud?.close());
+test('a kept connection of port 443 closes when the cloud offers a session', {
+  timeout: 240_000,
+  skip: process.env.INTEGRATION_BENCH && !cloudKeysUrl() ? 'the bench file sets no JETKVM_MOCK_CLOUD_JWKS_URL' : false,
+}, t => keptConnectionCloses(t, async mini => {
+    await mini.leave();
+    const sd = await mini.page.evaluate(async () => {
+      const peer = new RTCPeerConnection();
+      peer.addTransceiver('video', { direction: 'recvonly' });
+      peer.createDataChannel('rpc');
+      await peer.setLocalDescription(await peer.createOffer());
+      window.__cloudPeer = peer;
+      return btoa(JSON.stringify(peer.localDescription));
+    });
+    const session = cloud.session(() => undefined);
+    session.offer(sd);
+    return () => session.close();
+  }, async mini => {
+    cloud ??= standInCloud();
+    const visit = await adoption(mini, cloud);
+    try {
+      await visit.adopt();
+    } catch (error) {
+      await visit.leave();
+      throw error;
+    }
+    return () => visit.leave();
+  }));
 
 test('the Mini keeps its self-signed certificate when the mode is set again and through a restart', { timeout: 300_000 }, async t => {
   const bench = await portClosed(t);

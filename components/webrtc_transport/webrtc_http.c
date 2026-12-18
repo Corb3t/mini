@@ -861,6 +861,36 @@ static esp_err_t stop_listener(httpd_handle_t *listener)
     *listener = NULL;
     return ESP_OK;
 }
+static StaticSemaphore_t s_server_lock_storage;
+static SemaphoreHandle_t s_server_lock;
+static StaticSemaphore_t s_idle_closed_storage;
+static SemaphoreHandle_t s_idle_closed;
+static bool tls_session(httpd_handle_t server, int fd)
+{
+    return httpd_sess_get_transport_ctx(server, fd) != NULL;
+}
+static void close_idle_tls(void *server)
+{
+    (void)httpd_sess_close_idle(server, tls_session);
+    xSemaphoreGive(s_idle_closed);
+}
+void webrtc_transport_http_close_idle_tls(uint32_t timeout_ms)
+{
+    if (!s_server_lock) return;
+    const TickType_t start = xTaskGetTickCount();
+    const TickType_t wait = pdMS_TO_TICKS(timeout_ms);
+    bool queued = false;
+    if (xSemaphoreTake(s_server_lock, wait) != pdTRUE) return;
+    while (xSemaphoreTake(s_idle_closed, 0) == pdTRUE) {}
+    while (s_server && xTaskGetTickCount() - start < wait) {
+        queued = httpd_queue_work(s_server, close_idle_tls, s_server) == ESP_OK;
+        if (queued) break;
+        vTaskDelay(1);
+    }
+    xSemaphoreGive(s_server_lock);
+    const TickType_t used = xTaskGetTickCount() - start;
+    if (queued) (void)xSemaphoreTake(s_idle_closed, used < wait ? wait - used : 0);
+}
 static void (*s_https_listener)(uint16_t port);
 void webrtc_transport_set_https_listener(void (*listener)(uint16_t port))
 {
@@ -911,10 +941,10 @@ static void tls_listener_work(void *argument)
          * A client that waited inside a blocking handshake held the HTTP
          * port too, for 10 s when it sent nothing. */
 #if CONFIG_ESP_TLS_SERVER_SESSION_TICKETS
-        /* The Mini closes the connection of each file of the page, so a
-         * browser makes a connection for each. A full handshake holds the
-         * server task for its key exchange and signature; a resumed one has
-         * neither. The ticket keys belong to this certificate. */
+        /* A browser opens up to six connections at once to load the page's
+         * files. A full handshake holds the server task for its key exchange
+         * and signature; a resumed one has neither. The ticket keys belong
+         * to this certificate. */
         config.session_tickets = true;
 #endif
         config.groups = s_tls_groups;
@@ -949,6 +979,10 @@ static esp_err_t apply_tls(const jetkvm_tls_config_t *tls)
 esp_err_t webrtc_transport_http_start(void)
 {
     if (s_server) return ESP_OK;
+    if (!s_server_lock) {
+        s_server_lock = xSemaphoreCreateMutexStatic(&s_server_lock_storage);
+        s_idle_closed = xSemaphoreCreateBinaryStatic(&s_idle_closed_storage);
+    }
     esp_err_t err = jetkvm_access_init(webrtc_transport_revoke_local);
 #if CONFIG_WEBRTC_TRANSPORT_HTTPS
     if (err == ESP_OK) err = jetkvm_tls_init(apply_tls);
@@ -992,6 +1026,8 @@ void webrtc_transport_http_stop(void)
     uint16_t port;
     (void)set_tls_listener(NULL, &port);
 #endif
+    if (s_server_lock) xSemaphoreTake(s_server_lock, portMAX_DELAY);
     while (stop_listener(&s_server) != ESP_OK) vTaskDelay(1);
+    if (s_server_lock) xSemaphoreGive(s_server_lock);
     web_app_deinit();
 }
