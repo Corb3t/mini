@@ -293,7 +293,7 @@ actor JetKVMDeviceSession {
                         "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
                         "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                         "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
-                        "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+                        "getLocalAccess", "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
                         "listStorageFiles", "getStorageMount", "screenshot", "display_card"
                     ]
                     let agentsArr = (aDict["agents"] as? [[String: Any]]) ?? []
@@ -505,7 +505,7 @@ actor JetKVMDeviceSession {
                             "getDeviceID", "getKeyboardLayout", "getJigglerState", "getWakeOnLanDevices",
                             "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                             "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
-                            "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
+                            "getLocalAccess", "getTailscaleOnlyAccess", "getForce1080p60Capture", "getOsServicesSettings",
                             "listStorageFiles", "getStorageMount", "screenshot", "display_card"
                         ]
                         cachedAuditEvents = evArr.compactMap { ev in
@@ -613,8 +613,12 @@ actor JetKVMDeviceSession {
                    let dDict = dbgVal as? [String: Any] {
                     cachedUsbDebuggingActive = (dDict["active"] as? Bool) ?? ((dDict["enabled"] as? Bool) ?? false)
                 }
-                if case .success(let tsVal) = await callRPC(method: "getTailscaleOnlyAccess", params: nil, token: token),
-                   let tDict = tsVal as? [String: Any] {
+                if case .success(let laVal) = await callRPC(method: "getLocalAccess", params: nil, token: token),
+                   let laDict = laVal as? [String: Any],
+                   let enabled = laDict["enabled"] as? Bool {
+                    cachedTailscaleOnly = !enabled
+                } else if case .success(let tsVal) = await callRPC(method: "getTailscaleOnlyAccess", params: nil, token: token),
+                          let tDict = tsVal as? [String: Any] {
                     cachedTailscaleOnly = (tDict["enabled"] as? Bool) ?? false
                 }
                 if case .success(let f60Val) = await callRPC(method: "getForce1080p60Capture", params: nil, token: token),
@@ -964,7 +968,7 @@ actor JetKVMDeviceSession {
         "os-services": ["getVideoState", "getOsServicesSettings", "getStorageState"],
         "hardware": ["getDisplayRotation", "getBacklightSettings", "getDisplaySchedule", "getDisplayScheduleTimezones", "getUsbEmulationState", "getUsbDevices", "getUsbConfig", "getWakeOnLanDevices", "getActiveExtension", "getATXState", "getDCPowerState", "getSerialSettings"],
         "network": ["getNetworkState", "getNetworkSettings", "getMacAddressSettings", "getWifiSettings", "getWifiAccessPoint"],
-        "tailscale": ["getTailscaleStatus", "getTailscaleConfig", "getTailscaleControlURL", "getTailscaleOnlyAccess"],
+        "tailscale": ["getTailscaleStatus", "getTailscaleConfig", "getTailscaleControlURL", "getLocalAccess", "getTailscaleOnlyAccess"],
         "mqtt": ["getMqttStatus", "getMqttSettings"],
         "access": ["getTLSState", "getExtraHostnames", "getLocalAuthSessionTimeout", "getCloudState"],
         "advanced": ["getDevChannelState", "getUpdateApiUrl", "getUsbEmulationState", "getUsbDebuggingState", "getVideoLogStatus", "getDevModeState", "getSSHKeyState", "getLocalLoopbackOnly", "getDefaultLogLevel"]
@@ -986,7 +990,7 @@ actor JetKVMDeviceSession {
         "setDisplayRotation", "setBacklightSettings", "setDisplaySchedule", "setWakeOnLanDevices", "sendWOLMagicPacket",
         "setActiveExtension", "setATXPowerAction", "setDCPowerState", "setDCRestoreState", "setSerialSettings", "sendCustomCommand",
         "setNetworkSettings", "renewDHCPLease", "setMacAddressSettings", "setWifiBand", "saveWifiNetwork", "connectWifiNetwork", "removeWifiNetwork", "setWifiAccessPoint",
-        "setTailscaleConfig", "setTailscaleControlURL", "setTailscaleOnlyAccess", "logoutTailscale",
+        "setTailscaleConfig", "setTailscaleControlURL", "setLocalAccess", "setTailscaleOnlyAccess", "logoutTailscale",
         "setMqttSettings",
         "setTLSState", "setExtraHostnames", "setLocalAuthSessionTimeout", "setCloudUrl", "deregisterDevice",
         "setDevChannelState", "setUpdateApiUrl", "setDevModeState", "setSSHKeyState", "setLocalLoopbackOnly", "setDefaultLogLevel",

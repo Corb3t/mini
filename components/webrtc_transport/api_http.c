@@ -653,10 +653,9 @@ bool api_rpc_run(api_call_t *call, const char *request, size_t size,
     }
     size_t written = 0;
     bool is_admin = call->identity.role >= JETKVM_API_ROLE_ADMIN;
-    if (webrtc_api_rpc_dispatch((const uint8_t *)request, size,
-                                call->through_tailscale, is_admin, call->reply,
-                                JETKVM_MEMORY_RPC_SCRATCH_BYTES, &written,
-                                &call->effects) !=
+    if (webrtc_api_rpc_dispatch((const uint8_t *)request, size, is_admin,
+                                call->reply, JETKVM_MEMORY_RPC_SCRATCH_BYTES,
+                                &written, &call->effects) !=
         JETKVM_CONTROL_RESPONSE_READY) {
         jetkvm_hid_input_cancel_token_macro(call->effects.macro_run);
         return false;
@@ -2008,7 +2007,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
                                           sizeof(authorization));
     }
     int sockfd = httpd_req_to_sockfd(req);
-    bool ts = jetkvm_access_socket_through_tailscale(sockfd);
+    bool ts = jetkvm_access_socket_through_vpn(sockfd);
     jetkvm_api_identity_t identity;
     jetkvm_api_error_t error;
     if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
@@ -2594,7 +2593,7 @@ static esp_err_t api_audit_export_handler(httpd_req_t *req)
                                           sizeof(authorization));
     }
     int sockfd = httpd_req_to_sockfd(req);
-    bool ts = jetkvm_access_socket_through_tailscale(sockfd);
+    bool ts = jetkvm_access_socket_through_vpn(sockfd);
     jetkvm_api_identity_t identity;
     jetkvm_api_error_t error;
     if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
@@ -2995,7 +2994,7 @@ static esp_err_t api_handler(httpd_req_t *req)
     jetkvm_api_error_t error;
     if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
         int sockfd = httpd_req_to_sockfd(req);
-        bool ts = jetkvm_access_socket_through_tailscale(sockfd);
+        bool ts = jetkvm_access_socket_through_vpn(sockfd);
         char peer[48] = { 0 };
         char h_agent[49] = { 0 };
         char h_model[49] = { 0 };
@@ -3027,7 +3026,7 @@ static esp_err_t api_handler(httpd_req_t *req)
     job->route = route;
     job->identity = identity;
     int sockfd = httpd_req_to_sockfd(req);
-    job->through_tailscale = jetkvm_access_socket_through_tailscale(sockfd);
+    job->through_tailscale = jetkvm_access_socket_through_vpn(sockfd);
     extract_peer_ip(sockfd, job->peer_ip, sizeof(job->peer_ip));
     copy_optional_header(req, "X-Agent-Name", job->header_agent,
                          sizeof(job->header_agent));

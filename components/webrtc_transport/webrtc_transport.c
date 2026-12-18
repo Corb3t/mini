@@ -3815,7 +3815,7 @@ void webrtc_transport_sync_viewer_activity(void)
     portENTER_CRITICAL(&ctx->lock);
     bool viewer_active = ctx->peer_connected && ctx->session_active;
     webrtc_transport_session_role_t viewer_role = ctx->session_role;
-    bool viewer_ts = ctx->session_through_tailscale;
+    bool viewer_ts = ctx->session_through_vpn;
     char viewer_peer[48];
     memcpy(viewer_peer, ctx->session_peer, sizeof(viewer_peer));
     portEXIT_CRITICAL(&ctx->lock);

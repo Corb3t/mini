@@ -1516,7 +1516,10 @@ export function DeviceSettings({
             `}
         `}
 
-        ${tab === 'tailscale' && html`
+        ${tab === 'tailscale' && (() => {
+          const hasLocalAccess = typeof values.getLocalAccess?.enabled === 'boolean'
+          const localAccessOff = hasLocalAccess ? !values.getLocalAccess.enabled : !!values.getTailscaleOnlyAccess?.enabled
+          return html`
           <h3 class="ds-section-h3">On-device Tailscale client</h3>
           <${SettingRow} label="Daemon status"
             hint=${values.getTailscaleStatus?.self?.dnsName ? values.getTailscaleStatus.self.dnsName + ' · ' + (values.getTailscaleStatus.self.tailscaleIPs || [d.ip]).join(', ') : d.host}>
@@ -1528,17 +1531,24 @@ export function DeviceSettings({
             <//>
           `}
           <${SettingRow} label="Enable Tailscale on device"
-            hint=${values.getTailscaleOnlyAccess?.enabled ? 'Turn off "Tailscale-only access" below before disabling Tailscale' : 'Connects this KVM directly to your WireGuard tailnet'}>
+            hint=${localAccessOff ? 'Turn off "Tailscale-only access" below before disabling Tailscale' : 'Connects this KVM directly to your WireGuard tailnet'}>
             <input type="checkbox" aria-label="Enable Tailscale on device"
-              disabled=${!canAdmin || !!values.getTailscaleOnlyAccess?.enabled}
+              disabled=${!canAdmin || localAccessOff}
               checked=${values.getTailscaleStatus?.enabled !== false}
               onChange=${e => onCallRpc('setTailscaleConfig', { enabled: e.currentTarget.checked }, e.currentTarget.checked ? 'Enabled Tailscale' : 'Disabled Tailscale', 'tailscale')} />
           <//>
           <${SettingRow} label="Web interface & API through Tailscale only" hint="Blocks plain LAN HTTP/WebRTC requests outside Tailscale">
             <input type="checkbox" aria-label="Web interface and API through Tailscale only"
               disabled=${!canAdmin || !values.getTailscaleStatus?.loggedIn}
-              checked=${!!values.getTailscaleOnlyAccess?.enabled}
-              onChange=${e => onCallRpc('setTailscaleOnlyAccess', { enabled: e.currentTarget.checked }, e.currentTarget.checked ? 'Restricted access to Tailscale only' : 'Allowed LAN & Tailscale access', 'tailscale')} />
+              checked=${localAccessOff}
+              onChange=${e => {
+                const restrict = e.currentTarget.checked
+                if (hasLocalAccess) {
+                  onCallRpc('setLocalAccess', { enabled: !restrict }, restrict ? 'Restricted access to VPN only' : 'Allowed LAN & VPN access', 'tailscale')
+                } else {
+                  onCallRpc('setTailscaleOnlyAccess', { enabled: restrict }, restrict ? 'Restricted access to Tailscale only' : 'Allowed LAN & Tailscale access', 'tailscale')
+                }
+              }} />
           <//>
           <form onSubmit=${e => {
             e.preventDefault()
@@ -1566,12 +1576,13 @@ export function DeviceSettings({
               </div>
             <//>
           </form>
-          <${SettingRow} label="Log out from tailnet" hint=${values.getTailscaleOnlyAccess?.enabled ? 'Locked while Tailscale-only access is active to prevent device lockout' : 'Expires node key on this device'}>
+          <${SettingRow} label="Log out from tailnet" hint=${localAccessOff ? 'Locked while Tailscale-only access is active to prevent device lockout' : 'Expires node key on this device'}>
             <button type="button" class="control compact-btn"
-              disabled=${!canAdmin || !values.getTailscaleStatus?.loggedIn || !!values.getTailscaleOnlyAccess?.enabled}
+              disabled=${!canAdmin || !values.getTailscaleStatus?.loggedIn || localAccessOff}
               onClick=${() => onCallRpc('logoutTailscale', {}, 'Logged device out of Tailscale', 'tailscale')}>Log out</button>
           <//>
-        `}
+          `
+        })()}
 
         ${tab === 'mqtt' && html`
           <h3 class="ds-section-h3">MQTT & Home Assistant integration</h3>

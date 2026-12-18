@@ -59,7 +59,8 @@ const REQUIRED_RPCS: Record<string, string[]> = {
     "getUsbDevices",
     "getVideoSleepMode",
   ],
-  "/settings/access": ["getCloudState", "getDeviceID"],
+  "/settings/access": ["getLocalAccess", "getLocalAuthSessionTimeout"],
+  "/settings/remote": ["getCloudState"],
   "/settings/network": [
     "getCloudState",
     "getMacAddressSettings",
@@ -77,6 +78,9 @@ const OS_SERVICES_RPCS: Record<string, string[]> = {
 // Only a device that reports tailscale lists the Tailscale page.
 const TAILSCALE_RPCS: Record<string, string[]> = {
   "/settings/tailscale": ["getTailscaleStatus"],
+};
+const WIREGUARD_RPCS: Record<string, string[]> = {
+  "/settings/wireguard": ["getWireguardSettings", "getWireguardStatus"],
 };
 // Pages the navigation must also list; they send no getters of their own.
 const ERROR_ONLY_ROUTES = ["/settings/appearance", "/settings/macros"];
@@ -146,10 +150,19 @@ test("every settings page loads without browser, request or RPC errors", async (
   await expect(page.getByRole("heading").filter({ hasText: /\S/ }).first()).toBeVisible();
 
   const capabilities = (await callJsonRpc(page, "getDeviceCapabilities")) as string[];
+  const providers: Record<string, string[]> = {
+    "/settings/cloud": ["getCloudState", "getDeviceID"],
+    ...(capabilities.includes("tailscale") ? TAILSCALE_RPCS : {}),
+    ...(capabilities.includes("wireguard") ? WIREGUARD_RPCS : {}),
+  };
   const getters: Record<string, string[]> = {
     ...REQUIRED_RPCS,
     ...(capabilities.includes("os_services") ? OS_SERVICES_RPCS : {}),
-    ...(capabilities.includes("tailscale") ? TAILSCALE_RPCS : {}),
+    "/settings/remote": [
+      ...REQUIRED_RPCS["/settings/remote"],
+      ...(capabilities.includes("tailscale") ? ["getTailscaleStatus"] : []),
+      ...(capabilities.includes("wireguard") ? ["getWireguardStatus"] : []),
+    ],
     // Only a device that reports usb_debugging shows the USB Debugging switch.
     ...(capabilities.includes("usb_debugging")
       ? {
@@ -161,8 +174,7 @@ test("every settings page loads without browser, request or RPC errors", async (
       ? { "/settings/access": [...REQUIRED_RPCS["/settings/access"], "getTLSState"] }
       : {}),
   };
-  // The navigation shows OS Services and Tailscale once the
-  // deviceCapabilities event has arrived, which can be after WebRTC is ready.
+  // The deviceCapabilities event can arrive after WebRTC is ready.
   let routes: string[] = [];
   await expect
     .poll(
@@ -182,7 +194,12 @@ test("every settings page loads without browser, request or RPC errors", async (
 
   // The page loaded first is audited first, whatever the navigation order, so
   // its audit covers the initial load and the session getters.
-  const ordered = [route, ...routes.filter(path => path !== route)];
+  const ordered = [
+    route,
+    ...routes.filter(path => path !== route && path !== "/settings/remote"),
+    ...Object.keys(providers).flatMap(path => ["/settings/remote", path]),
+  ];
+  Object.assign(getters, providers);
   let mark = 0;
   for (const path of ordered) {
     await test.step(path, async () => {

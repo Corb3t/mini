@@ -150,23 +150,30 @@ void webrtc_transport_set_guest_video_source(bool (*source)(cJSON *object))
 
 static void add_activity(cJSON *root)
 {
-    webrtc_transport_activity_summary_t snap;
-    webrtc_transport_get_activity_summary(&snap);
-    cJSON *activity = cJSON_AddObjectToObject(root, "activity");
-    if (!activity) {
+    webrtc_transport_activity_summary_t *snap =
+        jetkvm_memory_policy_control_alloc(sizeof(*snap));
+    if (!snap) {
+        cJSON_AddNullToObject(root, "activity");
         return;
     }
-    cJSON_AddBoolToObject(activity, "viewerConnected", snap.viewer_connected);
-    cJSON_AddStringToObject(activity, "viewerSource", snap.viewer_source);
-    cJSON_AddStringToObject(activity, "viewerPeer", snap.viewer_peer);
+    webrtc_transport_get_activity_summary(snap);
+    cJSON *activity = cJSON_AddObjectToObject(root, "activity");
+    if (!activity) {
+        jetkvm_memory_policy_control_free(snap);
+        return;
+    }
+    cJSON_AddBoolToObject(activity, "viewerConnected", snap->viewer_connected);
+    cJSON_AddStringToObject(activity, "viewerSource", snap->viewer_source);
+    cJSON_AddStringToObject(activity, "viewerPeer", snap->viewer_peer);
     cJSON_AddStringToObject(activity, "activeAgent",
-                            snap.has_active_agent ? snap.active_agent : "");
+                            snap->has_active_agent ? snap->active_agent : "");
     cJSON_AddStringToObject(activity, "activeModel",
-                            snap.has_active_agent ? snap.active_model : "");
-    cJSON_AddNumberToObject(activity, "txBps", (double)snap.tx_bps);
-    cJSON_AddNumberToObject(activity, "rxBps", (double)snap.rx_bps);
-    cJSON_AddBoolToObject(activity, "sdAuditAvailable", snap.sd_card_available);
-    cJSON_AddNumberToObject(activity, "sdAuditBytes", (double)snap.sd_file_bytes);
+                            snap->has_active_agent ? snap->active_model : "");
+    cJSON_AddNumberToObject(activity, "txBps", (double)snap->tx_bps);
+    cJSON_AddNumberToObject(activity, "rxBps", (double)snap->rx_bps);
+    cJSON_AddBoolToObject(activity, "sdAuditAvailable", snap->sd_card_available);
+    cJSON_AddNumberToObject(activity, "sdAuditBytes", (double)snap->sd_file_bytes);
+    jetkvm_memory_policy_control_free(snap);
 }
 
 static void add_guest_video(cJSON *root)

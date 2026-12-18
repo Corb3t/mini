@@ -38,12 +38,12 @@ typedef enum {
     WS_CLOSE_SEND_FAILURE, /* an outbound signaling frame could not be sent */
     WS_CLOSE_PEER,         /* the browser (or HTTPD on a protocol error) closed the socket */
     WS_CLOSE_EXPIRED,      /* the local login expired after inactivity */
-    WS_CLOSE_NOT_ADMITTED, /* "Web interface through Tailscale only" turned on */
+    WS_CLOSE_NOT_ADMITTED, /* local network access turned off */
     WS_CLOSE_COUNT,
 } ws_close_reason_t;
 static const char *const s_close_names[WS_CLOSE_COUNT] = {
     "idle", "epoch", "rebuild", "superseded", "send-failure", "peer", "expired",
-    "tailscale-only",
+    "local-access-off",
 };
 
 typedef struct websocket_listener websocket_listener_t;
@@ -243,8 +243,8 @@ static void poll_client(void *arg)
         goto done;
     }
     /* The Host check admitted this connection once, at the upgrade. A socket
-     * from the local network that is open when "Web interface through
-     * Tailscale only" turns on ends here, with its session. */
+     * from the local network that is open when local network access turns
+     * off ends here, with its session. */
     if (!jetkvm_access_admits_socket(client->fd)) {
         note_close(client, WS_CLOSE_NOT_ADMITTED);
         close_client(client);
@@ -418,8 +418,8 @@ static esp_err_t receive_signal(websocket_client_t *client, const uint8_t *wire,
             webrtc_http_ipv4_t peer, device;
             bool have_peer = socket_ipv4(client->fd, true, &peer);
             bool have_device = socket_ipv4(client->fd, false, &device);
-            webrtc_transport_session_set_through_tailscale(
-                client->session_id, jetkvm_access_socket_through_tailscale(client->fd));
+            webrtc_transport_session_set_through_vpn(
+                client->session_id, jetkvm_access_socket_through_vpn(client->fd));
             if (have_peer) {
                 char peer_str[20];
                 snprintf(peer_str, sizeof(peer_str), "%u.%u.%u.%u",
@@ -429,6 +429,9 @@ static esp_err_t receive_signal(websocket_client_t *client, const uint8_t *wire,
             }
             webrtc_http_candidate_policy_begin(&client->candidates, client->session_id,
                 have_peer ? &peer : NULL, have_device ? &device : NULL);
+            if (have_device && webrtc_transport_is_tunnel_address(device.octet)) {
+                webrtc_http_candidate_policy_use_tunnel(&client->candidates, &device);
+            }
             char *sdp = jetkvm_memory_policy_control_alloc(JETKVM_CLOUD_SIGNAL_MAX_SDP_SIZE + 1U);
             if (!sdp) {
                 err = ESP_ERR_NO_MEM;

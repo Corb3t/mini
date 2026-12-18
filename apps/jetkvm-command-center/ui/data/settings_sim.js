@@ -371,6 +371,7 @@ function seedDevice(d) {
     },
     getTailscaleConfig: { enabled: true, authKeySet: true, controlURL: '' },
     getTailscaleControlURL: '',
+    getLocalAccess: { enabled: d.id !== 'alex', remoteSession: true },
     getTailscaleOnlyAccess: { enabled: d.id === 'alex', throughTailscale: true },
     getMqttStatus: { connected: d.id === 'alex', error: '' },
     getMqttSettings: {
@@ -426,7 +427,7 @@ const SIM_CATEGORY_KEYS = {
   'os-services': ['getVideoState', 'getOsServicesSettings', 'getStorageState'],
   hardware: ['getDisplayRotation', 'getBacklightSettings', 'getDisplaySchedule', 'getDisplayScheduleTimezones', 'getUsbEmulationState', 'getUsbDevices', 'getUsbConfig', 'getWakeOnLanDevices', 'getActiveExtension', 'getATXState', 'getDCPowerState', 'getSerialSettings'],
   network: ['getNetworkState', 'getNetworkSettings', 'getMacAddressSettings', 'getWifiSettings', 'getWifiAccessPoint', 'getPublicIPAddresses'],
-  tailscale: ['getTailscaleStatus', 'getTailscaleConfig', 'getTailscaleControlURL', 'getTailscaleOnlyAccess'],
+  tailscale: ['getTailscaleStatus', 'getTailscaleConfig', 'getTailscaleControlURL', 'getLocalAccess', 'getTailscaleOnlyAccess'],
   mqtt: ['getMqttStatus', 'getMqttSettings'],
   access: ['localAuth', 'getTLSState', 'getExtraHostnames', 'getLocalAuthSessionTimeout', 'getCloudState'],
   advanced: ['getDevChannelState', 'getUpdateApiUrl', 'getUsbEmulationState', 'getUsbDebuggingState', 'getVideoLogStatus', 'getDevModeState', 'getSSHKeyState', 'getLocalLoopbackOnly', 'getDefaultLogLevel']
@@ -702,7 +703,13 @@ export function applySimulatedRpc(d, method, params = {}, patchDevice) {
       st.getTailscaleControlURL = String(params.controlURL || '')
       st.getTailscaleStatus = { ...st.getTailscaleStatus, controlURL: String(params.controlURL || '') }
       break
+    case 'setLocalAccess':
+      st.getLocalAccess = { enabled: !!params.enabled, remoteSession: true }
+      st.getTailscaleOnlyAccess = { enabled: !params.enabled, throughTailscale: true }
+      patchDevice?.(d.id, { tailscaleOnlyEnabled: !params.enabled })
+      break
     case 'setTailscaleOnlyAccess':
+      st.getLocalAccess = { enabled: !params.enabled, remoteSession: true }
       st.getTailscaleOnlyAccess = { enabled: !!params.enabled, throughTailscale: true }
       patchDevice?.(d.id, { tailscaleOnlyEnabled: !!params.enabled })
       break

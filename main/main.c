@@ -53,6 +53,7 @@
 #include "jetkvm_memory_policy.h"
 #include "jetkvm_mqtt.h"
 #include "jetkvm_tailscale.h"
+#include "jetkvm_wireguard.h"
 #include "jetkvm_oidc.h"
 #include "jetkvm_ota.h"
 #include "jetkvm_settings.h"
@@ -109,8 +110,6 @@ static size_t access_host_names(char (*names)[JETKVM_ACCESS_HOST_NAME_CAPACITY],
     return count;
 }
 
-/* "Web interface through Tailscale only": the access gate admits a
- * connection on this address only, and the RPC stores the setting there. */
 static bool tailscale_address(uint8_t ipv4[4])
 {
     jetkvm_tailscale_status_t *tailnet = s_tailscale_context.get_status ?
@@ -120,15 +119,37 @@ static bool tailscale_address(uint8_t ipv4[4])
     free(tailnet);
     return known;
 }
-static bool tailscale_only_get(void *ctx)
+static bool vpn_address(uint8_t ipv4[4])
 {
-    (void)ctx;
-    return jetkvm_access_get_tailscale_only();
+    return jetkvm_wireguard_address(ipv4) || tailscale_address(ipv4);
 }
-static const char *tailscale_only_set(bool enabled, void *ctx)
+static bool local_access_get(void *ctx)
 {
     (void)ctx;
-    return jetkvm_access_set_tailscale_only(enabled);
+    return jetkvm_access_get_local_access();
+}
+static const char *local_access_set(bool enabled, void *ctx)
+{
+    (void)ctx;
+    const char *error = jetkvm_access_set_local_access(enabled);
+    if (error) return error;
+    char event[128];
+    int length = snprintf(event, sizeof(event),
+        "{\"jsonrpc\":\"2.0\",\"method\":\"localAccess\",\"params\":"
+        "{\"enabled\":%s,\"remoteSession\":%s}}",
+        jetkvm_access_get_local_access() ? "true" : "false",
+        webrtc_transport_rpc_session_remote() ? "true" : "false");
+    (void)webrtc_transport_send_rpc_notification((const uint8_t *)event, (size_t)length);
+    return NULL;
+}
+static bool local_access_cloud_connected(void *ctx)
+{
+    (void)ctx;
+    jetkvm_device_cloud_public_state_t state;
+    jetkvm_cloud_service_stats_t stats;
+    return jetkvm_device_state_cloud_public_snapshot(&state) == ESP_OK && state.registered &&
+        !state.deregistering && jetkvm_cloud_service_get_stats(&stats) == ESP_OK &&
+        stats.configured && stats.config_generation == state.generation && stats.client.connected;
 }
 
 _Static_assert(JETKVM_EXTRA_HOSTNAME_CAPACITY == JETKVM_ACCESS_HOST_NAME_CAPACITY &&
@@ -767,7 +788,6 @@ static void storage_download_cancel(void *ctx)
     (void)jetkvm_storage_download_cancel();
 }
 
-/* The live cloud WebSocket, not the registration getCloudState reports. */
 static bool cloud_link(webrtc_transport_cloud_link_t *link)
 {
     jetkvm_cloud_service_stats_t stats;
@@ -1449,13 +1469,19 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "Tailscale unavailable: %s", esp_err_to_name(ret));
     }
-    /* Also when Tailscale did not start: a stored "Web interface through
-     * Tailscale only" must stay readable, and the screen's entry must be
-     * able to turn it off. Without Tailscale there is no address, so the
-     * setting cannot be turned on. */
-    jetkvm_access_set_tailscale_address(tailscale_address);
-    jetkvm_control_set_default_tailscale_only_context(&(jetkvm_tailscale_only_context_t){
-        .get = tailscale_only_get, .set = tailscale_only_set});
+    ret = jetkvm_wireguard_init();
+    if (ret == ESP_OK) {
+        jetkvm_wireguard_context_t wireguard;
+        jetkvm_wireguard_fill_control_context(&wireguard);
+        jetkvm_control_set_default_wireguard_context(&wireguard);
+        webrtc_transport_set_tunnel_address(jetkvm_wireguard_address);
+    } else {
+        ESP_LOGW(TAG, "WireGuard unavailable: %s", esp_err_to_name(ret));
+    }
+    jetkvm_access_set_vpn_address(vpn_address);
+    jetkvm_control_set_default_local_access_context(&(jetkvm_local_access_context_t){
+        .get = local_access_get, .set = local_access_set,
+        .cloud_connected = local_access_cloud_connected});
     webrtc_transport_set_video_encode_source(jetkvm_video_get_encode_stats);
     webrtc_transport_set_hdmi_receiver_source(
         jetkvm_video_get_hdmi_receiver_stats);

@@ -127,7 +127,7 @@ static void webrtc_activity_record_auth_denied(uint64_t now_ms, int64_t unix_sec
     (void)now_ms; (void)unix_sec; (void)kind; (void)status; (void)source;
     (void)peer; (void)h_agent; (void)h_model; (void)h_ua; (void)action;
 }
-static bool jetkvm_access_socket_through_tailscale(int fd) { (void)fd; return false; }
+static bool jetkvm_access_socket_through_vpn(int fd) { (void)fd; return false; }
 static esp_err_t jetkvm_access_check_host(httpd_req_t *req) { (void)req; return ESP_OK; }
 static esp_err_t jetkvm_access_rejection_result(httpd_req_t *req) { (void)req; return ESP_FAIL; }
 static bool jetkvm_api_authenticate(const char *value, jetkvm_api_identity_t *identity,
