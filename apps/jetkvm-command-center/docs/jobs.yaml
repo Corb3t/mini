@@ -57,6 +57,41 @@ jobs:
     done:
       - visible: "dialog.keys"
       - text: "Type clipboard via USB HID"
+  - id: prepare-boot-key
+    says: Prepare F12 for the selected host without sending it
+    width: popover
+    start: "?v=a&data=ideal&node=console&id=alex"
+    steps:
+      - tap: ".console-shortcuts-btn"
+      - tap: ".custom-keys"
+      - select:
+          from: ".key-options select"
+          value: "F12"
+    budget:
+      taps: 3
+      scrolls: 0
+    done:
+      - visible: ".custom-shortcut .kbd-group kbd"
+      - eval: "document.querySelector('.custom-shortcut kbd').textContent === 'F12'"
+      - visible: ".custom-shortcut .row:last-child button:enabled"
+  - id: review-command
+    says: Check a line ending before sending it as an Enter keystroke
+    width: phone
+    start: "?v=a&data=ideal&node=console&id=alex"
+    steps:
+      - tap: ".console-shortcuts-btn"
+      - type:
+          into: ".keyboard-tools textarea"
+          text: "uptime"
+      - key: "Enter"
+    budget:
+      taps: 2
+      keys: 1
+      words: 1
+      scrolls: 0
+    done:
+      - visible: ".hid-confirm"
+      - visible: ".hid-actions button.primary:disabled"
   - id: operate-focused-console
     says: Open a KVM from the paired grid into the full-width protected operating console
     width: popover

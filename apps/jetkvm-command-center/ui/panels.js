@@ -2,6 +2,7 @@ import { html } from 'htm/preact'
 import { useLayoutEffect, useRef } from 'preact/hooks'
 import { useSignal } from '@preact/signals'
 import { icon } from './icons.js'
+import { KeyboardTools } from './keyboard.js'
 import { EyeBadge } from './eyes.js'
 import { Indicator, Snapshot, HostFrame, Actions } from './views.js'
 import { Display } from './displays.js'
@@ -1090,11 +1091,9 @@ export function Sheet({
   const dialog = useRef(null)
   const scaleFrom = useRef(null)
   const closing = useRef(false)
-  const demoTypeTimers = useRef([])
   const clickCoalTimer = useRef(null)
   const zoom = useSignal(false)
   const clickMode = useSignal(false)
-  const wolMac = useSignal(d?.wolDevices?.[0]?.macAddress || '')
   const shell = useSignal(false)
   const usbShellMode = useSignal(false)
   const usbCmd = useSignal('uptime')
@@ -1117,10 +1116,6 @@ export function Sheet({
   const manualSsh = useSignal('')
   const manualToken = useSignal('')
   const os = useSignal('mac')
-  const hidText = useSignal(isLiveMode ? '' : 'sudo zpool status -v')
-  const maskHid = useSignal(false)
-  const typingProgress = useSignal(0)
-
   const busyOp = prefix => !!(d && pendingOps[d.id + ':' + prefix])
   const liveCtrl = canControlLive(d)
   const totalLcdPages = d?.isLive && d?.model === 'JetKVM Mini' ? 4 : 3
@@ -1132,8 +1127,6 @@ export function Sheet({
     if (panel === 'preview' && d) previewMotion(el, d.id)
     return () => {
       clearTimeout(clickCoalTimer.current)
-      for (const t of demoTypeTimers.current) clearTimeout(t)
-      demoTypeTimers.current = []
       el.close()
       if (before && before.isConnected && !before.disabled && before !== document.body && before !== document.documentElement) {
         before.focus({ preventScroll: true })
@@ -1170,8 +1163,6 @@ export function Sheet({
 
   const done = () => {
     clearTimeout(clickCoalTimer.current)
-    for (const t of demoTypeTimers.current) clearTimeout(t)
-    demoTypeTimers.current = []
     if (panel !== 'preview' || !d) return go('dismiss')
     if (closing.current) return
     closing.current = true
@@ -1278,23 +1269,6 @@ export function Sheet({
     zoomMotion(box.querySelector('.screen'), start.rect)
   }, [zoom.value])
 
-  const typeClipboard = () => {
-    const text = hidText.value
-    if (!text.trim() || typingProgress.value > 0 || busyOp('typeHid')) return
-    if (d?.isLive) {
-      go('typeHid', text)
-      return
-    }
-    typingProgress.value = 35
-    const t1 = setTimeout(() => { typingProgress.value = 80 }, 160)
-    const t2 = setTimeout(() => {
-      typingProgress.value = 0
-      go('typeHid', text)
-    }, 300)
-    demoTypeTimers.current = [t1, t2]
-  }
-
-  const items = commands[d?.screen] || []
   const title = titles[panel]
   const maxLatency = Math.max(40, ...rows.map(r => r.latency || 0))
   const mcpEndpoint = d?.isLive ? ((d.baseURL || ('http://' + d.host)) + '/api/mcp') : ('https://' + d?.host + '/api/mcp')
@@ -1306,8 +1280,8 @@ export function Sheet({
       <div class="bar compact-bar">
         ${d && ['settings', 'preview', 'paired', 'keys', 'ssh', 'lcd'].includes(panel) && html`<${Hardware} d=${d} />`}
         <div>
-          <h2>${title}</h2>
-          ${d && ['info', 'settings', 'preview', 'paired', 'keys', 'ssh', 'lcd'].includes(panel) && html`<div class="caption">${d.name} · ${platform(d)}${d.isLive ? ' · ' + d.host : ''}</div>`}
+          <h2>${panel === 'keys' && d ? (d.isLive ? 'Send keys to ' : 'Simulate keys on ') + d.name : title}</h2>
+          ${d && ['info', 'settings', 'preview', 'paired', 'keys', 'ssh', 'lcd'].includes(panel) && html`<div class="caption">${panel === 'keys' ? '' : d.name + ' · '}${platform(d)}${d.isLive ? ' · ' + d.host : ''}</div>`}
         </div>
         <span class="spacer"></span>
         ${panel === 'lcd' && rows.length > 1 && html`
@@ -1488,63 +1462,7 @@ export function Sheet({
           <button class="primary" onClick=${() => { shell.value = !shell.value }}>${shell.value ? 'Disconnect' : 'Simulate SSH'}</button>
         </div>`)}
 
-      ${panel === 'keys' && d && html`
-        <div class="keys-grid">
-          ${items.map(([action, keys, wire]) => html`<button class="row key-chip" key=${keys} disabled=${isUsbDetached(d) || d.webUIControlActive || busyOp('shortcut') || (d.isLive && !liveCtrl)} onClick=${() => go('send', d.isLive ? { label: action, keys: wire } : action)}>
-            <span>${action}</span>
-            <span class="spacer"></span>
-            <span class="kbd-group">${keys.split(' ').map(k => html`<kbd key=${k}>${k}</kbd>`)}</span>
-          </button>`)}
-        </div>
-        ${!d.isLive && d.locked && html`<button class="control compact-btn" style="margin-top:6px" onClick=${() => go('unlock')}>Restore demo desktop</button>`}
-
-        <div class="row" style="margin-top:8px;margin-bottom:3px">
-          <h3 class="compact-h3" style="margin:0">${d.isLive && d.guestClipboardReady ? 'USB HID & OS Services clipboard' : 'Type clipboard via USB HID'}</h3>
-          <span class="spacer"></span>
-          ${d.isLive && d.capsLockOn && html`<span class="caps-warn">${icon('warn', 12)} Host Caps Lock ON</span>`}
-        </div>
-        <div class="hid-box">
-          <div class="row">
-            <input type=${maskHid.value ? 'password' : 'text'} aria-label="Text to type via USB HID" maxlength="2000" value=${hidText.value}
-              placeholder="FileVault, BIOS, or shell command…" onInput=${e => { hidText.value = e.currentTarget.value }} />
-            <label class="mask-toggle"><input type="checkbox" checked=${maskHid.value} onChange=${e => { maskHid.value = e.currentTarget.checked }} /> Mask</label>
-          </div>
-          ${(typingProgress.value > 0 || busyOp('typeHid')) && html`<div class="hid-bar"><span style=${'transform:scaleX(' + ((busyOp('typeHid') ? 100 : typingProgress.value) / 100) + ')'}></span></div>`}
-          <div class="row">
-            <button class="control compact-btn" type="button" onClick=${async () => {
-              const clip = await readClipboard()
-              if (clip) hidText.value = clip
-              else go('notify', 'macOS clipboard is empty')
-            }}>Read clipboard</button>
-            ${d.isLive && d.guestClipboardReady && liveCtrl && html`
-              <button class="control compact-btn" type="button" disabled=${busyOp('pullClip')} onClick=${() => go('pullHostClip', d.id)}>${busyOp('pullClip') ? 'Pulling…' : 'Pull host clip'}</button>
-              <button class="control compact-btn" type="button" disabled=${!hidText.value || busyOp('pushClip')} onClick=${() => go('pushHostClip', { id: d.id, text: hidText.value })}>${busyOp('pushClip') ? 'Setting…' : 'Set host clip'}</button>
-            `}
-            <span class="spacer"></span>
-            ${d.isLive && !isUsbDetached(d) && liveCtrl && html`
-              <button class=${'control compact-btn ' + (hasHeldHidKeys(d) ? 'warn-pill' : '')} type="button" disabled=${busyOp('releaseKeys') || d.webUIControlActive}
-                title="Zero all USB HID modifiers and keycodes" onClick=${() => go('releaseKeys', d.id)}>
-                ${busyOp('releaseKeys') ? 'Releasing…' : 'Release keys'}
-              </button>
-              <button class=${'control compact-btn ' + (d.jigglerEnabled ? 'active-pill' : '')} type="button" disabled=${busyOp('jiggler')}
-                onClick=${() => go('toggleJiggler', { id: d.id, enabled: !d.jigglerEnabled })}>
-                ${d.jigglerEnabled ? 'Jiggler On' : 'Jiggler'}
-              </button>
-            `}
-            <button class="primary compact-btn" type="button" disabled=${isUsbDetached(d) || d.webUIControlActive || busyOp('typeHid') || !hidText.value.trim() || (d.isLive && !liveCtrl)} onClick=${typeClipboard}>
-              ${busyOp('typeHid') ? 'Typing…' : 'Type keystrokes'}
-            </button>
-          </div>
-          ${d.isLive && isUsbDetached(d) && liveCtrl && html`
-            <div class="row" style="border-top:1px solid var(--border);padding-top:6px">
-              <input type="text" aria-label="Wake-on-LAN target MAC" placeholder="Target MAC (AA:BB:CC:DD:EE:FF) for LAN WOL"
-                value=${wolMac.value} onInput=${e => { wolMac.value = e.currentTarget.value }} />
-              <button class="primary compact-btn" type="button" disabled=${!wolMac.value.trim() || busyOp('wol')}
-                onClick=${() => go('sendWol', { id: d.id, mac: wolMac.value.trim(), broadcast: '' })}>${icon('bolt', 13)} ${busyOp('wol') ? 'Sending…' : 'Send LAN WOL'}</button>
-            </div>
-          `}
-        </div>
-        <div class="caption help compact-help">Arrows select · Space preview · Return open · S SSH · K keys · D settings · B blur · L play/pause · M MCP</div>`}
+      ${panel === 'keys' && d && html`<${KeyboardTools} key=${d.id} d=${d} items=${commands[d.screen] || []} busyOp=${busyOp} go=${go} />`}
 
       ${panel === 'prefs' && html`
         ${hasLiveTransport() && !isLiveMode && html`

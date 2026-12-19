@@ -49,10 +49,23 @@ export function clearInputError(deviceId = null) {
   }
 }
 
-export function cancelPendingPointerGesture() {
+function resetTap() {
   clearTimeout(clickTimer)
   clickTimer = null
   pendingTap = null
+}
+
+function flushTap() {
+  if (!pendingTap) return true
+  const { deviceId, x, y } = pendingTap
+  resetTap()
+  if (!isActivelyCapturing(deviceId)) return false
+  lastGestureSummary.value = 'Click (' + x + ', ' + y + ')'
+  return enqueueInput(deviceId, { kind: 'click', x, y })
+}
+
+export function cancelPendingPointerGesture() {
+  resetTap()
   activeDrag = null
 }
 
@@ -114,12 +127,13 @@ export function releaseCapture(reason = 'manual') {
 
 export function cancelDeviceQueue(deviceId) {
   if (!deviceId) return
+  if (capturedDeviceId.peek() === deviceId) {
+    releaseCapture('cancelled')
+    return
+  }
   nextEpoch(deviceId)
   const q = queues.get(deviceId)
   if (q) q.length = 0
-  if (capturedDeviceId.peek() === deviceId) {
-    releaseCapture('cancelled')
-  }
   updateQueueDepth()
 }
 
@@ -128,7 +142,7 @@ export function mapBrowserKeyToWire(e) {
   const mods = []
   if (e.ctrlKey) mods.push('ctrl')
   if (e.altKey) mods.push('alt')
-  if (e.shiftKey && (e.key.length > 1 || e.ctrlKey || e.altKey || e.metaKey)) mods.push('shift')
+  if (e.shiftKey && (e.key.length > 1 || e.key === ' ' || e.ctrlKey || e.altKey || e.metaKey)) mods.push('shift')
   if (e.metaKey) mods.push('cmd')
   const special = {
     Enter: 'enter',
@@ -141,6 +155,8 @@ export function mapBrowserKeyToWire(e) {
     ArrowDown: 'down',
     ArrowLeft: 'left',
     ArrowRight: 'right',
+    Insert: 'insert',
+    PrintScreen: 'printscreen',
     Home: 'home',
     End: 'end',
     PageUp: 'pageup',
@@ -148,9 +164,13 @@ export function mapBrowserKeyToWire(e) {
   }
   if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null
   if (special[e.key]) return { kind: 'key', keys: [...mods, special[e.key]].join('+'), label: e.key }
-  if (/^F([1-9]|1[0-2])$/.test(e.key)) return { kind: 'key', keys: [...mods, e.key.toLowerCase()].join('+'), label: e.key }
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) return { kind: 'key', keys: [...mods, e.key.toLowerCase()].join('+'), label: e.key }
   if (e.key.length === 1) {
-    if (mods.length) return { kind: 'key', keys: [...mods, e.key.toLowerCase()].join('+'), label: [...mods, 'key'].join('+') }
+    if (mods.length) {
+      const physical = /^(Digit[0-9]|Key[A-Z]|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Backquote)$/.test(e.code)
+      const key = physical && !/^[a-z0-9]$/i.test(e.key) ? e.code : e.key.toLowerCase()
+      return { kind: 'key', keys: [...mods, key].join('+'), label: [...mods, 'key'].join('+') }
+    }
     return { kind: 'text', text: e.key }
   }
   return null
@@ -168,12 +188,17 @@ export function enqueueInput(deviceId, item, { allowUncaptured = false } = {}) {
     releaseCapture('video-blocked')
     return false
   }
+  if (pendingTap?.deviceId === deviceId && !flushTap()) return false
   let q = queues.get(deviceId)
   if (!q) {
     q = []
     queues.set(deviceId, q)
   }
-  if (q.length >= 128) return false
+  if (q.length >= 128) {
+    cancelDeviceQueue(deviceId)
+    inputError.value = { deviceId, message: 'Input queue full. Unsent actions cancelled. Check the host before resuming.' }
+    return false
+  }
   const epoch = epochs.get(deviceId) || 0
   q.push({ ...item, epoch, allowUncaptured })
   updateQueueDepth()
@@ -244,13 +269,10 @@ async function drainQueue(deviceId) {
       }
 
       const res = await dispatchDeviceInput(deviceId, op, payload, { isLive: !!dev.isLive, timeoutMs })
-      if ((epochs.get(deviceId) || 0) !== next.epoch) {
-        break
-      }
+      if ((epochs.get(deviceId) || 0) !== next.epoch) continue
       if (!res.ok) {
         const dropped = q.length
-        q.length = 0
-        nextEpoch(deviceId)
+        cancelDeviceQueue(deviceId)
         const reason = res.message || 'Delivery failed'
         inputError.value = {
           deviceId,
@@ -352,9 +374,7 @@ export function updatePointerMove(deviceId, e) {
   if (!activeDrag || activeDrag.deviceId !== deviceId || activeDrag.pointerId !== e.pointerId) return
   if (!activeDrag.dragging && Math.hypot(e.clientX - activeDrag.clientX, e.clientY - activeDrag.clientY) >= 6) {
     activeDrag.dragging = true
-    clearTimeout(clickTimer)
-    clickTimer = null
-    pendingTap = null
+    flushTap()
   }
 }
 
@@ -389,21 +409,13 @@ export function finishPointerUp(deviceId, img, e, { doubleClickWindowMs = 200 } 
     now - pendingTap.at <= doubleClickWindowMs &&
     Math.hypot(e.clientX - pendingTap.clientX, e.clientY - pendingTap.clientY) <= 12
   ) {
-    clearTimeout(clickTimer)
-    clickTimer = null
-    pendingTap = null
+    resetTap()
     lastGestureSummary.value = 'Double-click (' + pt.x + ', ' + pt.y + ')'
     return enqueueInput(deviceId, { kind: 'click', x: pt.x, y: pt.y, right: false, double: true })
   }
-  clearTimeout(clickTimer)
-  pendingTap = { deviceId, at: now, clientX: e.clientX, clientY: e.clientY }
-  clickTimer = setTimeout(() => {
-    clickTimer = null
-    pendingTap = null
-    if (!isActivelyCapturing(deviceId)) return
-    lastGestureSummary.value = 'Click (' + pt.x + ', ' + pt.y + ')'
-    enqueueInput(deviceId, { kind: 'click', x: pt.x, y: pt.y, right: false, double: false })
-  }, doubleClickWindowMs)
+  if (!flushTap()) return false
+  pendingTap = { deviceId, ...pt, at: now, clientX: e.clientX, clientY: e.clientY }
+  clickTimer = setTimeout(flushTap, doubleClickWindowMs)
   return true
 }
 
@@ -413,9 +425,6 @@ export function triggerRightClick(deviceId, img, e) {
   if (!pt) return false
   e.preventDefault()
   e.stopPropagation()
-  clearTimeout(clickTimer)
-  clickTimer = null
-  pendingTap = null
   lastGestureSummary.value = 'Right-click (' + pt.x + ', ' + pt.y + ')'
   return enqueueInput(deviceId, { kind: 'click', x: pt.x, y: pt.y, right: true, double: false })
 }

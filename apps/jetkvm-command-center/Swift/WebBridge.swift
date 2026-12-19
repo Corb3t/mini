@@ -150,12 +150,15 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             }
         case "requestClipboard":
             let reqId = body["reqId"] as? String ?? ""
-            let clip = String((NSPasteboard.general.string(forType: .string) ?? "").prefix(2000))
+            let source = NSPasteboard.general.string(forType: .string) ?? ""
+            let tooLong = body["forTyping"] as? Bool == true && source.unicodeScalars.prefix(2001).count > 2000
+            let clip = tooLong ? "" : String(source.prefix(2000))
             struct ClipReply: Encodable {
                 var reqId: String
                 var text: String
+                var tooLong: Bool
             }
-            if let json = jsJSON(ClipReply(reqId: reqId, text: clip)) {
+            if let json = jsJSON(ClipReply(reqId: reqId, text: clip, tooLong: tooLong)) {
                 webView.evaluateJavaScript("window.__receiveClipboardRead?.(\(json));", completionHandler: nil)
             }
         case "syncState":

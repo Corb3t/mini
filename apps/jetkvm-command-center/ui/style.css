@@ -388,11 +388,32 @@ select{font-size:13px}
 .key-row + .control{margin-top:12px}
 kbd{display:inline-block;flex:none;border:1px solid var(--border);font:500 12px/1.3 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;border-radius:5px;background:var(--hover);padding:2px 5px}
 .help{line-height:1.65}
-.hid-box{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border-radius:10px;background:var(--track)}
-.hid-box input[type=text],.hid-box input[type=password]{flex:1;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:var(--plain)}
-.mask-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);flex:none}
-.hid-bar{height:4px;border-radius:2px;background:var(--border);overflow:hidden}
-.hid-bar span{display:block;width:100%;height:100%;background:var(--accent);transform-origin:left center;transition:transform .18s ease}
+.keyboard-tools,.custom-shortcut{display:flex;flex-direction:column;gap:8px}
+dialog.keys{width:min(508px,100vw - 24px)}
+.keys .compact-bar .caption{overflow-wrap:anywhere}
+.keys .key-chip{justify-content:space-between;white-space:normal;min-height:32px}
+.keys .key-chip:not(.custom-keys):not(:disabled):hover{background:var(--tint)}
+.custom-keys{color:var(--accent)}
+.key-options,.key-utilities,.hid-actions,.hid-confirm,.hid-heading{flex-wrap:wrap}
+.key-options select,.key-options button{flex:1}
+.key-options button[aria-pressed=true],.key-utilities button[aria-pressed=true]{color:var(--accent);background:var(--tint);box-shadow:inset 0 0 0 1px var(--accent);font-weight:650}
+.key-utilities{border-top:1px solid var(--border);padding-top:8px;font-size:12px}
+.hid-heading h3,.keyboard-tools p{margin:0}
+.hid-heading{margin-top:3px}
+.keyboard-tools textarea,.keyboard-tools input:not([type=checkbox]){font:inherit;flex:auto;resize:none;min-width:0;max-width:100%;padding:7px 9px;border-radius:7px;border:1px solid var(--border);background:var(--plain);color:var(--ink);user-select:text;tab-size:4}
+.keyboard-tools input[type=password]{min-height:50px}
+.keyboard-tools textarea{font-family:var(--mono);font-size:12px;line-height:17px}
+.mask-toggle,.hid-confirm label{display:inline-flex;align-items:center;gap:5px;font-size:12px;min-height:24px;cursor:pointer}
+.mask-toggle{color:var(--muted)}
+.hid-confirm{padding:6px 8px;background:var(--warn-bg);color:var(--warn);border-radius:7px;justify-content:space-between}
+.keys .hid-confirm button{color:var(--ink)}
+dialog.keys .sheet-core>.notice:not(:empty){position:static;transform:none;margin:8px 0 0;max-width:100%;background:transparent;box-shadow:none;padding:0;color:var(--muted);font-size:12px;animation:none}
+@media(max-width:767px){
+  :root[data-shell="web"]:not([data-layout="compact"]) .keys :is(button,select,.hid-confirm label){min-height:44px;min-width:44px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .hid-confirm input{width:24px;height:24px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .keys .hid-actions{gap:4px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .keys .hid-actions button{padding-inline:6px}
+}
 .media-shelf{margin-top:6px}
 .media-scroll{max-height:76px;overflow:auto;scrollbar-width:thin}
 .token-actions{padding:3px 0 5px;gap:6px}
@@ -699,7 +720,8 @@ dialog.paired{width:min(584px,100vw - 24px);overflow-x:hidden}
   :root[data-shell="web"]:not([data-layout="compact"]) .widget-push-btn,
   :root[data-shell="web"]:not([data-layout="compact"]) .connect-more-toggle,
   :root[data-shell="web"]:not([data-layout="compact"]) .connect-paste-row input{min-height:44px}
-  :root[data-shell="web"]:not([data-layout="compact"]) .keys-grid{grid-template-columns:minmax(0,1fr)}
+  :root[data-shell="web"]:not([data-layout="compact"]) .keys-grid .key-chip{flex-direction:column;align-items:flex-start;justify-content:center;min-height:60px}
+  :root[data-shell="web"]:not([data-layout="compact"]) .keys-grid .custom-keys{flex-direction:row;align-items:center;justify-content:space-between}
   :root[data-shell="web"]:not([data-layout="compact"]) .mask-toggle{min-height:44px;padding:0 6px}
   :root[data-shell="web"]:not([data-layout="compact"]) .mask-toggle input{width:24px;height:24px;min-width:24px;min-height:24px}
   :root[data-shell="web"]:not([data-layout="compact"]) .ds-pane input[type="url"],
