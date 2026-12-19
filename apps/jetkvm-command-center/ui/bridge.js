@@ -10,7 +10,7 @@ if (typeof window !== 'undefined') {
     const resolve = pendingClipReads.get(payload.reqId)
     if (resolve) {
       pendingClipReads.delete(payload.reqId)
-      resolve(String(payload.text || ''))
+      resolve(payload.tooLong ? null : String(payload.text || ''))
     }
   }
   window.__receiveInputAck = payload => {
@@ -211,7 +211,7 @@ export async function writeClipboard(value) {
   }
 }
 
-export async function readClipboard() {
+export async function readClipboard({ forTyping = false } = {}) {
   if (hasNativeHost()) {
     const reqId = 'clip-' + (++clipSeq)
     return new Promise(resolve => {
@@ -223,7 +223,7 @@ export async function readClipboard() {
         clearTimeout(timer)
         resolve(text)
       })
-      postNative('requestClipboard', { reqId })
+      postNative('requestClipboard', { reqId, forTyping })
     })
   }
   try {

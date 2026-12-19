@@ -17,12 +17,15 @@ final class LiveWebRTCWindowManager {
         let window: NSWindow
         let webView: WKWebView
         var useEmbedMode = true
-        var didFallbackToFullUI = false
         var hasCommittedContent = false
+        private var requestedNavigation: WKNavigation?
         var onClose: ((String) -> Void)?
 
-        private static let toggleEmbedItemId = NSToolbarItem.Identifier("toggleEmbedMode")
-        private static let openBrowserItemId = NSToolbarItem.Identifier("openFullBrowser")
+        private static let reconnectId = NSToolbarItem.Identifier("reconnectSession")
+        private static let fullScreenId = NSToolbarItem.Identifier("fullScreen")
+        private static let moreId = NSToolbarItem.Identifier("sessionOptions")
+        private var modeItem = NSMenuItem()
+        private let fullScreenButton = NSButton(title: "Full screen", target: nil, action: nil)
 
         init(id: String, allowedHost: String, allowedPort: Int?, allowedScheme: String, baseURL: URL, embedURL: URL, window: NSWindow, webView: WKWebView) {
             self.id = id
@@ -46,14 +49,35 @@ final class LiveWebRTCWindowManager {
             }
         }
 
+        func loadSession(embedded: Bool) {
+            useEmbedMode = embedded
+            hasCommittedContent = false
+            modeItem.title = embedded ? "Show full JetKVM interface" : "Show compact viewer"
+            window.subtitle = "Loading viewer…"
+            let target = embedded ? embedURL : baseURL
+            requestedNavigation = webView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
+
         @objc private func toggleEmbedModeAction(_ sender: Any?) {
-            useEmbedMode.toggle()
-            didFallbackToFullUI = !useEmbedMode
-            let target = useEmbedMode ? embedURL : baseURL
-            webView.load(URLRequest(url: target))
-            if let btn = sender as? NSButton {
-                btn.title = useEmbedMode ? "Full UI" : "Compact UI"
-            }
+            loadSession(embedded: !useEmbedMode)
+        }
+
+        @objc private func reconnect(_ sender: Any?) {
+            loadSession(embedded: useEmbedMode)
+        }
+
+        @objc private func toggleFullScreen(_ sender: Any?) {
+            window.toggleFullScreen(sender)
+        }
+
+        func windowDidEnterFullScreen(_ notification: Notification) {
+            fullScreenButton.title = "Exit full screen"
+            window.makeFirstResponder(webView)
+        }
+
+        func windowDidExitFullScreen(_ notification: Notification) {
+            fullScreenButton.title = "Full screen"
+            window.makeFirstResponder(webView)
         }
 
         @objc private func openInBrowserAction(_ sender: Any?) {
@@ -61,33 +85,46 @@ final class LiveWebRTCWindowManager {
         }
 
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [.flexibleSpace, Self.toggleEmbedItemId, Self.openBrowserItemId]
+            [.flexibleSpace, Self.reconnectId, Self.fullScreenId, Self.moreId]
         }
 
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [.flexibleSpace, Self.toggleEmbedItemId, Self.openBrowserItemId]
+            toolbarDefaultItemIdentifiers(toolbar)
         }
 
-        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-            if itemIdentifier == Self.toggleEmbedItemId {
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                let btn = NSButton(title: useEmbedMode ? "Full UI" : "Compact UI", target: self, action: #selector(toggleEmbedModeAction(_:)))
-                btn.bezelStyle = .texturedRounded
-                btn.controlSize = .small
-                btn.toolTip = "Switch between compact embedded WebRTC view and full JetKVM Web UI"
-                item.view = btn
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            if identifier == Self.moreId {
+                let item = NSMenuToolbarItem(itemIdentifier: identifier)
+                item.label = "More"
+                item.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More session options")
+                let menu = NSMenu()
+                modeItem = NSMenuItem()
+                modeItem.target = self
+                modeItem.action = #selector(toggleEmbedModeAction(_:))
+                modeItem.title = useEmbedMode ? "Show full JetKVM interface" : "Show compact viewer"
+                menu.addItem(modeItem)
+                menu.addItem(withTitle: "Open in browser", action: #selector(openInBrowserAction(_:)), keyEquivalent: "").target = self
+                item.menu = menu
                 return item
             }
-            if itemIdentifier == Self.openBrowserItemId {
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                let btn = NSButton(title: "Browser ↗", target: self, action: #selector(openInBrowserAction(_:)))
-                btn.bezelStyle = .texturedRounded
-                btn.controlSize = .small
-                btn.toolTip = "Open full JetKVM Web UI in default browser"
-                item.view = btn
-                return item
+            let button: NSButton
+            switch identifier {
+            case Self.reconnectId:
+                button = NSButton(title: "Reconnect", target: self, action: #selector(reconnect(_:)))
+                button.toolTip = "Reload the viewer and start a new video connection"
+            case Self.fullScreenId:
+                button = fullScreenButton
+                button.target = self
+                button.action = #selector(toggleFullScreen(_:))
+            default:
+                return nil
             }
-            return nil
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = button.title
+            button.bezelStyle = .texturedRounded
+            button.controlSize = .small
+            item.view = button
+            return item
         }
 
         func webView(
@@ -111,12 +148,12 @@ final class LiveWebRTCWindowManager {
             let targetHost = url.host?.lowercased() ?? ""
             if targetHost == allowedHost && url.port == allowedPort {
                 let secureEnough = scheme == "https" || (scheme == "http" && allowedScheme == "http" && JetKVMHostValidator.isTrustedTailscaleHost(targetHost))
-                if secureEnough && useEmbedMode && !didFallbackToFullUI && navigationAction.targetFrame?.isMainFrame == true {
+                if secureEnough && useEmbedMode && navigationAction.targetFrame?.isMainFrame == true {
                     let isRoot = url.path.isEmpty || url.path == "/"
                     let hasEmbed = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "embed" }) == true
                     if isRoot && !hasEmbed {
                         decisionHandler(.cancel)
-                        webView.load(URLRequest(url: embedURL))
+                        loadSession(embedded: true)
                         return
                     }
                 }
@@ -134,13 +171,12 @@ final class LiveWebRTCWindowManager {
             decidePolicyFor navigationResponse: WKNavigationResponse,
             decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
         ) {
-            if useEmbedMode && !didFallbackToFullUI && !hasCommittedContent,
+            if navigationResponse.isForMainFrame,
+               useEmbedMode && !hasCommittedContent,
                let http = navigationResponse.response as? HTTPURLResponse,
                http.statusCode >= 400 {
-                didFallbackToFullUI = true
-                useEmbedMode = false
                 decisionHandler(.cancel)
-                webView.load(URLRequest(url: baseURL))
+                loadSession(embedded: false)
                 return
             }
             decisionHandler(.allow)
@@ -150,12 +186,32 @@ final class LiveWebRTCWindowManager {
             hasCommittedContent = true
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if useEmbedMode && !didFallbackToFullUI && !hasCommittedContent {
-                didFallbackToFullUI = true
-                useEmbedMode = false
-                webView.load(URLRequest(url: baseURL))
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            window.subtitle = ""
+            window.makeFirstResponder(webView)
+        }
+
+        private func handleFailure(_ navigation: WKNavigation?, _ error: Error) {
+            if !hasCommittedContent && navigation !== requestedNavigation { return }
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+            if useEmbedMode && !hasCommittedContent {
+                loadSession(embedded: false)
+            } else {
+                window.subtitle = "Viewer failed to load. Try Reconnect."
             }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            handleFailure(navigation, error)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            handleFailure(navigation, error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            window.subtitle = "Viewer stopped. Choose Reconnect."
         }
 
         func windowWillClose(_ notification: Notification) {
@@ -196,7 +252,9 @@ final class LiveWebRTCWindowManager {
         }
 
         if let existing = entries[id] {
+            if existing.window.isMiniaturized { existing.window.deminiaturize(nil) }
             existing.window.makeKeyAndOrderFront(nil)
+            existing.window.makeFirstResponder(existing.webView)
             NSApplication.shared.activate(ignoringOtherApps: true)
             return
         }
@@ -205,6 +263,7 @@ final class LiveWebRTCWindowManager {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
         cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.preferences.isElementFullscreenEnabled = true
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1180, height: 740), configuration: cfg)
 
         let win = NSWindow(
@@ -214,6 +273,7 @@ final class LiveWebRTCWindowManager {
             defer: false
         )
         win.title = "\(name) · Live JetKVM WebRTC (\(host))"
+        win.collectionBehavior.insert(.fullScreenPrimary)
         win.contentView = wv
         win.minSize = NSSize(width: 720, height: 480)
         win.center()
@@ -227,7 +287,7 @@ final class LiveWebRTCWindowManager {
         entries[id] = entry
         LiveFleetCoordinator.shared.noteLocalWebRTCWindowChanged()
 
-        wv.load(URLRequest(url: embedURL))
+        entry.loadSession(embedded: true)
         win.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }

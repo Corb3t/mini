@@ -786,23 +786,25 @@ function go(action, value) {
       break
     }
     case 'typeHid': {
-      if (!d) return
+      if (!d || d.id !== value.id) return
+      const { text } = value
+      const count = [...text].length
       if (hasSimulatedTransport()) {
-        enqueueInput(d.id, { kind: 'text', text: value }, { allowUncaptured: true })
-        addAudit('person', 'Operator', d.name, 'Typed ' + value.length + ' chars via USB HID')
+        enqueueInput(d.id, { kind: 'text', text }, { allowUncaptured: true })
+        addAudit('person', 'Operator', d.name, 'Typed ' + count + ' chars via USB HID')
         break
       }
       if (d.isLive) {
         if (pendingOps.peek()[d.id + ':typeHid']) return
-        const estTimeout = Math.max(22000, Math.min(118000, value.length * 65 + 8000))
+        const estTimeout = Math.max(22000, Math.min(118000, count * 65 + 8000))
         markOpPending(d.id, 'typeHid', estTimeout)
-        addAudit('person', 'Operator', d.name, 'Typed ' + value.length + ' chars via live USB HID')
-        notify('Typing ' + value.length + ' characters on ' + d.name + '…')
-        sendLiveTypeHid(d.id, value)
+        addAudit('person', 'Operator', d.name, 'Requested USB HID typing (' + count + ' characters)')
+        notify('Typing ' + count + ' characters on ' + d.name + '…')
+        sendLiveTypeHid(d.id, text)
         return
       }
-      addAudit('person', 'Operator', d.name, 'Typed ' + value.length + ' chars via USB HID')
-      notify('Typed ' + value.length + ' characters to ' + d.name + ' via USB HID')
+      addAudit('person', 'Operator', d.name, 'Typed ' + count + ' chars via USB HID')
+      notify('Simulated typing ' + count + ' characters to ' + d.name + ' via USB HID')
       break
     }
     case 'actorFilter':
@@ -917,9 +919,8 @@ function go(action, value) {
       change({ node: 'devices', id: '' })
       break
     case 'send': {
-      if (!d) return
-      const label = typeof value === 'object' ? value.label : String(value)
-      const wire = typeof value === 'object' ? value.keys : String(value)
+      if (!d || d.id !== value.id) return
+      const { label, keys: wire } = value
       if (hasSimulatedTransport()) {
         enqueueInput(d.id, { kind: 'key', label, keys: wire }, { allowUncaptured: true })
         addAudit('person', 'Operator', d.name, 'Sent USB HID shortcut: ' + label)
@@ -928,7 +929,7 @@ function go(action, value) {
       if (d.isLive) {
         if (pendingOps.peek()[d.id + ':shortcut']) return
         markOpPending(d.id, 'shortcut')
-        addAudit('person', 'Operator', d.name, 'Sent live USB HID shortcut: ' + label + ' (' + wire + ')')
+        addAudit('person', 'Operator', d.name, 'Requested USB HID shortcut: ' + label)
         notify('Sending ' + label + ' to ' + d.name + '…')
         sendLiveShortcut(d.id, label, wire)
         break
