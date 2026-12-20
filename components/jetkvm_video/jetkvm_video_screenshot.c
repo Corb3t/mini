@@ -61,6 +61,23 @@ static StaticSemaphore_t s_call_mutex_storage;
 static StaticSemaphore_t s_frame_signal_storage;
 static SemaphoreHandle_t s_call_mutex;
 static SemaphoreHandle_t s_frame_signal;
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+static portMUX_TYPE s_settle_mux = portMUX_INITIALIZER_UNLOCKED;
+static StaticSemaphore_t s_settle_signal_storage;
+static SemaphoreHandle_t s_settle_signal;
+static struct {
+    int64_t last_encode_us;
+    uint32_t p_min_bytes;
+    uint32_t p_last_bytes;
+    uint8_t fps;
+    uint8_t wait_run;
+    uint8_t wait_target;
+    bool waiting;
+    bool wait_settled;
+} s_encoder_settle = {
+    .p_min_bytes = UINT32_MAX,
+};
+#endif
 /* Under s_call_mutex. */
 static ppa_client_handle_t s_ppa;
 static jpeg_encoder_handle_t s_jpeg;
@@ -172,6 +189,9 @@ static void screenshot_init(void)
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         s_call_mutex = xSemaphoreCreateMutexStatic(&s_call_mutex_storage);
         s_frame_signal = xSemaphoreCreateBinaryStatic(&s_frame_signal_storage);
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+        s_settle_signal = xSemaphoreCreateBinaryStatic(&s_settle_signal_storage);
+#endif
         __atomic_store_n(&s_init_state, 2U, __ATOMIC_RELEASE);
         return;
     }
@@ -600,6 +620,149 @@ bool jetkvm_video_screenshot_paused(void)
 {
     return __atomic_load_n(&s_pauses, __ATOMIC_ACQUIRE) != 0U;
 }
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+void video_encoder_settle_reset(void)
+{
+    portENTER_CRITICAL(&s_settle_mux);
+    s_encoder_settle.last_encode_us = 0;
+    s_encoder_settle.p_min_bytes = UINT32_MAX;
+    s_encoder_settle.p_last_bytes = 0U;
+    s_encoder_settle.fps = 0U;
+    s_encoder_settle.wait_run = 0U;
+    s_encoder_settle.wait_settled = false;
+    portEXIT_CRITICAL(&s_settle_mux);
+}
+
+void video_encoder_settle_on_frame(uint16_t width, uint16_t height,
+                                   uint8_t fps, bool keyframe,
+                                   uint32_t coded_bytes, int64_t end_us)
+{
+    bool wake = false;
+    const uint32_t mb_count =
+        ((uint32_t)(width + 15U) / 16U) * ((uint32_t)(height + 15U) / 16U);
+    const uint32_t max_floor_bytes = 64U + mb_count / 8U;
+    portENTER_CRITICAL(&s_settle_mux);
+    s_encoder_settle.last_encode_us = end_us;
+    if (fps > 0U) {
+        s_encoder_settle.fps = fps;
+    }
+    if (!keyframe && coded_bytes > 0U) {
+        s_encoder_settle.p_last_bytes = coded_bytes;
+        if (coded_bytes < s_encoder_settle.p_min_bytes) {
+            s_encoder_settle.p_min_bytes = coded_bytes;
+        }
+        const uint32_t p_min = s_encoder_settle.p_min_bytes;
+        const uint32_t threshold = p_min + 16U + p_min / 16U;
+        if (p_min <= max_floor_bytes && coded_bytes <= threshold) {
+            if (s_encoder_settle.waiting && !s_encoder_settle.wait_settled) {
+                s_encoder_settle.wait_run++;
+                if (s_encoder_settle.wait_run >= s_encoder_settle.wait_target) {
+                    s_encoder_settle.wait_settled = true;
+                    s_encoder_settle.waiting = false;
+                    wake = true;
+                }
+            }
+        } else if (s_encoder_settle.waiting) {
+            s_encoder_settle.wait_run = 0U;
+        }
+    } else if (s_encoder_settle.waiting) {
+        s_encoder_settle.wait_run = 0U;
+    }
+    portEXIT_CRITICAL(&s_settle_mux);
+    if (wake && s_settle_signal != NULL) {
+        xSemaphoreGive(s_settle_signal);
+    }
+}
+
+jetkvm_video_encoder_settle_t jetkvm_video_wait_encoder_settled(
+    uint32_t stable_ms, uint32_t timeout_ms,
+    jetkvm_video_encoder_settle_info_t *info)
+{
+    if (info != NULL) {
+        *info = (jetkvm_video_encoder_settle_info_t) { 0 };
+    }
+    if (jetkvm_video_guest_owns_display() ||
+        jetkvm_video_capture_suspended()) {
+        return JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+    }
+    webrtc_transport_stats_t stats = { 0 };
+    if (webrtc_transport_get_stats(&stats) != ESP_OK ||
+        !stats.browser_session_active) {
+        return JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+    }
+    screenshot_init();
+    (void)xSemaphoreTake(s_settle_signal, 0);
+    const int64_t start_us = esp_timer_get_time();
+    uint8_t target_frames = 4U;
+    bool active_stream = false;
+    portENTER_CRITICAL(&s_settle_mux);
+    if (s_encoder_settle.last_encode_us > 0 &&
+        start_us - s_encoder_settle.last_encode_us <= 250000LL) {
+        const uint32_t fps = s_encoder_settle.fps ? s_encoder_settle.fps : 30U;
+        uint32_t needed = (fps * stable_ms + 999U) / 1000U;
+        if (needed < 4U) needed = 4U;
+        if (needed > 16U) needed = 16U;
+        target_frames = (uint8_t)needed;
+        s_encoder_settle.wait_run = 0U;
+        s_encoder_settle.wait_target = target_frames;
+        s_encoder_settle.wait_settled = false;
+        s_encoder_settle.waiting = true;
+        active_stream = true;
+    }
+    portEXIT_CRITICAL(&s_settle_mux);
+    if (!active_stream) {
+        return JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+    }
+
+    const int64_t deadline_us = start_us + (int64_t)timeout_ms * 1000LL;
+    jetkvm_video_encoder_settle_t outcome = JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT;
+    for (;;) {
+        bool settled = false;
+        int64_t last_enc = 0;
+        portENTER_CRITICAL(&s_settle_mux);
+        settled = s_encoder_settle.wait_settled;
+        last_enc = s_encoder_settle.last_encode_us;
+        portEXIT_CRITICAL(&s_settle_mux);
+        if (settled) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_SETTLED;
+            break;
+        }
+        if (jetkvm_video_screenshot_paused() ||
+            jetkvm_video_guest_owns_display() ||
+            jetkvm_video_capture_suspended()) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_ABORTED;
+            break;
+        }
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us - last_enc > 300000LL) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+            break;
+        }
+        if (now_us >= deadline_us) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT;
+            break;
+        }
+        int64_t rem_ms = (deadline_us - now_us + 999LL) / 1000LL;
+        if (rem_ms > 40LL) rem_ms = 40LL;
+        TickType_t ticks = pdMS_TO_TICKS((uint32_t)rem_ms);
+        (void)xSemaphoreTake(s_settle_signal, ticks > 0U ? ticks : 1U);
+    }
+
+    const int64_t end_us = esp_timer_get_time();
+    portENTER_CRITICAL(&s_settle_mux);
+    s_encoder_settle.waiting = false;
+    if (info != NULL) {
+        info->waited_ms = (uint32_t)((end_us - start_us) / 1000LL);
+        info->p_min_bytes = s_encoder_settle.p_min_bytes == UINT32_MAX ?
+            0U : s_encoder_settle.p_min_bytes;
+        info->p_last_bytes = s_encoder_settle.p_last_bytes;
+        info->run_frames = s_encoder_settle.wait_run;
+        info->target_frames = target_frames;
+    }
+    portEXIT_CRITICAL(&s_settle_mux);
+    return outcome;
+}
+#endif
 
 void jetkvm_video_set_guest_screenshot(jetkvm_video_guest_screenshot_t provider)
 {

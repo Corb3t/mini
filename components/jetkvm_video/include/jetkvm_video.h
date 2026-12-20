@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "esp_err.h"
 #include "webrtc_transport.h"
 
@@ -221,6 +224,27 @@ typedef jetkvm_video_screenshot_result_t (*jetkvm_video_guest_screenshot_t)(
     const jetkvm_video_screenshot_request_t *request,
     jetkvm_video_screenshot_t *screenshot);
 void jetkvm_video_set_guest_screenshot(jetkvm_video_guest_screenshot_t provider);
+
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+typedef enum {
+    JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER = 0,
+    JETKVM_VIDEO_ENCODER_SETTLE_SETTLED,
+    JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT,
+    JETKVM_VIDEO_ENCODER_SETTLE_ABORTED,
+} jetkvm_video_encoder_settle_t;
+
+typedef struct {
+    uint32_t waited_ms;
+    uint32_t p_min_bytes;
+    uint32_t p_last_bytes;
+    uint8_t run_frames;
+    uint8_t target_frames;
+} jetkvm_video_encoder_settle_info_t;
+
+jetkvm_video_encoder_settle_t jetkvm_video_wait_encoder_settled(
+    uint32_t stable_ms, uint32_t timeout_ms,
+    jetkvm_video_encoder_settle_info_t *info);
+#endif
 
 #ifdef __cplusplus
 }

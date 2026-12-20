@@ -62,6 +62,9 @@ typedef struct {
     char *long_text_heap;
     cJSON *long_text_json;
     const char *note;
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+    char settle_note[96];
+#endif
     jetkvm_video_screenshot_t screenshot;
     /* The screen elements after the screenshot, in PSRAM. */
     char *elements;
@@ -273,9 +276,40 @@ static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
     return true;
 }
 
-static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
+static const char *settled_screenshot(tool_run_t *run,
+                                      jetkvm_video_screenshot_t *screenshot)
 {
+    (void)run;
     api_delay_ms(MCP_SETTLE_DELAY_MS);
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+    jetkvm_video_encoder_settle_info_t info = { 0 };
+    jetkvm_video_encoder_settle_t st = jetkvm_video_wait_encoder_settled(
+        120U, (uint32_t)(MCP_SETTLE_TIMEOUT_US / 1000), &info);
+    if (st == JETKVM_VIDEO_ENCODER_SETTLE_SETTLED ||
+        st == JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT) {
+        if (run && run->result) {
+            snprintf(run->result->settle_note, sizeof(run->result->settle_note),
+                     "settle=%s waited_ms=%u p_min=%u p_last=%u run=%u/%u",
+                     st == JETKVM_VIDEO_ENCODER_SETTLE_SETTLED ?
+                         "encoder_settled" : "encoder_timeout",
+                     (unsigned)info.waited_ms, (unsigned)info.p_min_bytes,
+                     (unsigned)info.p_last_bytes, (unsigned)info.run_frames,
+                     (unsigned)info.target_frames);
+            run->result->note = run->result->settle_note;
+        }
+        const jetkvm_video_screenshot_request_t whole = { 0 };
+        return api_screenshot(&whole, screenshot);
+    }
+    if (st == JETKVM_VIDEO_ENCODER_SETTLE_ABORTED) {
+        const jetkvm_video_screenshot_request_t whole = { 0 };
+        return api_screenshot(&whole, screenshot);
+    }
+    if (run && run->result) {
+        snprintf(run->result->settle_note, sizeof(run->result->settle_note),
+                 "settle=probe_fallback");
+        run->result->note = run->result->settle_note;
+    }
+#endif
     /* Each probe costs the video stream a frame, so the probe that finds
      * the screen unchanged also gives the JPEG. */
     jetkvm_video_screenshot_request_t probe = {
@@ -306,7 +340,7 @@ static bool after_action(tool_run_t *run, const char *format, ...)
     va_start(arguments, format);
     vsnprintf(text, sizeof(text), format, arguments);
     va_end(arguments);
-    const char *reason = settled_screenshot(&run->result->screenshot);
+    const char *reason = settled_screenshot(run, &run->result->screenshot);
     if (reason) {
         return done(run, "%s No screenshot: %s.", text, reason);
     }

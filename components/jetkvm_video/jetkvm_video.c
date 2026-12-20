@@ -2492,6 +2492,11 @@ static void h264_pipeline_encode_one(app_ctx_t *ctx,
     if (!sink_accepted) {
         goto cancel_output;
     }
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+    video_encoder_settle_on_frame(ctx->h264_width, ctx->h264_height,
+                                  ctx->h264_fps, keyframe, out_frame.length,
+                                  end_us);
+#endif
     h264_sync_idr_production_complete(ctx, keyframe && sink_accepted);
     return;
 
@@ -2569,6 +2574,9 @@ static void direct_h264_pipeline_activate(app_ctx_t *ctx)
     ESP_LOGI(TAG, "direct frame pipeline active generation=%" PRIu32
              " mode=%s", ctx->direct_h264_generation,
              ctx->preview_only_active ? "screen-only" : "h264-only");
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+    video_encoder_settle_reset();
+#endif
 }
 
 static void direct_h264_pipeline_deactivate(app_ctx_t *ctx)
