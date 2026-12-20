@@ -126,4 +126,8 @@ config WEBRTC_TRANSPORT_RECONNECT_DELAY_MS
     range 100 10000
     default 1000
 
+config JETKVM_EXP_PLI_ONLY_GOP
+    bool "Long GOP with keyframes on PLI only"
+    default n
+
 endmenu

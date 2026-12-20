@@ -577,7 +577,12 @@ static void handle_video_pli(transport_ctx_t *ctx, uint32_t generation)
     /* Coalesce feedback while an IDR is pending; allow at most one feedback
      * request per configured half-second GOP in this peer generation. */
     uint32_t fps = ctx->fps ? ctx->fps : 30;
+#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
+    (void)fps;
+    int64_t gop_us = 120000LL;
+#else
     int64_t gop_us = (int64_t)(fps / 2 ? fps / 2 : 1) * 1000000 / fps;
+#endif
     if (ctx->started && ctx->session_active && ctx->peer &&
         ctx->task == xTaskGetCurrentTaskHandle() && generation != 0 &&
         ctx->peer_connected && !ctx->closing_peer && !ctx->rebuild_requested &&

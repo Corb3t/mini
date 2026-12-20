@@ -1,0 +1,180 @@
+diff --git a/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c b/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c
+index 3647d25..96cc41d 100644
+--- a/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c
++++ b/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c
+@@ -10,6 +10,7 @@
+ #include "esp_h264_enc_hw_param.h"
+ #include "esp_h264_intr_alloc.h"
+ #include "esp_cache.h"
++#include "sdkconfig.h"
+ 
+ static const char *TAG = "H264_ENC.HW";
+ 
+@@ -57,6 +58,10 @@ typedef struct esp_h264_hw_handle {
+     h264_dma_desc_t            *dsc_bs;
+     uint8_t                     frame_num;
+     uint8_t                     gop;
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++    bool                        cur_is_idr;
++    bool                        need_first_idr;
++#endif
+     esp_h264_mutex_t            frame_done;
+     esp_h264_intr_hd_t          intr_hd;
+ #if HAL_CONFIG(CHIP_SUPPORT_MIN_REV) >= 300
+@@ -64,6 +69,15 @@ typedef struct esp_h264_hw_handle {
+ #endif
+ } esp_h264_hw_handle_t;
+ 
++static inline bool hw_frame_is_idr(const esp_h264_hw_handle_t *hw_hd)
++{
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++    return hw_hd->cur_is_idr;
++#else
++    return hw_hd->frame_num == 0;
++#endif
++}
++
+ static void h264_gop_isr(void *arg)
+ {
+     esp_h264_hw_handle_t *hw_hd = (esp_h264_hw_handle_t *)arg;
+@@ -75,13 +89,13 @@ static void h264_gop_isr(void *arg)
+             break;
+         } else if (status & H264_INTR_DB_TMP_READY) {
+             h264_hal_clear_intr_status(&hw_hd->h264_hal, H264_INTR_DB_TMP_READY);
+-        } else if (status & H264_INTR_REC_READY && (!hw_hd->frame_num)) {
++        } else if (status & H264_INTR_REC_READY && hw_frame_is_idr(hw_hd)) {
+             h264_hal_clear_intr_status(&hw_hd->h264_hal, H264_INTR_REC_READY);
+             h264_dma_hal_start_tx_db12_4_dma(&hw_hd->dma2d_hal);
+             h264_hal_dma_move_start(&hw_hd->h264_hal);
+         } else if (status & H264_INTR_REC_READY) {
+             h264_hal_clear_intr_status(&hw_hd->h264_hal, H264_INTR_REC_READY);
+-        } else if (status & H264_INTR_2MB_LINE_DONE && (!hw_hd->frame_num)) {
++        } else if (status & H264_INTR_2MB_LINE_DONE && hw_frame_is_idr(hw_hd)) {
+             h264_hal_clear_intr_status(&hw_hd->h264_hal, H264_INTR_2MB_LINE_DONE);
+             h264_dma_hal_start_ref_dma(&hw_hd->dma2d_hal);
+         } else if (status & H264_INTR_2MB_LINE_DONE) {
+@@ -160,6 +174,7 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+     int8_t qp_delta = 0;
+     uint8_t qp = 0;
+     esp_h264_enc_param_hw_handle_t param_hd = hw_hd->param_hd;
++    const bool is_idr = hw_frame_is_idr(hw_hd);
+     /** Get rate control(RC) handle */
+     esp_h264_enc_hw_get_rc_hd(param_hd, &rc_hd);
+     if (rc_hd) {
+@@ -168,7 +183,7 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+         uint32_t pred_mad = 0;
+         uint8_t qp_init = 0;
+         /** RC start. Get the rate and predicted MAD, QP. They are from software calculation.*/
+-        esp_h264_rc_start(rc_hd, !hw_hd->frame_num, &rate, &pred_mad, &qp);
++        esp_h264_rc_start(rc_hd, is_idr, &rate, &pred_mad, &qp);
+         esp_h264_enc_hw_get_qp_init(param_hd, &qp_init);
+         /** Set the rate and predicted MAD, QP to hardware encoding*/
+         esp_h264_enc_hw_set_qp(param_hd, qp);
+@@ -178,7 +193,7 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+     }
+     uint32_t *slice_start_code = (uint32_t *)out_frame;
+     uint32_t slice_nal_len = 0;
+-    if (hw_hd->frame_num == 0) {
++    if (is_idr) {
+         /** To ensure that each IDR-frame can be decoded, it is added SPS and PPS before each IDR-frame. */
+         uint16_t nal_bit_len;
+         esp_h264_err_t nal_ret = esp_h264_enc_hw_get_nal(param_hd, (uint8_t *)slice_start_code, out_frame_size, &nal_bit_len);
+@@ -196,7 +211,7 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+ #endif
+ 
+     /** Configure slice header */
+-    slice_nal_len += esp_h264_enc_hw_set_slice((uint8_t *)slice_start_code, out_frame_size - (slice_nal_len >> 3), !hw_hd->frame_num, hw_hd->frame_num, qp_delta, true);
++    slice_nal_len += esp_h264_enc_hw_set_slice((uint8_t *)slice_start_code, out_frame_size - (slice_nal_len >> 3), is_idr, hw_hd->frame_num, qp_delta, true);
+     /** The descriptor's buffer must aligned 8 byte. */
+     uint8_t *bs = esp_h264_enc_hw_slice_header_align8(out_frame, slice_nal_len, &hw_hd->h264_hal);
+     int out_frame_len = (bs - out_frame);
+@@ -211,7 +226,7 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+         return ESP_H264_ERR_FAIL;
+     }
+     /** Start HW encoding */
+-    h264_start_gop_mode_enc(!hw_hd->frame_num, &hw_hd->h264_hal, &hw_hd->dma2d_hal);
++    h264_start_gop_mode_enc(is_idr, &hw_hd->h264_hal, &hw_hd->dma2d_hal);
+     if (esp_h264_mutex_lock(hw_hd->frame_done, (TickType_t)H264_TIME_OUT) != pdTRUE) {
+         *out_len = 0;
+         uint32_t bs_intraw = h264_dma_hal_get_bs_intr(&hw_hd->dma2d_hal);
+@@ -259,7 +274,7 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+         /** Get the encoder bits and MAD, the sum of QP from HW. */
+         uint32_t enc_bits = 0, mad = 0, qp_sum = 0;
+         h264_hal_get_rc_bits_mad_qpsum(&hw_hd->h264_hal, &enc_bits, &mad, &qp_sum);
+-        if (!hw_hd->frame_num) {
++        if (is_idr) {
+             enc_bits = *out_len << 3;
+             uint8_t mb_width = 0;
+             uint8_t mb_height = 0;
+@@ -287,6 +302,18 @@ static esp_h264_err_t enc_process(esp_h264_enc_handle_t enc, esp_h264_enc_in_fra
+     esp_h264_enc_get_gop(&hw_hd->param_hd->base, &gop);
+     bool force_idr = esp_h264_enc_hw_take_force_idr(hw_hd->param_hd);
+     /** Intra (I-frame) check */
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++    if (force_idr || hw_hd->need_first_idr) {
++        out_frame->frame_type = ESP_H264_FRAME_TYPE_IDR;
++        h264_hal_set_gop(&hw_hd->h264_hal, 0, true);
++        hw_hd->gop = gop;
++        hw_hd->frame_num = 0;
++        hw_hd->cur_is_idr = true;
++        hw_hd->need_first_idr = false;
++    } else {
++        hw_hd->cur_is_idr = false;
++    }
++#else
+     if (force_idr || gop != hw_hd->gop || hw_hd->frame_num % hw_hd->gop == 0) {
+         /** Currently, the I-frame is instantaneous decoding refresh frame(IDR-frame).
+          * In IDR-frame, the GOP can be updating.*/
+@@ -295,6 +322,7 @@ static esp_h264_err_t enc_process(esp_h264_enc_handle_t enc, esp_h264_enc_in_fra
+         hw_hd->gop = gop;
+         hw_hd->frame_num = 0;
+     }
++#endif
+     esp_h264_cache_check_and_writeback(in_frame->raw_data.buffer, in_frame->raw_data.len);
+     /** In multi-thread, the parameter cannot be set in encoding.
+      *  `mutex` is for thread safety.
+@@ -326,6 +354,9 @@ static esp_h264_err_t enc_process(esp_h264_enc_handle_t enc, esp_h264_enc_in_fra
+      *  frame back to IDR here too, matching how other (fatal) errors are already handled. */
+     if (ret != ESP_H264_ERR_OK) {
+         hw_hd->frame_num = 0;
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++        hw_hd->need_first_idr = true;
++#endif
+         return ret;
+     }
+     hw_hd->frame_num++;
+@@ -357,6 +388,10 @@ static esp_h264_err_t enc_open(esp_h264_enc_handle_t enc)
+ {
+     esp_h264_hw_handle_t *hw_hd = __containerof(enc, esp_h264_hw_handle_t, base);
+     hw_hd->frame_num = 0;
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++    hw_hd->cur_is_idr = false;
++    hw_hd->need_first_idr = true;
++#endif
+     /** Enable H.264 interrupt */
+     if (esp_h264_intr_alloc(0, h264_gop_isr, (void *)hw_hd, &hw_hd->intr_hd) == ESP_OK) {
+         hw_hd->frame_done = esp_h264_mutex_create();
+@@ -423,7 +458,11 @@ esp_h264_err_t esp_h264_enc_hw_new(const esp_h264_enc_cfg_hw_t *cfg, esp_h264_en
+     esp_h264_err_t ret = ESP_H264_ERR_OK;
+     h264_hal_context_cfg_t cfg_h264_hal = { 0 };
+     cfg_h264_hal.dual_stream_en = false;
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++    cfg_h264_hal.gop = 0;
++#else
+     cfg_h264_hal.gop = cfg->gop;
++#endif
+     cfg_h264_hal.gop_mode_en = true;
+     cfg_h264_hal.cfg_ch[0].score_luma = H264_SCORE_LUMA;
+     cfg_h264_hal.cfg_ch[0].score_chroma = H264_SCORE_CHROMA;
+@@ -505,7 +544,10 @@ esp_h264_err_t esp_h264_enc_hw_new(const esp_h264_enc_cfg_hw_t *cfg, esp_h264_en
+     esp_h264_enc_hw_cfg_dma_db_ref(hw_hd->param_hd, &hw_hd->dma2d_hal);
+ 
+     /** Encoder handle configure */
+-    hw_hd->gop = cfg_h264_hal.gop;
++    hw_hd->gop = cfg->gop;
++#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
++    hw_hd->need_first_idr = true;
++#endif
+     hw_hd->base.open = enc_open;
+     hw_hd->base.process = enc_process;
+     hw_hd->base.close = enc_close;

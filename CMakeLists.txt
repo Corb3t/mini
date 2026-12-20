@@ -259,36 +259,43 @@ apply_managed_component_patch(patches/esp_hosted-2.12.3-sdio-bus-handoff.patch)
 apply_managed_component_patch(patches/network_provisioning-1.2.4-configurable-wifi-storage.patch)
 apply_managed_component_patch(patches/network_provisioning-1.2.4-scan-one-channel-per-band-slot.patch)
 apply_managed_component_patch(patches/network_provisioning-1.2.4-connect-channel-hint.patch)
-apply_managed_component_patch(patches/esp_h264-1.4.0-actual-output-invalidate.patch)
-# The external-DB patch below edits lines that max-reference-width adds, so
-# with both applied only the external-DB patch reverse-checks.
-find_package(Git REQUIRED QUIET)
 execute_process(
     COMMAND "${GIT_EXECUTABLE}" apply --reverse --check --whitespace=nowarn
             --ignore-space-change --ignore-whitespace
-            "${CMAKE_SOURCE_DIR}/patches/esp_h264-1.4.0-external-db.patch"
+            "${CMAKE_SOURCE_DIR}/patches/esp_h264-1.4.1-pli-only-gop.patch"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    RESULT_VARIABLE _h264_external_db_reverse
+    RESULT_VARIABLE _h264_pli_only_gop_reverse
     OUTPUT_QUIET
     ERROR_QUIET
 )
-if(_h264_external_db_reverse EQUAL 0)
-    message(STATUS "Managed-component patch already applied: patches/esp_h264-1.4.0-max-reference-width.patch (under external-db)")
+if(_h264_pli_only_gop_reverse EQUAL 0)
+    message(STATUS "Managed-component esp_h264 patch stack already applied")
 else()
-    apply_managed_component_patch(patches/esp_h264-1.4.0-max-reference-width.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.0-actual-output-invalidate.patch)
+    find_package(Git REQUIRED QUIET)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --reverse --check --whitespace=nowarn
+                --ignore-space-change --ignore-whitespace
+                "${CMAKE_SOURCE_DIR}/patches/esp_h264-1.4.0-external-db.patch"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        RESULT_VARIABLE _h264_external_db_reverse
+        OUTPUT_QUIET
+        ERROR_QUIET
+    )
+    if(_h264_external_db_reverse EQUAL 0)
+        message(STATUS "Managed-component patch already applied: patches/esp_h264-1.4.0-max-reference-width.patch (under external-db)")
+    else()
+        apply_managed_component_patch(patches/esp_h264-1.4.0-max-reference-width.patch)
+    endif()
+    apply_managed_component_patch(patches/esp_h264-1.4.0-internal-hotpath.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.0-flash-hotpath.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.0-error-quiesce.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.0-frame-timeout-ms.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.0-external-db.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.1-overflow-qp.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.1-frame-qp.patch)
+    apply_managed_component_patch(patches/esp_h264-1.4.1-pli-only-gop.patch)
 endif()
-apply_managed_component_patch(patches/esp_h264-1.4.0-internal-hotpath.patch)
-apply_managed_component_patch(patches/esp_h264-1.4.0-flash-hotpath.patch)
-apply_managed_component_patch(patches/esp_h264-1.4.0-error-quiesce.patch)
-apply_managed_component_patch(patches/esp_h264-1.4.0-frame-timeout-ms.patch)
-# The video layer owns the DB buffer for the device's lifetime.
-apply_managed_component_patch(patches/esp_h264-1.4.0-external-db.patch)
-# An access unit that overflows its output buffer raises the minimum QP, so
-# the next IDR fits instead of overflowing at the same QP every second.
-apply_managed_component_patch(patches/esp_h264-1.4.1-overflow-qp.patch)
-# The average QP of each frame for /webrtc/stats, and the QP range that the
-# bench-only encoder toggles set (CONFIG_JETKVM_VIDEO_TUNING).
-apply_managed_component_patch(patches/esp_h264-1.4.1-frame-qp.patch)
 # These three libSRTP patches stack on the same CMakeLists, so an earlier one
 # cannot reverse-check once a later one is applied. Detect the final state.
 set(_srtp_component_cmake

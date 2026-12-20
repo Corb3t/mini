@@ -1,4 +1,7 @@
 #include "rtcp_feedback.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 static uint32_t read_be32(const uint8_t *p)
 {
@@ -75,6 +78,18 @@ bool webrtc_rtcp_has_video_pli(const uint8_t *data, size_t size,
                 ((uint32_t)data[9] << 16) | ((uint32_t)data[10] << 8) | data[11];
             found |= media_ssrc == video_ssrc;
         }
+#if CONFIG_JETKVM_EXP_PLI_ONLY_GOP
+        else if (data[1] == 206 && (data[0] & 0x1f) == 4) {
+            if (payload_bytes < 16 || ((payload_bytes - 8) % 8) != 0) {
+                return false;
+            }
+            for (size_t off = 8; off + 8 <= payload_bytes; off += 8) {
+                if (read_be32(data + off) == video_ssrc) {
+                    found = true;
+                }
+            }
+        }
+#endif
         data += bytes;
         size -= bytes;
     }
