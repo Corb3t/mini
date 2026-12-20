@@ -126,4 +126,16 @@ config WEBRTC_TRANSPORT_RECONNECT_DELAY_MS
     range 100 10000
     default 1000
 
+config JETKVM_EXP_DIRTY_REGION_MCP
+    bool "Dirty-region tile-grid screenshots for MCP"
+    default n
+
+config JETKVM_EXP_BATCHED_INPUT_MCP
+    bool "Batched input tool for MCP"
+    default n
+
+config JETKVM_EXP_ENCODER_SETTLE
+    bool "Settle detection from H.264 encoder P-frame floor"
+    default n
+
 endmenu

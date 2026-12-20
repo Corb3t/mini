@@ -32,6 +32,11 @@
 #define MCP_MAX_TYPE_TEXT 2000U
 #define MCP_DRAG_STEPS 12
 #define MCP_RELEASE_ATTEMPTS 10
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+#define MCP_MAX_BATCH_STEPS 32U
+#define MCP_MAX_BATCH_WAIT_MS 5000
+#define MCP_BATCH_REGION_PAD 160
+#endif
 /* A multiple of 3, so every chunk but the last has no padding. */
 #define MCP_BASE64_INPUT_BYTES 3072U
 
@@ -62,6 +67,9 @@ typedef struct {
     char *long_text_heap;
     cJSON *long_text_json;
     const char *note;
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+    char settle_note[96];
+#endif
     jetkvm_video_screenshot_t screenshot;
     /* The screen elements after the screenshot, in PSRAM. */
     char *elements;
@@ -273,21 +281,89 @@ static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
     return true;
 }
 
-static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+static uint32_t dirty_owner_tag(const tool_run_t *run)
 {
+    uint32_t h = 2166136261U;
+    if (run && run->call) {
+        for (const char *p = run->call->identity.id; *p; ++p) {
+            h = (h ^ (uint8_t)*p) * 16777619U;
+        }
+        h = (h ^ 0xffU) * 16777619U;
+        for (const char *p = run->call->header_agent; *p; ++p) {
+            h = (h ^ (uint8_t)*p) * 16777619U;
+        }
+    }
+    return h ? h : 1U;
+}
+#endif
+
+static const char *settled_screenshot_ex(tool_run_t *run,
+                                         jetkvm_video_screenshot_t *screenshot,
+                                         bool force_full)
+{
+    (void)run;
+    (void)force_full;
+    const jetkvm_video_screenshot_request_t whole = {
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        .dirty_region = true,
+        .dirty_reset = force_full,
+        .dirty_owner = dirty_owner_tag(run),
+#else
+        0
+#endif
+    };
     api_delay_ms(MCP_SETTLE_DELAY_MS);
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+    jetkvm_video_encoder_settle_info_t info = { 0 };
+    jetkvm_video_encoder_settle_t st = jetkvm_video_wait_encoder_settled(
+        120U, (uint32_t)(MCP_SETTLE_TIMEOUT_US / 1000), &info);
+    if (st == JETKVM_VIDEO_ENCODER_SETTLE_SETTLED ||
+        st == JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT) {
+        if (run && run->result) {
+            snprintf(run->result->settle_note, sizeof(run->result->settle_note),
+                     "settle=%s waited_ms=%u p_min=%u p_last=%u run=%u/%u",
+                     st == JETKVM_VIDEO_ENCODER_SETTLE_SETTLED ?
+                         "encoder_settled" : "encoder_timeout",
+                     (unsigned)info.waited_ms, (unsigned)info.p_min_bytes,
+                     (unsigned)info.p_last_bytes, (unsigned)info.run_frames,
+                     (unsigned)info.target_frames);
+            run->result->note = run->result->settle_note;
+        }
+        return api_screenshot(&whole, screenshot);
+    }
+    if (st == JETKVM_VIDEO_ENCODER_SETTLE_ABORTED) {
+        return api_screenshot(&whole, screenshot);
+    }
+    if (run && run->result) {
+        snprintf(run->result->settle_note, sizeof(run->result->settle_note),
+                 "settle=probe_fallback");
+        run->result->note = run->result->settle_note;
+    }
+#endif
     /* Each probe costs the video stream a frame, so the probe that finds
      * the screen unchanged also gives the JPEG. */
     jetkvm_video_screenshot_request_t probe = {
         .fingerprint_only = true,
         .settle_ms = (uint16_t)(MCP_SETTLE_TIMEOUT_US / 1000),
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        .dirty_region = true,
+        .dirty_reset = force_full,
+        .dirty_owner = dirty_owner_tag(run),
+#endif
     };
     const int64_t deadline = esp_timer_get_time() + MCP_SETTLE_TIMEOUT_US;
     for (;;) {
         const char *reason = api_screenshot(&probe, screenshot);
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        if (reason || screenshot->jpeg || screenshot->dirty_unchanged) {
+            return reason;
+        }
+#else
         if (reason || screenshot->jpeg) {
             return reason;
         }
+#endif
         if (esp_timer_get_time() > deadline) {
             break;
         }
@@ -295,24 +371,64 @@ static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
         probe.unchanged_fingerprint = screenshot->fingerprint;
         api_delay_ms(MCP_SETTLE_INTERVAL_MS);
     }
-    const jetkvm_video_screenshot_request_t whole = { 0 };
     return api_screenshot(&whole, screenshot);
+}
+
+static bool after_action_v(tool_run_t *run, bool force_full,
+                           const char *format, va_list arguments)
+{
+    char text[sizeof(run->result->text)];
+    vsnprintf(text, sizeof(text), format, arguments);
+    const char *reason =
+        settled_screenshot_ex(run, &run->result->screenshot, force_full);
+    if (reason) {
+        return done(run, "%s No screenshot: %s.", text, reason);
+    }
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    if (!force_full) {
+        const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+        if (shot->dirty_unchanged) {
+            return done(run,
+                        "%s Changed region: 0,0 0x0 (unchanged in %ux%u).",
+                        text, (unsigned)shot->width, (unsigned)shot->height);
+        }
+        if (shot->dirty_cropped) {
+            const uint16_t area[4] = {
+                shot->dirty_x, shot->dirty_y,
+                shot->jpeg_width, shot->jpeg_height,
+            };
+            add_elements(run, shot->width, shot->height, area);
+            return done(run, "%s Changed region: %u,%u %ux%u in %ux%u.",
+                        text, (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                        (unsigned)shot->jpeg_width,
+                        (unsigned)shot->jpeg_height,
+                        (unsigned)shot->width, (unsigned)shot->height);
+        }
+    }
+#endif
+    add_screen_elements(run);
+    return done(run, "%s", text);
 }
 
 static bool after_action(tool_run_t *run, const char *format, ...)
 {
-    char text[sizeof(run->result->text)];
     va_list arguments;
     va_start(arguments, format);
-    vsnprintf(text, sizeof(text), format, arguments);
+    bool ok = after_action_v(run, false, format, arguments);
     va_end(arguments);
-    const char *reason = settled_screenshot(&run->result->screenshot);
-    if (reason) {
-        return done(run, "%s No screenshot: %s.", text, reason);
-    }
-    add_screen_elements(run);
-    return done(run, "%s", text);
+    return ok;
 }
+
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+static bool after_action_full(tool_run_t *run, const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    bool ok = after_action_v(run, true, format, arguments);
+    va_end(arguments);
+    return ok;
+}
+#endif
 
 static bool input_allowed(tool_run_t *run)
 {
@@ -740,6 +856,551 @@ static bool tool_press_key(tool_run_t *run)
     return after_action(run, "Pressed %s %d time(s).", shown, repeat);
 }
 
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+static bool obj_number(tool_run_t *run, const cJSON *obj, const char *name,
+                       size_t step_index, int *value)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, name);
+    if (!cJSON_IsNumber(item) || item->valuedouble < -1e9 ||
+        item->valuedouble > 1e9) {
+        return fail(run, "step %u: %s must be a number",
+                    (unsigned)(step_index + 1U), name);
+    }
+    *value = (int)item->valuedouble;
+    return true;
+}
+
+static bool obj_number_or(tool_run_t *run, const cJSON *obj, const char *name,
+                          int fallback, size_t step_index, int *value)
+{
+    if (!cJSON_GetObjectItemCaseSensitive(obj, name)) {
+        *value = fallback;
+        return true;
+    }
+    return obj_number(run, obj, name, step_index, value);
+}
+
+static const char *obj_text(const cJSON *obj, const char *name,
+                            const char *fallback)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, name);
+    return cJSON_IsString(item) && item->valuestring[0] != '\0' ?
+        item->valuestring : fallback;
+}
+
+static bool obj_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
+                      const cJSON *obj, const char *x_name, const char *y_name,
+                      size_t step_index, tool_point_t *point)
+{
+    if (!obj_number(run, obj, x_name, step_index, &point->x) ||
+        !obj_number(run, obj, y_name, step_index, &point->y)) {
+        return false;
+    }
+    if (!jetkvm_api_screen_point(screen, point->x, point->y, &point->at)) {
+        return fail(run, "step %u: the point %d,%d is outside the %dx%d screenshot",
+                    (unsigned)(step_index + 1U), point->x, point->y,
+                    screen->view_width, screen->view_height);
+    }
+    return true;
+}
+
+static void note_batch_bounds(int x, int y, bool *has_bounds,
+                              int *min_x, int *min_y, int *max_x, int *max_y)
+{
+    if (!*has_bounds) {
+        *min_x = *max_x = x;
+        *min_y = *max_y = y;
+        *has_bounds = true;
+        return;
+    }
+    if (x < *min_x) *min_x = x;
+    if (x > *max_x) *max_x = x;
+    if (y < *min_y) *min_y = y;
+    if (y > *max_y) *max_y = y;
+}
+
+static bool batch_type_step(tool_run_t *run, const char *text,
+                            const jetkvm_keyboard_layout_t *layout,
+                            const char *layout_name, bool execute,
+                            size_t step_index)
+{
+    const size_t size = strlen(text);
+    if (size == 0U) {
+        return fail(run, "step %u: text must not be empty",
+                    (unsigned)(step_index + 1U));
+    }
+    if (!jetkvm_utf8_valid((const uint8_t *)text, size)) {
+        return fail(run, "step %u: text must be valid UTF-8",
+                    (unsigned)(step_index + 1U));
+    }
+    const size_t characters = utf8_characters(text);
+    if (characters > MCP_MAX_TYPE_TEXT) {
+        return fail(run, "step %u: text must have at most %u characters",
+                    (unsigned)(step_index + 1U), MCP_MAX_TYPE_TEXT);
+    }
+    jetkvm_hidrpc_macro_step_t steps[JETKVM_HIDRPC_MACRO_MAX_STEPS];
+    size_t step_count = 0U;
+    bool after_cr = false;
+    size_t offset = 0U;
+    for (;;) {
+        uint32_t character = 0U;
+        size_t read = jetkvm_keyboard_text_next(
+            (const uint8_t *)text + offset, size - offset, true,
+            &after_cr, &character);
+        if (read == 0U) {
+            break;
+        }
+        offset += read;
+        if (character == 0U) {
+            continue;
+        }
+        jetkvm_keyboard_stroke_t strokes[JETKVM_KEYBOARD_STROKES_MAX];
+        size_t stroke_count =
+            jetkvm_keyboard_layout_strokes(layout, character, strokes);
+        if (stroke_count == 0U) {
+            return fail(run, "step %u: the character U+%04X is not on the "
+                             "keyboard (%s)",
+                        (unsigned)(step_index + 1U), (unsigned)character,
+                        layout_name);
+        }
+        if (!execute) {
+            continue;
+        }
+        if (step_count + 2U * stroke_count > JETKVM_HIDRPC_MACRO_MAX_STEPS) {
+            if (!run_keys(run, steps, step_count)) {
+                return false;
+            }
+            step_count = 0U;
+        }
+        for (size_t i = 0U; i < stroke_count; ++i) {
+            steps[step_count++] = (jetkvm_hidrpc_macro_step_t) {
+                .modifier = strokes[i].modifier,
+                .keys = { strokes[i].key },
+                .delay_ms = MCP_TYPE_DELAY_MS,
+            };
+            steps[step_count++] = (jetkvm_hidrpc_macro_step_t) {
+                .delay_ms = MCP_TYPE_DELAY_MS,
+            };
+        }
+    }
+    if (execute && step_count > 0U && !run_keys(run, steps, step_count)) {
+        return false;
+    }
+    return true;
+}
+
+static bool tool_batch_input(tool_run_t *run)
+{
+    static const char *const button_names[] = { "left", "right", "middle" };
+    static const uint8_t button_masks[] = { 1, 2, 4 };
+    const cJSON *steps = run->args ?
+        cJSON_GetObjectItemCaseSensitive(run->args, "steps") : NULL;
+    if (!cJSON_IsArray(steps)) {
+        return fail(run, "steps must be an array of 1 to %u step objects",
+                    MCP_MAX_BATCH_STEPS);
+    }
+    const int raw_count = cJSON_GetArraySize(steps);
+    if (raw_count < 1 || (unsigned)raw_count > MCP_MAX_BATCH_STEPS) {
+        return fail(run, "steps must contain 1 to %u items",
+                    MCP_MAX_BATCH_STEPS);
+    }
+    const size_t step_total = (size_t)raw_count;
+    const char *shot_mode = arg_text(run, "screenshot", "full");
+    const bool mode_none = strcmp(shot_mode, "none") == 0;
+    const bool mode_region = strcmp(shot_mode, "region") == 0;
+    const bool mode_full = strcmp(shot_mode, "full") == 0;
+    if (!mode_none && !mode_region && !mode_full) {
+        return fail(run, "screenshot must be none, region or full");
+    }
+
+    bool uses_pointer = false;
+    bool uses_typing = false;
+    for (size_t i = 0U; i < step_total; ++i) {
+        const cJSON *step = cJSON_GetArrayItem(steps, (int)i);
+        if (!cJSON_IsObject(step)) {
+            return fail(run, "step %u must be an object", (unsigned)(i + 1U));
+        }
+        const char *action = obj_text(step, "action", obj_text(step, "type", ""));
+        if (strcmp(action, "move_mouse") == 0 || strcmp(action, "click") == 0 ||
+            strcmp(action, "drag") == 0 || strcmp(action, "scroll") == 0) {
+            uses_pointer = true;
+        } else if (strcmp(action, "type_text") == 0) {
+            uses_typing = true;
+        } else if (strcmp(action, "press_key") != 0 &&
+                   strcmp(action, "wait") != 0) {
+            return fail(run, "step %u: action must be move_mouse, click, drag, "
+                             "scroll, press_key, type_text or wait",
+                        (unsigned)(i + 1U));
+        }
+    }
+
+    jetkvm_api_screen_t screen = { 0 };
+    if ((uses_pointer || mode_region) && !screen_view(run, &screen)) {
+        return false;
+    }
+
+    if (uses_pointer) {
+        cJSON *devices = NULL;
+        char error[160];
+        if (!call_method(run, "getUsbDevices", NULL, false, &devices, error,
+                         sizeof(error))) {
+            return fail(run, "%s", error);
+        }
+        bool absolute = cJSON_IsTrue(
+            cJSON_GetObjectItemCaseSensitive(devices, "absolute_mouse"));
+        cJSON_Delete(devices);
+        if (!absolute) {
+            return fail(run, "the pointer needs the absolute mouse, and it is "
+                             "off. A person can turn it on in the USB device "
+                             "settings of the JetKVM");
+        }
+    }
+
+    jetkvm_keyboard_system_t system = JETKVM_KEYBOARD_SYSTEM_WINDOWS;
+    const jetkvm_keyboard_layout_t *layout = NULL;
+    char layout_name[JETKVM_CONTROL_KEYBOARD_LAYOUT_CAPACITY + 16U] = { 0 };
+    if (uses_typing) {
+        layout = jetkvm_control_typing_layout(NULL, &system);
+        if (!layout) {
+            return fail(run, "the keyboard layout of the JetKVM is unavailable");
+        }
+        snprintf(layout_name, sizeof(layout_name), "%s layout for %s",
+                 jetkvm_keyboard_layout_id(layout),
+                 jetkvm_keyboard_system_name(system));
+    }
+
+    bool has_bounds = false;
+    int min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    jetkvm_api_region_t region_view = { 0 };
+    const cJSON *region_obj = run->args ?
+        cJSON_GetObjectItemCaseSensitive(run->args, "region") : NULL;
+    const bool explicit_region = region_obj && !cJSON_IsNull(region_obj);
+    if (explicit_region) {
+        if (!mode_region || !cJSON_IsObject(region_obj)) {
+            return fail(run, "region requires screenshot=\"region\" and an "
+                             "{x, y, width, height} object");
+        }
+        if (!obj_number(run, region_obj, "x", 0U, &region_view.x) ||
+            !obj_number(run, region_obj, "y", 0U, &region_view.y) ||
+            !obj_number(run, region_obj, "width", 0U, &region_view.width) ||
+            !obj_number(run, region_obj, "height", 0U, &region_view.height)) {
+            return false;
+        }
+        if (region_view.x < 0 || region_view.y < 0 ||
+            region_view.width <= 0 || region_view.height <= 0 ||
+            region_view.x + region_view.width > screen.view_width ||
+            region_view.y + region_view.height > screen.view_height) {
+            return fail(run, "the region must be inside the %dx%d screenshot",
+                        screen.view_width, screen.view_height);
+        }
+    }
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool execute = pass == 1;
+        if (execute) {
+            char act[64];
+            snprintf(act, sizeof(act), "Ran %u batched input step(s)",
+                     (unsigned)step_total);
+            activity(run, act);
+        }
+        for (size_t i = 0U; i < step_total; ++i) {
+            if (execute && !input_allowed(run)) {
+                return false;
+            }
+            const cJSON *step = cJSON_GetArrayItem(steps, (int)i);
+            const char *action = obj_text(step, "action",
+                                          obj_text(step, "type", ""));
+            if (strcmp(action, "move_mouse") == 0) {
+                tool_point_t at;
+                if (!obj_point(run, &screen, step, "x", "y", i, &at)) {
+                    return false;
+                }
+                if (!execute) {
+                    note_batch_bounds(at.x, at.y, &has_bounds,
+                                      &min_x, &min_y, &max_x, &max_y);
+                    continue;
+                }
+                if (!abs_mouse(run, at.at.hid_x, at.at.hid_y, 0)) {
+                    return false;
+                }
+                api_delay_ms(15);
+            } else if (strcmp(action, "click") == 0) {
+                tool_point_t at;
+                if (!obj_point(run, &screen, step, "x", "y", i, &at)) {
+                    return false;
+                }
+                const char *bname = obj_text(step, "button", "left");
+                size_t button = 0U;
+                while (button < 3U && strcmp(button_names[button], bname) != 0) {
+                    ++button;
+                }
+                if (button == 3U) {
+                    return fail(run, "step %u: button must be left, right or middle",
+                                (unsigned)(i + 1U));
+                }
+                int count = 1;
+                if (!obj_number_or(run, step, "count", 1, i, &count) ||
+                    count < 1 || count > 3) {
+                    return fail(run, "step %u: count must be 1, 2 or 3",
+                                (unsigned)(i + 1U));
+                }
+                if (!execute) {
+                    note_batch_bounds(at.x, at.y, &has_bounds,
+                                      &min_x, &min_y, &max_x, &max_y);
+                    continue;
+                }
+                if (!abs_mouse(run, at.at.hid_x, at.at.hid_y, 0)) {
+                    return false;
+                }
+                api_delay_ms(30);
+                for (int c = 0; c < count; ++c) {
+                    if (c > 0) {
+                        api_delay_ms(70);
+                    }
+                    if (!input_allowed(run)) {
+                        return false;
+                    }
+                    if (!abs_mouse(run, at.at.hid_x, at.at.hid_y,
+                                   button_masks[button])) {
+                        return false;
+                    }
+                    api_delay_ms(40);
+                    if (!release_buttons(at.at.hid_x, at.at.hid_y,
+                                         MCP_RELEASE_ATTEMPTS)) {
+                        return send_failed(run);
+                    }
+                }
+            } else if (strcmp(action, "drag") == 0) {
+                tool_point_t from, to;
+                if (!obj_point(run, &screen, step, "from_x", "from_y", i, &from) ||
+                    !obj_point(run, &screen, step, "to_x", "to_y", i, &to)) {
+                    return false;
+                }
+                if (!execute) {
+                    note_batch_bounds(from.x, from.y, &has_bounds,
+                                      &min_x, &min_y, &max_x, &max_y);
+                    note_batch_bounds(to.x, to.y, &has_bounds,
+                                      &min_x, &min_y, &max_x, &max_y);
+                    continue;
+                }
+                if (!abs_mouse(run, from.at.hid_x, from.at.hid_y, 0)) {
+                    return false;
+                }
+                api_delay_ms(40);
+                int x = from.at.hid_x;
+                int y = from.at.hid_y;
+                for (int d = 0; d <= MCP_DRAG_STEPS; ++d) {
+                    if (!input_allowed(run)) {
+                        if (d > 0) {
+                            (void)release_buttons(x, y, 1);
+                        }
+                        return false;
+                    }
+                    const int next_x = from.at.hid_x +
+                        (to.at.hid_x - from.at.hid_x) * d / MCP_DRAG_STEPS;
+                    const int next_y = from.at.hid_y +
+                        (to.at.hid_y - from.at.hid_y) * d / MCP_DRAG_STEPS;
+                    if (!abs_mouse(run, next_x, next_y, 1)) {
+                        if (d > 0) {
+                            (void)release_buttons(x, y, MCP_RELEASE_ATTEMPTS);
+                        }
+                        return false;
+                    }
+                    x = next_x;
+                    y = next_y;
+                    api_delay_ms(20);
+                }
+                if (!release_buttons(to.at.hid_x, to.at.hid_y,
+                                     MCP_RELEASE_ATTEMPTS)) {
+                    return send_failed(run);
+                }
+            } else if (strcmp(action, "scroll") == 0) {
+                tool_point_t at;
+                if (!obj_point(run, &screen, step, "x", "y", i, &at)) {
+                    return false;
+                }
+                int amount = 3;
+                if (!obj_number_or(run, step, "amount", 3, i, &amount) ||
+                    amount < 1 || amount > MCP_MAX_SCROLL) {
+                    return fail(run, "step %u: amount must be 1 to %d",
+                                (unsigned)(i + 1U), MCP_MAX_SCROLL);
+                }
+                jetkvm_hidrpc_event_t wheel = {
+                    .type = JETKVM_HIDRPC_EVENT_WHEEL_REPORT,
+                };
+                const char *dir = obj_text(step, "direction", "");
+                if (strcmp(dir, "down") == 0) {
+                    wheel.data.wheel.wheel_y = -1;
+                } else if (strcmp(dir, "up") == 0) {
+                    wheel.data.wheel.wheel_y = 1;
+                } else if (strcmp(dir, "right") == 0) {
+                    wheel.data.wheel.wheel_x = 1;
+                } else if (strcmp(dir, "left") == 0) {
+                    wheel.data.wheel.wheel_x = -1;
+                } else {
+                    return fail(run, "step %u: direction must be up, down, left or right",
+                                (unsigned)(i + 1U));
+                }
+                if (!execute) {
+                    note_batch_bounds(at.x, at.y, &has_bounds,
+                                      &min_x, &min_y, &max_x, &max_y);
+                    continue;
+                }
+                if (!abs_mouse(run, at.at.hid_x, at.at.hid_y, 0)) {
+                    return false;
+                }
+                api_delay_ms(30);
+                for (int s = 0; s < amount; ++s) {
+                    if (!input_allowed(run) || !send_event(run, &wheel)) {
+                        return false;
+                    }
+                    api_delay_ms(15);
+                }
+            } else if (strcmp(action, "press_key") == 0) {
+                const char *comb = obj_text(step, "keys", "");
+                jetkvm_hidrpc_macro_step_t pair[2];
+                if (!key_steps(run, comb, pair)) {
+                    return false;
+                }
+                int repeat = 1;
+                if (!obj_number_or(run, step, "repeat", 1, i, &repeat) ||
+                    repeat < 1 || repeat > MCP_MAX_KEY_REPEAT) {
+                    return fail(run, "step %u: repeat must be 1 to %d",
+                                (unsigned)(i + 1U), MCP_MAX_KEY_REPEAT);
+                }
+                if (!execute) {
+                    continue;
+                }
+                jetkvm_hidrpc_macro_step_t macro_steps[2 * MCP_MAX_KEY_REPEAT];
+                for (int r = 0; r < repeat; ++r) {
+                    macro_steps[2 * r] = pair[0];
+                    macro_steps[2 * r + 1] = pair[1];
+                }
+                if (!run_keys(run, macro_steps, 2U * (size_t)repeat)) {
+                    return false;
+                }
+            } else if (strcmp(action, "type_text") == 0) {
+                if (!batch_type_step(run, obj_text(step, "text", ""),
+                                     layout, layout_name, execute, i)) {
+                    return false;
+                }
+            } else if (strcmp(action, "wait") == 0) {
+                int ms = 0;
+                if (!obj_number(run, step, "ms", i, &ms) ||
+                    ms < 0 || ms > MCP_MAX_BATCH_WAIT_MS) {
+                    return fail(run, "step %u: ms must be 0 to %d",
+                                (unsigned)(i + 1U), MCP_MAX_BATCH_WAIT_MS);
+                }
+                if (!execute) {
+                    continue;
+                }
+                int left = ms;
+                while (left > 0) {
+                    if (!input_allowed(run)) {
+                        return false;
+                    }
+                    const int slice = left > 20 ? 20 : left;
+                    api_delay_ms((uint32_t)slice);
+                    left -= slice;
+                }
+                if (!input_allowed(run)) {
+                    return false;
+                }
+            }
+        }
+        if (!execute && mode_region && region_view.width == 0) {
+            if (has_bounds) {
+                int x0 = min_x - MCP_BATCH_REGION_PAD;
+                int y0 = min_y - MCP_BATCH_REGION_PAD;
+                int x1 = max_x + MCP_BATCH_REGION_PAD;
+                int y1 = max_y + MCP_BATCH_REGION_PAD;
+                if (x0 < 0) x0 = 0;
+                if (y0 < 0) y0 = 0;
+                if (x1 > screen.view_width) x1 = screen.view_width;
+                if (y1 > screen.view_height) y1 = screen.view_height;
+                if (x1 <= x0) {
+                    x0 = 0;
+                    x1 = screen.view_width;
+                }
+                if (y1 <= y0) {
+                    y0 = 0;
+                    y1 = screen.view_height;
+                }
+                region_view = (jetkvm_api_region_t) {
+                    .x = x0, .y = y0,
+                    .width = x1 - x0, .height = y1 - y0,
+                };
+            } else {
+                region_view = (jetkvm_api_region_t) {
+                    .x = 0, .y = 0,
+                    .width = screen.view_width, .height = screen.view_height,
+                };
+            }
+        }
+    }
+
+    if (mode_none) {
+        return done(run, "Completed %u input step(s).", (unsigned)step_total);
+    }
+    if (mode_region) {
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        if (!explicit_region) {
+            return after_action(run, "Completed %u input step(s).",
+                                (unsigned)step_total);
+        }
+#endif
+        api_delay_ms(MCP_SETTLE_DELAY_MS);
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+        jetkvm_video_encoder_settle_info_t info = { 0 };
+        jetkvm_video_encoder_settle_t st = jetkvm_video_wait_encoder_settled(
+            120U, (uint32_t)(MCP_SETTLE_TIMEOUT_US / 1000), &info);
+        if (run && run->result &&
+            (st == JETKVM_VIDEO_ENCODER_SETTLE_SETTLED ||
+             st == JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT)) {
+            snprintf(run->result->settle_note, sizeof(run->result->settle_note),
+                     "settle=%s waited_ms=%u p_min=%u p_last=%u run=%u/%u",
+                     st == JETKVM_VIDEO_ENCODER_SETTLE_SETTLED ?
+                         "encoder_settled" : "encoder_timeout",
+                     (unsigned)info.waited_ms, (unsigned)info.p_min_bytes,
+                     (unsigned)info.p_last_bytes, (unsigned)info.run_frames,
+                     (unsigned)info.target_frames);
+            run->result->note = run->result->settle_note;
+        }
+#endif
+        jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+        jetkvm_api_screen_t r_screen;
+        jetkvm_api_region_t r_source;
+        bool invalid_region = false;
+        const char *reason = api_screenshot_view_region(
+            &region_view, shot, &r_screen, &r_source, &invalid_region);
+        if (invalid_region) {
+            return done(run, "Completed %u input step(s). No screenshot: "
+                             "region outside %dx%d screenshot.",
+                        (unsigned)step_total, r_screen.view_width,
+                        r_screen.view_height);
+        }
+        if (reason) {
+            return done(run, "Completed %u input step(s). No screenshot: %s.",
+                        (unsigned)step_total, reason);
+        }
+        jetkvm_api_region_t shown;
+        jetkvm_api_screen_view_area(&r_screen, &r_source, &shown);
+        const uint16_t area[4] = {
+            (uint16_t)shown.x, (uint16_t)shown.y,
+            (uint16_t)shown.width, (uint16_t)shown.height,
+        };
+        add_elements(run, r_screen.view_width, r_screen.view_height, area);
+        return done(run, "Completed %u input step(s). Region %d,%d %dx%d of "
+                         "%dx%d.",
+                    (unsigned)step_total, region_view.x, region_view.y,
+                    region_view.width, region_view.height,
+                    r_screen.view_width, r_screen.view_height);
+    }
+    return after_action_full(run, "Completed %u input step(s).",
+                             (unsigned)step_total);
+}
+#endif
+
 static bool clipboard_fail(tool_run_t *run, const char *error,
                            const char *instead)
 {
@@ -937,14 +1598,52 @@ static bool tool_terminal(tool_run_t *run)
 
 static bool tool_screenshot(tool_run_t *run)
 {
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    const cJSON *full_item = run->args ?
+        cJSON_GetObjectItemCaseSensitive(run->args, "full") : NULL;
+    if (full_item && !cJSON_IsBool(full_item)) {
+        return fail(run, "full must be true or false");
+    }
+    const jetkvm_video_screenshot_request_t whole = {
+        .dirty_region = true,
+        .dirty_reset = cJSON_IsTrue(full_item),
+        .dirty_owner = dirty_owner_tag(run),
+    };
+#else
     const jetkvm_video_screenshot_request_t whole = { 0 };
+#endif
     const char *reason = api_screenshot(&whole, &run->result->screenshot);
     if (reason) {
         return fail(run, "%s", reason);
     }
     view_activity(run, "Took a screenshot");
-    add_screen_elements(run);
     const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    if (shot->dirty_unchanged) {
+        return done(run, "The screen is %ux%u (%ux%u screenshot). "
+                         "Changed region: 0,0 0x0 (unchanged).",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height);
+    }
+    if (shot->dirty_cropped) {
+        const uint16_t area[4] = {
+            shot->dirty_x, shot->dirty_y,
+            shot->jpeg_width, shot->jpeg_height,
+        };
+        add_elements(run, shot->width, shot->height, area);
+        return done(run, "The screen is %ux%u (%ux%u screenshot). "
+                         "Changed region: %u,%u %ux%u. Add %u,%u to pixels in "
+                         "this image for screenshot coordinates.",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                    (unsigned)shot->jpeg_width, (unsigned)shot->jpeg_height,
+                    (unsigned)shot->dirty_x, (unsigned)shot->dirty_y);
+    }
+#endif
+    add_screen_elements(run);
     return done(run, "The screen is %ux%u and this image is %ux%u. Give "
                      "coordinates as pixels in this image.",
                 (unsigned)shot->source_width, (unsigned)shot->source_height,
@@ -1210,6 +1909,11 @@ static const char *const AUDIT_ACTOR_TYPES[] = {
 static const char *const AUDIT_OUTCOMES[] = {
     "all", "ok", "denied", "busy", "error", NULL
 };
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+static const char *const BATCH_SCREENSHOT_MODES[] = {
+    "none", "region", "full", NULL
+};
+#endif
 
 static const tool_t TOOLS[] = {
     {
@@ -1217,6 +1921,13 @@ static const tool_t TOOLS[] = {
         .run = tool_screenshot,
         .description = "Take a screenshot of the connected computer. "
             "Coordinates for all other tools are pixels in this image.",
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        .properties = {
+            { "full", "boolean",
+              "Return the whole screen instead of only the changed region.",
+              NULL, false },
+        },
+#endif
     },
     {
         .name = "zoom", .role = JETKVM_API_ROLE_VIEW, .run = tool_zoom,
@@ -1362,6 +2073,28 @@ static const tool_t TOOLS[] = {
               false },
         },
     },
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+    {
+        .name = "batch_input", .role = JETKVM_API_ROLE_CONTROL, .input = true,
+        .run = tool_batch_input,
+        .description = "Execute an ordered batch of keyboard and mouse input "
+            "steps in one call, with optional trailing screenshot (none, "
+            "region or full). Stops immediately if a person uses the keyboard "
+            "or mouse.",
+        .properties = {
+            { "steps", "array",
+              "1 to 32 step objects with action (move_mouse, click, drag, "
+              "scroll, press_key, type_text, wait) and its arguments.",
+              NULL, true },
+            { "screenshot", "string",
+              "Trailing screenshot mode: none, region or full. Default: full.",
+              BATCH_SCREENSHOT_MODES, false },
+            { "region", "object",
+              "Optional {x, y, width, height} in screenshot pixels when "
+              "screenshot is region.", NULL, false },
+        },
+    },
+#endif
     {
         .name = "power", .role = JETKVM_API_ROLE_CONTROL, .run = tool_power,
         .description = "Wake the connected computer from sleep through USB. "
@@ -1455,6 +2188,14 @@ static bool add_tool(cJSON *tools, const tool_t *tool)
         if (!item || !cJSON_AddStringToObject(item, "type", property->type)) {
             return false;
         }
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+        if (strcmp(property->type, "array") == 0) {
+            cJSON *items = cJSON_AddObjectToObject(item, "items");
+            if (!items || !cJSON_AddStringToObject(items, "type", "object")) {
+                return false;
+            }
+        }
+#endif
         if (property->values) {
             cJSON *values = cJSON_AddArrayToObject(item, "enum");
             for (size_t j = 0; values && property->values[j]; ++j) {
@@ -1665,6 +2406,14 @@ static void format_safe_tool_target(const char *tool_name, const cJSON *args,
         const cJSON *r = cJSON_GetObjectItemCaseSensitive(args, "repeat");
         int rep = cJSON_IsNumber(r) ? (int)r->valuedouble : 1;
         (void)snprintf(out, cap, "keys=1,repeat=%d", rep);
+#if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
+    } else if (strcmp(tool_name, "batch_input") == 0 && cJSON_IsObject(args)) {
+        const cJSON *st = cJSON_GetObjectItemCaseSensitive(args, "steps");
+        const cJSON *sh = cJSON_GetObjectItemCaseSensitive(args, "screenshot");
+        int cnt = cJSON_IsArray(st) ? cJSON_GetArraySize(st) : 0;
+        const char *mode = cJSON_IsString(sh) ? sh->valuestring : "full";
+        (void)snprintf(out, cap, "steps=%d,shot=%.16s", cnt, mode);
+#endif
     } else if (strcmp(tool_name, "terminal") == 0 && cJSON_IsObject(args)) {
         const cJSON *inp = cJSON_GetObjectItemCaseSensitive(args, "input");
         size_t len = cJSON_IsString(inp) ? strlen(inp->valuestring) : 0U;
