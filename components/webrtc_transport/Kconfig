@@ -126,4 +126,8 @@ config WEBRTC_TRANSPORT_RECONNECT_DELAY_MS
     range 100 10000
     default 1000
 
+config JETKVM_EXP_BATCHED_INPUT_MCP
+    bool "Batched input tool for MCP"
+    default n
+
 endmenu
