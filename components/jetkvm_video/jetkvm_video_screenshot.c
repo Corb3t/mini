@@ -61,9 +61,49 @@ static StaticSemaphore_t s_call_mutex_storage;
 static StaticSemaphore_t s_frame_signal_storage;
 static SemaphoreHandle_t s_call_mutex;
 static SemaphoreHandle_t s_frame_signal;
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+static portMUX_TYPE s_settle_mux = portMUX_INITIALIZER_UNLOCKED;
+static StaticSemaphore_t s_settle_signal_storage;
+static SemaphoreHandle_t s_settle_signal;
+static struct {
+    int64_t last_encode_us;
+    uint32_t p_min_bytes;
+    uint32_t p_last_bytes;
+    uint8_t fps;
+    uint8_t wait_run;
+    uint8_t wait_target;
+    bool waiting;
+    bool wait_settled;
+} s_encoder_settle = {
+    .p_min_bytes = UINT32_MAX,
+};
+#endif
 /* Under s_call_mutex. */
 static ppa_client_handle_t s_ppa;
 static jpeg_encoder_handle_t s_jpeg;
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+typedef struct {
+    bool valid;
+    uint32_t owner;
+    uint32_t last_seq;
+    uint16_t width;
+    uint16_t height;
+    uint8_t grid[VIDEO_SCREENSHOT_GRID_BYTES];
+} screenshot_dirty_slot_t;
+
+typedef struct {
+    uint32_t seq;
+    screenshot_dirty_slot_t slots[2];
+    bool probe_valid;
+    uint32_t probe_owner;
+    uint16_t probe_width;
+    uint16_t probe_height;
+    uint8_t probe[VIDEO_SCREENSHOT_GRID_BYTES];
+    uint8_t current[VIDEO_SCREENSHOT_GRID_BYTES];
+} screenshot_dirty_state_t;
+
+static screenshot_dirty_state_t *s_dirty;
+#endif
 
 bool video_screenshot_offer(const video_screenshot_frame_t *frame)
 {
@@ -172,6 +212,9 @@ static void screenshot_init(void)
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         s_call_mutex = xSemaphoreCreateMutexStatic(&s_call_mutex_storage);
         s_frame_signal = xSemaphoreCreateBinaryStatic(&s_frame_signal_storage);
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+        s_settle_signal = xSemaphoreCreateBinaryStatic(&s_settle_signal_storage);
+#endif
         __atomic_store_n(&s_init_state, 2U, __ATOMIC_RELEASE);
         return;
     }
@@ -401,6 +444,135 @@ static jetkvm_video_screenshot_result_t screenshot_finish(
     const video_screenshot_plan_t *plan, uint8_t *picture,
     uint32_t *quality)
 {
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    if (request->dirty_region) {
+        if (s_dirty == NULL) {
+            s_dirty = jetkvm_memory_policy_control_alloc(sizeof(*s_dirty));
+            if (s_dirty != NULL) {
+                memset(s_dirty, 0, sizeof(*s_dirty));
+            }
+        }
+        if (s_dirty != NULL) {
+            const uint32_t owner = request->dirty_owner ?
+                request->dirty_owner : 1U;
+            uint32_t cols = 0U;
+            uint32_t rows = 0U;
+            video_screenshot_tile_fingerprint(
+                picture, plan->width, plan->height, plan->encode_width,
+                s_dirty->current, &cols, &rows);
+            const size_t grid_bytes = (size_t)cols * rows;
+            if (request->fingerprint_only) {
+                if (!request->jpeg_if_unchanged || !s_dirty->probe_valid ||
+                    s_dirty->probe_owner != owner ||
+                    s_dirty->probe_width != plan->width ||
+                    s_dirty->probe_height != plan->height) {
+                    memcpy(s_dirty->probe, s_dirty->current, grid_bytes);
+                    s_dirty->probe_valid = true;
+                    s_dirty->probe_owner = owner;
+                    s_dirty->probe_width = plan->width;
+                    s_dirty->probe_height = plan->height;
+                    screenshot->fingerprint = 1U;
+                    return JETKVM_VIDEO_SCREENSHOT_OK;
+                }
+                video_screenshot_dirty_box_t probe_box;
+                video_screenshot_dirty_box(
+                    s_dirty->probe, s_dirty->current, cols, rows,
+                    plan->width, plan->height,
+                    plan->encode_width, plan->encode_height,
+                    VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD, &probe_box);
+                if (probe_box.changed) {
+                    memcpy(s_dirty->probe, s_dirty->current, grid_bytes);
+                    screenshot->fingerprint = request->unchanged_fingerprint + 1U;
+                    return JETKVM_VIDEO_SCREENSHOT_OK;
+                }
+                s_dirty->probe_valid = false;
+                screenshot->fingerprint = request->unchanged_fingerprint;
+            }
+            if (__atomic_load_n(&s_pauses, __ATOMIC_ACQUIRE) != 0U) {
+                return JETKVM_VIDEO_SCREENSHOT_SESSION_START;
+            }
+            screenshot_dirty_slot_t *slot = NULL;
+            for (size_t i = 0U; i < 2U; i++) {
+                if (s_dirty->slots[i].valid &&
+                    s_dirty->slots[i].owner == owner) {
+                    slot = &s_dirty->slots[i];
+                    break;
+                }
+            }
+            if (slot == NULL) {
+                slot = (!s_dirty->slots[0].valid ||
+                        s_dirty->slots[0].last_seq <=
+                            s_dirty->slots[1].last_seq) ?
+                    &s_dirty->slots[0] : &s_dirty->slots[1];
+                slot->valid = false;
+            }
+            if (!slot->valid || request->dirty_reset ||
+                slot->owner != owner ||
+                slot->width != plan->width ||
+                slot->height != plan->height) {
+                video_screenshot_pad(picture, plan->width, plan->height,
+                                     plan->encode_width, plan->encode_height);
+                jetkvm_video_screenshot_result_t res =
+                    screenshot_encode(plan, picture, screenshot, quality);
+                if (res == JETKVM_VIDEO_SCREENSHOT_OK) {
+                    memcpy(slot->grid, s_dirty->current, grid_bytes);
+                    slot->valid = true;
+                    slot->owner = owner;
+                    slot->width = plan->width;
+                    slot->height = plan->height;
+                    slot->last_seq = ++s_dirty->seq;
+                }
+                return res;
+            }
+            video_screenshot_dirty_box_t box;
+            video_screenshot_dirty_box(
+                slot->grid, s_dirty->current, cols, rows,
+                plan->width, plan->height,
+                plan->encode_width, plan->encode_height,
+                VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD, &box);
+            if (!box.changed) {
+                slot->last_seq = ++s_dirty->seq;
+                screenshot->dirty_unchanged = true;
+                screenshot->jpeg_width = 0U;
+                screenshot->jpeg_height = 0U;
+                return JETKVM_VIDEO_SCREENSHOT_OK;
+            }
+            if (box.x == 0U && box.y == 0U &&
+                box.encode_width == plan->encode_width &&
+                box.encode_height == plan->encode_height) {
+                video_screenshot_pad(picture, plan->width, plan->height,
+                                     plan->encode_width, plan->encode_height);
+                jetkvm_video_screenshot_result_t res =
+                    screenshot_encode(plan, picture, screenshot, quality);
+                if (res == JETKVM_VIDEO_SCREENSHOT_OK) {
+                    memcpy(slot->grid, s_dirty->current, grid_bytes);
+                    slot->last_seq = ++s_dirty->seq;
+                }
+                return res;
+            }
+            video_screenshot_pack_crop(picture, plan->encode_width, &box);
+            video_screenshot_pad(picture, box.width, box.height,
+                                 box.encode_width, box.encode_height);
+            video_screenshot_plan_t crop_plan = *plan;
+            crop_plan.width = box.width;
+            crop_plan.height = box.height;
+            crop_plan.encode_width = box.encode_width;
+            crop_plan.encode_height = box.encode_height;
+            jetkvm_video_screenshot_result_t res =
+                screenshot_encode(&crop_plan, picture, screenshot, quality);
+            if (res == JETKVM_VIDEO_SCREENSHOT_OK) {
+                memcpy(slot->grid, s_dirty->current, grid_bytes);
+                slot->last_seq = ++s_dirty->seq;
+                screenshot->dirty_cropped = true;
+                screenshot->dirty_x = box.x;
+                screenshot->dirty_y = box.y;
+                screenshot->jpeg_width = box.width;
+                screenshot->jpeg_height = box.height;
+            }
+            return res;
+        }
+    }
+#endif
     if (request->fingerprint_only) {
         screenshot->fingerprint = video_screenshot_fingerprint(
             picture, plan->width, plan->height, plan->encode_width);
@@ -600,6 +772,149 @@ bool jetkvm_video_screenshot_paused(void)
 {
     return __atomic_load_n(&s_pauses, __ATOMIC_ACQUIRE) != 0U;
 }
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+void video_encoder_settle_reset(void)
+{
+    portENTER_CRITICAL(&s_settle_mux);
+    s_encoder_settle.last_encode_us = 0;
+    s_encoder_settle.p_min_bytes = UINT32_MAX;
+    s_encoder_settle.p_last_bytes = 0U;
+    s_encoder_settle.fps = 0U;
+    s_encoder_settle.wait_run = 0U;
+    s_encoder_settle.wait_settled = false;
+    portEXIT_CRITICAL(&s_settle_mux);
+}
+
+void video_encoder_settle_on_frame(uint16_t width, uint16_t height,
+                                   uint8_t fps, bool keyframe,
+                                   uint32_t coded_bytes, int64_t end_us)
+{
+    bool wake = false;
+    const uint32_t mb_count =
+        ((uint32_t)(width + 15U) / 16U) * ((uint32_t)(height + 15U) / 16U);
+    const uint32_t max_floor_bytes = 64U + mb_count / 8U;
+    portENTER_CRITICAL(&s_settle_mux);
+    s_encoder_settle.last_encode_us = end_us;
+    if (fps > 0U) {
+        s_encoder_settle.fps = fps;
+    }
+    if (!keyframe && coded_bytes > 0U) {
+        s_encoder_settle.p_last_bytes = coded_bytes;
+        if (coded_bytes < s_encoder_settle.p_min_bytes) {
+            s_encoder_settle.p_min_bytes = coded_bytes;
+        }
+        const uint32_t p_min = s_encoder_settle.p_min_bytes;
+        const uint32_t threshold = p_min + 16U + p_min / 16U;
+        if (p_min <= max_floor_bytes && coded_bytes <= threshold) {
+            if (s_encoder_settle.waiting && !s_encoder_settle.wait_settled) {
+                s_encoder_settle.wait_run++;
+                if (s_encoder_settle.wait_run >= s_encoder_settle.wait_target) {
+                    s_encoder_settle.wait_settled = true;
+                    s_encoder_settle.waiting = false;
+                    wake = true;
+                }
+            }
+        } else if (s_encoder_settle.waiting) {
+            s_encoder_settle.wait_run = 0U;
+        }
+    } else if (s_encoder_settle.waiting) {
+        s_encoder_settle.wait_run = 0U;
+    }
+    portEXIT_CRITICAL(&s_settle_mux);
+    if (wake && s_settle_signal != NULL) {
+        xSemaphoreGive(s_settle_signal);
+    }
+}
+
+jetkvm_video_encoder_settle_t jetkvm_video_wait_encoder_settled(
+    uint32_t stable_ms, uint32_t timeout_ms,
+    jetkvm_video_encoder_settle_info_t *info)
+{
+    if (info != NULL) {
+        *info = (jetkvm_video_encoder_settle_info_t) { 0 };
+    }
+    if (jetkvm_video_guest_owns_display() ||
+        jetkvm_video_capture_suspended()) {
+        return JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+    }
+    webrtc_transport_stats_t stats = { 0 };
+    if (webrtc_transport_get_stats(&stats) != ESP_OK ||
+        !stats.browser_session_active) {
+        return JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+    }
+    screenshot_init();
+    (void)xSemaphoreTake(s_settle_signal, 0);
+    const int64_t start_us = esp_timer_get_time();
+    uint8_t target_frames = 4U;
+    bool active_stream = false;
+    portENTER_CRITICAL(&s_settle_mux);
+    if (s_encoder_settle.last_encode_us > 0 &&
+        start_us - s_encoder_settle.last_encode_us <= 250000LL) {
+        const uint32_t fps = s_encoder_settle.fps ? s_encoder_settle.fps : 30U;
+        uint32_t needed = (fps * stable_ms + 999U) / 1000U;
+        if (needed < 4U) needed = 4U;
+        if (needed > 16U) needed = 16U;
+        target_frames = (uint8_t)needed;
+        s_encoder_settle.wait_run = 0U;
+        s_encoder_settle.wait_target = target_frames;
+        s_encoder_settle.wait_settled = false;
+        s_encoder_settle.waiting = true;
+        active_stream = true;
+    }
+    portEXIT_CRITICAL(&s_settle_mux);
+    if (!active_stream) {
+        return JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+    }
+
+    const int64_t deadline_us = start_us + (int64_t)timeout_ms * 1000LL;
+    jetkvm_video_encoder_settle_t outcome = JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT;
+    for (;;) {
+        bool settled = false;
+        int64_t last_enc = 0;
+        portENTER_CRITICAL(&s_settle_mux);
+        settled = s_encoder_settle.wait_settled;
+        last_enc = s_encoder_settle.last_encode_us;
+        portEXIT_CRITICAL(&s_settle_mux);
+        if (settled) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_SETTLED;
+            break;
+        }
+        if (jetkvm_video_screenshot_paused() ||
+            jetkvm_video_guest_owns_display() ||
+            jetkvm_video_capture_suspended()) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_ABORTED;
+            break;
+        }
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us - last_enc > 300000LL) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_NO_VIEWER;
+            break;
+        }
+        if (now_us >= deadline_us) {
+            outcome = JETKVM_VIDEO_ENCODER_SETTLE_TIMEOUT;
+            break;
+        }
+        int64_t rem_ms = (deadline_us - now_us + 999LL) / 1000LL;
+        if (rem_ms > 40LL) rem_ms = 40LL;
+        TickType_t ticks = pdMS_TO_TICKS((uint32_t)rem_ms);
+        (void)xSemaphoreTake(s_settle_signal, ticks > 0U ? ticks : 1U);
+    }
+
+    const int64_t end_us = esp_timer_get_time();
+    portENTER_CRITICAL(&s_settle_mux);
+    s_encoder_settle.waiting = false;
+    if (info != NULL) {
+        info->waited_ms = (uint32_t)((end_us - start_us) / 1000LL);
+        info->p_min_bytes = s_encoder_settle.p_min_bytes == UINT32_MAX ?
+            0U : s_encoder_settle.p_min_bytes;
+        info->p_last_bytes = s_encoder_settle.p_last_bytes;
+        info->run_frames = s_encoder_settle.wait_run;
+        info->target_frames = target_frames;
+    }
+    portEXIT_CRITICAL(&s_settle_mux);
+    return outcome;
+}
+#endif
 
 void jetkvm_video_set_guest_screenshot(jetkvm_video_guest_screenshot_t provider)
 {

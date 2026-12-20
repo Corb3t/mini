@@ -234,3 +234,164 @@ static inline size_t video_screenshot_jpeg_set_size(uint8_t *jpeg,
     }
     return 0U;
 }
+
+#define VIDEO_SCREENSHOT_TILE_CELL 8U
+#define VIDEO_SCREENSHOT_GRID_MAX_COLS \
+    (VIDEO_SCREENSHOT_MAX_WIDTH / VIDEO_SCREENSHOT_TILE_CELL)
+#define VIDEO_SCREENSHOT_GRID_MAX_ROWS \
+    (VIDEO_SCREENSHOT_MAX_HEIGHT / VIDEO_SCREENSHOT_TILE_CELL)
+#define VIDEO_SCREENSHOT_GRID_BYTES \
+    (VIDEO_SCREENSHOT_GRID_MAX_COLS * VIDEO_SCREENSHOT_GRID_MAX_ROWS)
+#define VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD 2U
+
+typedef struct {
+    bool changed;
+    uint16_t x;
+    uint16_t y;
+    uint16_t width;
+    uint16_t height;
+    uint16_t encode_width;
+    uint16_t encode_height;
+} video_screenshot_dirty_box_t;
+
+static inline void video_screenshot_tile_fingerprint(
+    const uint8_t *pixels, uint32_t width, uint32_t height,
+    uint32_t encode_width, uint8_t *grid, uint32_t *out_cols,
+    uint32_t *out_rows)
+{
+    const uint32_t cols =
+        (width + VIDEO_SCREENSHOT_TILE_CELL - 1U) / VIDEO_SCREENSHOT_TILE_CELL;
+    const uint32_t rows =
+        (height + VIDEO_SCREENSHOT_TILE_CELL - 1U) / VIDEO_SCREENSHOT_TILE_CELL;
+    const uint32_t full_cols = width / VIDEO_SCREENSHOT_TILE_CELL;
+    const size_t line = (size_t)encode_width * 3U / 2U;
+    const size_t used = (size_t)width * 3U / 2U;
+    for (uint32_t by = 0U; by < rows; by++) {
+        const uint32_t y0 = by * VIDEO_SCREENSHOT_TILE_CELL;
+        const uint32_t h = (y0 + VIDEO_SCREENSHOT_TILE_CELL <= height) ?
+            VIDEO_SCREENSHOT_TILE_CELL : (height - y0);
+        uint8_t *dst = grid + (size_t)by * cols;
+        if (h == VIDEO_SCREENSHOT_TILE_CELL) {
+            for (uint32_t bx = 0U; bx < full_cols; bx++) {
+                const size_t at = (size_t)bx * 12U;
+                uint32_t sum = 0U;
+                for (uint32_t r = 0U; r < 8U; r++) {
+                    const uint8_t *p = pixels + (size_t)(y0 + r) * line + at;
+                    sum += (uint32_t)p[0] + p[1] + p[2] + p[3] + p[4] + p[5] +
+                           p[6] + p[7] + p[8] + p[9] + p[10] + p[11];
+                }
+                dst[bx] = (uint8_t)((sum + 48U) / 96U);
+            }
+            if (full_cols < cols) {
+                const size_t at = (size_t)full_cols * 12U;
+                const size_t rem = used - at;
+                const uint32_t cnt = (uint32_t)(8U * rem);
+                uint32_t sum = 0U;
+                for (uint32_t r = 0U; r < 8U; r++) {
+                    const uint8_t *p = pixels + (size_t)(y0 + r) * line + at;
+                    for (size_t k = 0U; k < rem; k++) {
+                        sum += p[k];
+                    }
+                }
+                dst[full_cols] = (uint8_t)((sum + cnt / 2U) / cnt);
+            }
+        } else {
+            for (uint32_t bx = 0U; bx < cols; bx++) {
+                const size_t at = (size_t)bx * 12U;
+                const size_t rem = (at + 12U <= used) ? 12U : (used - at);
+                const uint32_t cnt = h * (uint32_t)rem;
+                uint32_t sum = 0U;
+                for (uint32_t r = 0U; r < h; r++) {
+                    const uint8_t *p = pixels + (size_t)(y0 + r) * line + at;
+                    for (size_t k = 0U; k < rem; k++) {
+                        sum += p[k];
+                    }
+                }
+                dst[bx] = (uint8_t)((sum + cnt / 2U) / cnt);
+            }
+        }
+    }
+    *out_cols = cols;
+    *out_rows = rows;
+}
+
+static inline void video_screenshot_dirty_box(
+    const uint8_t *prev_grid, const uint8_t *cur_grid,
+    uint32_t cols, uint32_t rows,
+    uint16_t width, uint16_t height,
+    uint16_t encode_width, uint16_t encode_height,
+    uint8_t threshold, video_screenshot_dirty_box_t *box)
+{
+    uint32_t min_bx = cols;
+    uint32_t max_bx = 0U;
+    uint32_t min_by = rows;
+    uint32_t max_by = 0U;
+    bool found = false;
+    for (uint32_t by = 0U; by < rows; by++) {
+        const uint8_t *p = prev_grid + (size_t)by * cols;
+        const uint8_t *c = cur_grid + (size_t)by * cols;
+        for (uint32_t bx = 0U; bx < cols; bx++) {
+            const int diff = (int)c[bx] - (int)p[bx];
+            if (diff > (int)threshold || diff < -(int)threshold) {
+                if (!found) {
+                    min_bx = max_bx = bx;
+                    min_by = max_by = by;
+                    found = true;
+                } else {
+                    if (bx < min_bx) min_bx = bx;
+                    if (bx > max_bx) max_bx = bx;
+                    if (by < min_by) min_by = by;
+                    if (by > max_by) max_by = by;
+                }
+            }
+        }
+    }
+    if (!found) {
+        *box = (video_screenshot_dirty_box_t) { 0 };
+        return;
+    }
+    const uint32_t x0 = (min_bx * VIDEO_SCREENSHOT_TILE_CELL) &
+                        ~(VIDEO_SCREENSHOT_MCU - 1U);
+    const uint32_t y0 = (min_by * VIDEO_SCREENSHOT_TILE_CELL) &
+                        ~(VIDEO_SCREENSHOT_MCU - 1U);
+    uint32_t x1_enc = video_screenshot_align_mcu(
+        (max_bx + 1U) * VIDEO_SCREENSHOT_TILE_CELL);
+    uint32_t y1_enc = video_screenshot_align_mcu(
+        (max_by + 1U) * VIDEO_SCREENSHOT_TILE_CELL);
+    if (x1_enc > encode_width) {
+        x1_enc = encode_width;
+    }
+    if (y1_enc > encode_height) {
+        y1_enc = encode_height;
+    }
+    const uint32_t x1_vis = x1_enc < width ? x1_enc : width;
+    const uint32_t y1_vis = y1_enc < height ? y1_enc : height;
+    *box = (video_screenshot_dirty_box_t) {
+        .changed = true,
+        .x = (uint16_t)x0,
+        .y = (uint16_t)y0,
+        .width = (uint16_t)(x1_vis - x0),
+        .height = (uint16_t)(y1_vis - y0),
+        .encode_width = (uint16_t)(x1_enc - x0),
+        .encode_height = (uint16_t)(y1_enc - y0),
+    };
+}
+
+static inline void video_screenshot_pack_crop(
+    uint8_t *pixels, uint32_t src_encode_width,
+    const video_screenshot_dirty_box_t *box)
+{
+    if (box->x == 0U && box->y == 0U &&
+        box->encode_width == src_encode_width) {
+        return;
+    }
+    const size_t src_line = (size_t)src_encode_width * 3U / 2U;
+    const size_t dst_line = (size_t)box->encode_width * 3U / 2U;
+    const size_t x_off = (size_t)box->x * 3U / 2U;
+    const size_t copy_bytes = (size_t)box->width * 3U / 2U;
+    for (uint32_t row = 0U; row < box->height; row++) {
+        memmove(pixels + (size_t)row * dst_line,
+                pixels + (size_t)(box->y + row) * src_line + x_off,
+                copy_bytes);
+    }
+}

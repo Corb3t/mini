@@ -42,3 +42,13 @@ esp_err_t video_screenshot_drain(uint32_t timeout_ms);
 /* True for 30 s after a screenshot call: capture keeps running without a
  * browser session, and video sleep and the idle host display wait. */
 bool video_screenshot_demand_active(void);
+
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if CONFIG_JETKVM_EXP_ENCODER_SETTLE
+void video_encoder_settle_reset(void);
+void video_encoder_settle_on_frame(uint16_t width, uint16_t height,
+                                   uint8_t fps, bool keyframe,
+                                   uint32_t coded_bytes, int64_t end_us);
+#endif
