@@ -273,21 +273,50 @@ static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
     return true;
 }
 
-static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+static uint32_t dirty_owner_tag(const tool_run_t *run)
 {
+    uint32_t h = 2166136261U;
+    if (run && run->call) {
+        for (const char *p = run->call->identity.id; *p; ++p) {
+            h = (h ^ (uint8_t)*p) * 16777619U;
+        }
+        h = (h ^ 0xffU) * 16777619U;
+        for (const char *p = run->call->header_agent; *p; ++p) {
+            h = (h ^ (uint8_t)*p) * 16777619U;
+        }
+    }
+    return h ? h : 1U;
+}
+#endif
+
+static const char *settled_screenshot(const tool_run_t *run,
+                                      jetkvm_video_screenshot_t *screenshot)
+{
+    (void)run;
     api_delay_ms(MCP_SETTLE_DELAY_MS);
     /* Each probe costs the video stream a frame, so the probe that finds
      * the screen unchanged also gives the JPEG. */
     jetkvm_video_screenshot_request_t probe = {
         .fingerprint_only = true,
         .settle_ms = (uint16_t)(MCP_SETTLE_TIMEOUT_US / 1000),
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        .dirty_region = true,
+        .dirty_owner = dirty_owner_tag(run),
+#endif
     };
     const int64_t deadline = esp_timer_get_time() + MCP_SETTLE_TIMEOUT_US;
     for (;;) {
         const char *reason = api_screenshot(&probe, screenshot);
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        if (reason || screenshot->jpeg || screenshot->dirty_unchanged) {
+            return reason;
+        }
+#else
         if (reason || screenshot->jpeg) {
             return reason;
         }
+#endif
         if (esp_timer_get_time() > deadline) {
             break;
         }
@@ -295,7 +324,14 @@ static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
         probe.unchanged_fingerprint = screenshot->fingerprint;
         api_delay_ms(MCP_SETTLE_INTERVAL_MS);
     }
-    const jetkvm_video_screenshot_request_t whole = { 0 };
+    const jetkvm_video_screenshot_request_t whole = {
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        .dirty_region = true,
+        .dirty_owner = dirty_owner_tag(run),
+#else
+        0
+#endif
+    };
     return api_screenshot(&whole, screenshot);
 }
 
@@ -306,10 +342,28 @@ static bool after_action(tool_run_t *run, const char *format, ...)
     va_start(arguments, format);
     vsnprintf(text, sizeof(text), format, arguments);
     va_end(arguments);
-    const char *reason = settled_screenshot(&run->result->screenshot);
+    const char *reason = settled_screenshot(run, &run->result->screenshot);
     if (reason) {
         return done(run, "%s No screenshot: %s.", text, reason);
     }
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+    if (shot->dirty_unchanged) {
+        return done(run, "%s Changed region: 0,0 0x0 (unchanged in %ux%u).",
+                    text, (unsigned)shot->width, (unsigned)shot->height);
+    }
+    if (shot->dirty_cropped) {
+        const uint16_t area[4] = {
+            shot->dirty_x, shot->dirty_y,
+            shot->jpeg_width, shot->jpeg_height,
+        };
+        add_elements(run, shot->width, shot->height, area);
+        return done(run, "%s Changed region: %u,%u %ux%u in %ux%u.",
+                    text, (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                    (unsigned)shot->jpeg_width, (unsigned)shot->jpeg_height,
+                    (unsigned)shot->width, (unsigned)shot->height);
+    }
+#endif
     add_screen_elements(run);
     return done(run, "%s", text);
 }
@@ -937,14 +991,52 @@ static bool tool_terminal(tool_run_t *run)
 
 static bool tool_screenshot(tool_run_t *run)
 {
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    const cJSON *full_item = run->args ?
+        cJSON_GetObjectItemCaseSensitive(run->args, "full") : NULL;
+    if (full_item && !cJSON_IsBool(full_item)) {
+        return fail(run, "full must be true or false");
+    }
+    const jetkvm_video_screenshot_request_t whole = {
+        .dirty_region = true,
+        .dirty_reset = cJSON_IsTrue(full_item),
+        .dirty_owner = dirty_owner_tag(run),
+    };
+#else
     const jetkvm_video_screenshot_request_t whole = { 0 };
+#endif
     const char *reason = api_screenshot(&whole, &run->result->screenshot);
     if (reason) {
         return fail(run, "%s", reason);
     }
     view_activity(run, "Took a screenshot");
-    add_screen_elements(run);
     const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    if (shot->dirty_unchanged) {
+        return done(run, "The screen is %ux%u (%ux%u screenshot). "
+                         "Changed region: 0,0 0x0 (unchanged).",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height);
+    }
+    if (shot->dirty_cropped) {
+        const uint16_t area[4] = {
+            shot->dirty_x, shot->dirty_y,
+            shot->jpeg_width, shot->jpeg_height,
+        };
+        add_elements(run, shot->width, shot->height, area);
+        return done(run, "The screen is %ux%u (%ux%u screenshot). "
+                         "Changed region: %u,%u %ux%u. Add %u,%u to pixels in "
+                         "this image for screenshot coordinates.",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                    (unsigned)shot->jpeg_width, (unsigned)shot->jpeg_height,
+                    (unsigned)shot->dirty_x, (unsigned)shot->dirty_y);
+    }
+#endif
+    add_screen_elements(run);
     return done(run, "The screen is %ux%u and this image is %ux%u. Give "
                      "coordinates as pixels in this image.",
                 (unsigned)shot->source_width, (unsigned)shot->source_height,
@@ -1217,6 +1309,13 @@ static const tool_t TOOLS[] = {
         .run = tool_screenshot,
         .description = "Take a screenshot of the connected computer. "
             "Coordinates for all other tools are pixels in this image.",
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+        .properties = {
+            { "full", "boolean",
+              "Return the whole screen instead of only the changed region.",
+              NULL, false },
+        },
+#endif
     },
     {
         .name = "zoom", .role = JETKVM_API_ROLE_VIEW, .run = tool_zoom,

@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "esp_err.h"
 #include "webrtc_transport.h"
 
@@ -147,6 +150,11 @@ typedef struct {
     /* While OS Services sends the video: how long OS Services may wait for
      * a still picture. */
     uint16_t settle_ms;
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    bool dirty_region;
+    bool dirty_reset;
+    uint32_t dirty_owner;
+#endif
 } jetkvm_video_screenshot_request_t;
 
 #define JETKVM_VIDEO_SCREENSHOT_COLD_START_MS 8000U
@@ -182,6 +190,12 @@ typedef struct jetkvm_video_screenshot {
     size_t jpeg_size;
     /* OS Services made the screenshot from its video. */
     bool guest;
+#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+    bool dirty_cropped;
+    bool dirty_unchanged;
+    uint16_t dirty_x;
+    uint16_t dirty_y;
+#endif
 } jetkvm_video_screenshot_t;
 
 /* Scales the next captured frame with the PPA and encodes it with the

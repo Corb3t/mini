@@ -221,12 +221,87 @@ static void test_jpeg_set_size(void)
     assert(video_screenshot_jpeg_set_size(no_soi, sizeof(no_soi), 2, 2) == 0);
 }
 
+static void test_dirty_grid(void)
+{
+    enum { W = 1200, H = 670, EW = 1200, EH = 672 };
+    const size_t line = (size_t)EW * 3 / 2;
+    const size_t bytes = line * EH;
+    uint8_t *a = calloc(1, bytes);
+    uint8_t *b = calloc(1, bytes);
+    uint8_t *ga = calloc(1, VIDEO_SCREENSHOT_GRID_BYTES);
+    uint8_t *gb = calloc(1, VIDEO_SCREENSHOT_GRID_BYTES);
+    assert(a && b && ga && gb);
+
+    for (size_t i = 0; i < bytes; i++) {
+        a[i] = (uint8_t)(127 + (i % 2));
+        b[i] = (uint8_t)(a[i] ^ 1U);
+    }
+    uint32_t cols = 0, rows = 0, cols2 = 0, rows2 = 0;
+    video_screenshot_tile_fingerprint(a, W, H, EW, ga, &cols, &rows);
+    video_screenshot_tile_fingerprint(b, W, H, EW, gb, &cols2, &rows2);
+    assert(cols == 150 && rows == 84 && cols2 == cols && rows2 == rows);
+
+    video_screenshot_dirty_box_t box;
+    video_screenshot_dirty_box(ga, gb, cols, rows, W, H, EW, EH,
+                               VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD, &box);
+    assert(!box.changed);
+
+    for (uint32_t r = 219; r < 233; r++) {
+        for (uint32_t x = 340; x < 364; x += 2) {
+            size_t off = (size_t)r * line + (size_t)(x / 2) * 3;
+            b[off] = 240;
+            b[off + 1] = 240;
+            b[off + 2] = 240;
+        }
+    }
+    video_screenshot_tile_fingerprint(b, W, H, EW, gb, &cols2, &rows2);
+    video_screenshot_dirty_box(ga, gb, cols, rows, W, H, EW, EH,
+                               VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD, &box);
+    assert(box.changed);
+    assert(box.x == 336 && box.y == 208);
+    assert(box.width == 32 && box.height == 32);
+    assert(box.encode_width == 32 && box.encode_height == 32);
+
+    uint8_t *expected_row = malloc((size_t)box.width * 3 / 2);
+    assert(expected_row);
+    memcpy(expected_row, b + (size_t)(box.y + 11) * line + (size_t)box.x * 3 / 2,
+           (size_t)box.width * 3 / 2);
+    video_screenshot_pack_crop(b, EW, &box);
+    assert(memcmp(b + 11 * ((size_t)box.encode_width * 3 / 2), expected_row,
+                  (size_t)box.width * 3 / 2) == 0);
+    free(expected_row);
+
+    memcpy(b, a, bytes);
+    for (uint32_t r = 666; r < 670; r++) {
+        for (uint32_t x = 1194; x < 1200; x += 2) {
+            size_t off = (size_t)r * line + (size_t)(x / 2) * 3;
+            b[off + 1] = 250;
+            b[off + 2] = 250;
+        }
+    }
+    video_screenshot_tile_fingerprint(b, W, H, EW, gb, &cols2, &rows2);
+    video_screenshot_dirty_box(ga, gb, cols, rows, W, H, EW, EH,
+                               VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD, &box);
+    assert(box.changed);
+    assert(box.x == 1184 && box.y == 656);
+    assert(box.width == 16 && box.height == 14);
+    assert(box.encode_width == 16 && box.encode_height == 16);
+    video_screenshot_pack_crop(b, EW, &box);
+    video_screenshot_pad(b, box.width, box.height, box.encode_width, box.encode_height);
+
+    free(a);
+    free(b);
+    free(ga);
+    free(gb);
+}
+
 int main(void)
 {
     test_plan();
     test_pad();
     test_fingerprint();
     test_jpeg_set_size();
+    test_dirty_grid();
     puts("screenshot: fit to 1280x720 in eighths, even crops, MCU encode "
          "size, edge padding, fingerprint, SOF0 size: PASS");
 }
