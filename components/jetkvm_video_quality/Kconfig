@@ -14,4 +14,8 @@ config JETKVM_VIDEO_TUNING
         tools/combined_load/runner/build.mjs gives). A release leaves it
         off, and tools/release_config.py refuses a release build with it.
 
+config JETKVM_EXP_POINTER_ROI_QP
+    bool "Hardware H.264 ROI delta-QP around absolute pointer"
+    default n
+
 endmenu

@@ -1,0 +1,56 @@
+diff --git a/managed_components/espressif__esp_h264/hw/hal/esp32p4/h264_hal.c b/managed_components/espressif__esp_h264/hw/hal/esp32p4/h264_hal.c
+index 6e3be44..51efcc1 100644
+--- a/managed_components/espressif__esp_h264/hw/hal/esp32p4/h264_hal.c
++++ b/managed_components/espressif__esp_h264/hw/hal/esp32p4/h264_hal.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "h264_hal.h"
++#include "sdkconfig.h"
+ 
+ esp_h264_set_dev_t h264_hal_get_param_dev0(h264_hal_context_t *hal)
+ {
+@@ -166,7 +167,11 @@ void h264_hal_set_roi_mode(esp_h264_set_dev_t device, int8_t roi_mode, int8_t no
+     }
+     h264_ll_disable_roi(device);
+     for (uint8_t i = 0; i < 8; i++) {
++#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
++        h264_ll_set_roi_reg(device, false, 0, 0, 0, 0, 0, i);
++#else
+         h264_ll_set_roi_reg(device, false, 0, 0, 0, 0, 0, 0);
++#endif
+     }
+ }
+ 
+diff --git a/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c b/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c
+index 3647d25..738f229 100644
+--- a/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c
++++ b/managed_components/espressif__esp_h264/hw/src/esp_h264_enc_single_hw.c
+@@ -10,6 +10,7 @@
+ #include "esp_h264_enc_hw_param.h"
+ #include "esp_h264_intr_alloc.h"
+ #include "esp_cache.h"
++#include "sdkconfig.h"
+ 
+ static const char *TAG = "H264_ENC.HW";
+ 
+@@ -261,10 +262,19 @@ static esp_h264_err_t h264_hw_enc_gop_mode_process(esp_h264_hw_handle_t *hw_hd,
+         h264_hal_get_rc_bits_mad_qpsum(&hw_hd->h264_hal, &enc_bits, &mad, &qp_sum);
+         if (!hw_hd->frame_num) {
+             enc_bits = *out_len << 3;
++#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
++            if (qp_sum == 0) {
++                uint8_t mb_width = 0;
++                uint8_t mb_height = 0;
++                esp_h264_enc_hw_get_mbres(param_hd, &mb_width, &mb_height);
++                qp_sum = qp * mb_width * mb_height;
++            }
++#else
+             uint8_t mb_width = 0;
+             uint8_t mb_height = 0;
+             esp_h264_enc_hw_get_mbres(param_hd, &mb_width, &mb_height);
+             qp_sum = qp * mb_width * mb_height;
++#endif
+         }
+         /** Software calculation the RC parameter.*/
+         esp_h264_rc_end(rc_hd, enc_bits, qp_sum, mad);

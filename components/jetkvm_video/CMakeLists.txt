@@ -21,7 +21,7 @@ idf_component_register(
         esp_system
         esp_timer
         espressif__esp_h264
-    PRIV_REQUIRES soc esp_rom esp_driver_jpeg esp_driver_ppa
+    PRIV_REQUIRES soc esp_rom esp_driver_jpeg esp_driver_ppa jetkvm_hid_input
     LDFRAGMENTS "linker.lf"
 )
 

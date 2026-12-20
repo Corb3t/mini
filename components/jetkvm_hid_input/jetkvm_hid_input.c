@@ -575,6 +575,34 @@ static void record_user_input_now(void)
     portEXIT_CRITICAL(&s_state_lock);
 }
 
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+static bool s_pointer_valid = false;
+static uint16_t s_pointer_x = 16384U;
+static uint16_t s_pointer_y = 16384U;
+
+static inline void record_pointer_locked(int32_t x, int32_t y)
+{
+    if (x < 0) x = 0;
+    if (x > 32767) x = 32767;
+    if (y < 0) y = 0;
+    if (y > 32767) y = 32767;
+    s_pointer_x = (uint16_t)x;
+    s_pointer_y = (uint16_t)y;
+    s_pointer_valid = true;
+}
+
+bool jetkvm_hid_input_get_last_pointer(uint16_t *out_x, uint16_t *out_y)
+{
+    bool valid;
+    portENTER_CRITICAL(&s_state_lock);
+    valid = s_pointer_valid;
+    if (out_x) *out_x = s_pointer_x;
+    if (out_y) *out_y = s_pointer_y;
+    portEXIT_CRITICAL(&s_state_lock);
+    return valid;
+}
+#endif
+
 static bool generation_is_active(uint32_t generation, uint32_t epoch)
 {
     bool active;
@@ -2208,6 +2236,9 @@ esp_err_t jetkvm_hid_input_deinit(void)
     s_ctx.worker_paused = false;
     s_ctx.keyboard_leds = 0U;
     s_ctx.macro_active = false;
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+    s_pointer_valid = false;
+#endif
     uint8_t *released = release_paste_locked(s_ctx.paste.sequence);
     portEXIT_CRITICAL(&s_state_lock);
     paste_free(released);
@@ -2986,6 +3017,10 @@ static jetkvm_hid_input_submit_result_t submit_event(
         command.epoch == s_ctx.active_epoch) {
         s_ctx.submitted_absolute_buttons =
             command.data.absolute_mouse.buttons;
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+        record_pointer_locked(command.data.absolute_mouse.x,
+                              command.data.absolute_mouse.y);
+#endif
     }
     if (command.type == COMMAND_RELATIVE_MOUSE &&
         s_ctx.initialized && !s_ctx.stopping && s_ctx.accepting_input &&
@@ -3121,6 +3156,12 @@ jetkvm_hid_input_submit_result_t jetkvm_hid_input_submit_local_event(
     portENTER_CRITICAL(&s_state_lock);
     if (mouse) {
         s_ctx.local_mouse_held = !all_up;
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+        if (command.type == COMMAND_ABSOLUTE_MOUSE) {
+            record_pointer_locked(command.data.absolute_mouse.x,
+                                  command.data.absolute_mouse.y);
+        }
+#endif
     } else if (keyboard) {
         s_ctx.local_keys_held = !all_up;
     }

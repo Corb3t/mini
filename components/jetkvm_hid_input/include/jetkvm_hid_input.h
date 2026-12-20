@@ -299,6 +299,15 @@ void jetkvm_hid_input_set_keyboard_layout(
 /** Monotonic timestamp of the last successfully delivered user/HID report. */
 int64_t jetkvm_hid_input_last_user_input_us(void);
 
+#if defined(__has_include)
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#endif
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+bool jetkvm_hid_input_get_last_pointer(uint16_t *out_x, uint16_t *out_y);
+#endif
+
 /* Upstream attemptHidWriteRecovery: after three consecutive keyboard report
  * timeouts while the gadget is configured, the owner reconnects the gadget,
  * at most once every 30 s.  The handler runs on the HID worker and must hand

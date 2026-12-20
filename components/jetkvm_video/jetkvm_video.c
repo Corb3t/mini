@@ -58,6 +58,10 @@
 #include "jetkvm_settings.h"
 #include "jetkvm_video.h"
 #include "jetkvm_video_helpers.h"
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+#include "esp_h264_enc_param_hw.h"
+#include "jetkvm_hid_input.h"
+#endif
 #include "jetkvm_video_quality.h"
 #include "jetkvm_video_tuning.h"
 #include "video_encode_totals.h"
@@ -424,6 +428,13 @@ typedef struct {
     uint32_t h264_bitrate;
 #if CONFIG_JETKVM_VIDEO_TUNING
     uint8_t h264_qp_max;
+#endif
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+    bool roi_active;
+    uint8_t roi_mb_x;
+    uint8_t roi_mb_y;
+    uint8_t roi_mb_w;
+    uint8_t roi_mb_h;
 #endif
     /* The transport refused the encoder's mode; cleared by csi_destroy(). */
     bool h264_mode_refused;
@@ -2154,6 +2165,13 @@ static esp_err_t h264_hw_ensure(app_ctx_t *ctx, uint16_t width, uint16_t height,
 #if CONFIG_JETKVM_VIDEO_TUNING
     ctx->h264_qp_max = ESP_H264_QP_MAX;
 #endif
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+    ctx->roi_active = false;
+    ctx->roi_mb_x = 0;
+    ctx->roi_mb_y = 0;
+    ctx->roi_mb_w = 0;
+    ctx->roi_mb_h = 0;
+#endif
     ctx->h264_pic_type = pic_type;
     ctx->h264_serial_dumped = false;
     ESP_LOGI(TAG, "h264hw: ready %ux%u@%u %s gop=%u bitrate=%" PRIu32 " out=%" PRIu32,
@@ -2307,6 +2325,80 @@ static void IRAM_ATTR csi_release_consumed_buffer_from_isr(app_ctx_t *ctx, int8_
     portEXIT_CRITICAL_ISR(&s_csi_buffer_mux);
 }
 
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+static void h264_hw_apply_pointer_roi(app_ctx_t *ctx)
+{
+    if (!ctx || !ctx->h264_enc || ctx->h264_width == 0U || ctx->h264_height == 0U) {
+        return;
+    }
+    uint16_t norm_x = 0U;
+    uint16_t norm_y = 0U;
+    bool have_ptr = jetkvm_hid_input_get_last_pointer(&norm_x, &norm_y);
+    esp_h264_enc_param_hw_handle_t param = NULL;
+    if (!have_ptr) {
+        if (ctx->roi_active &&
+            esp_h264_enc_hw_get_param_hd(ctx->h264_enc, &param) == ESP_H264_ERR_OK) {
+            esp_h264_enc_roi_cfg_t off_cfg = {
+                .roi_mode = ESP_H264_ROI_MODE_DISABLE,
+                .none_roi_delta_qp = 0,
+            };
+            (void)esp_h264_enc_hw_cfg_roi(param, off_cfg);
+            ctx->roi_active = false;
+        }
+        return;
+    }
+
+    uint8_t mb_w = (uint8_t)((ctx->h264_width + 15U) >> 4);
+    uint8_t mb_h = (uint8_t)((ctx->h264_height + 15U) >> 4);
+    uint8_t len_x = mb_w < 20U ? mb_w : 20U;
+    uint8_t len_y = mb_h < 14U ? mb_h : 14U;
+    uint32_t px = ((uint32_t)norm_x * (uint32_t)(ctx->h264_width - 1U) + 16383U) / 32767U;
+    uint32_t py = ((uint32_t)norm_y * (uint32_t)(ctx->h264_height - 1U) + 16383U) / 32767U;
+    int rx = (int)(px >> 4) - (int)(len_x / 2U);
+    int ry = (int)(py >> 4) - (int)(len_y / 2U);
+    if (rx < 0) rx = 0;
+    if (rx + (int)len_x > (int)mb_w) rx = (int)mb_w - (int)len_x;
+    if (ry < 0) ry = 0;
+    if (ry + (int)len_y > (int)mb_h) ry = (int)mb_h - (int)len_y;
+
+    if (ctx->roi_active &&
+        ctx->roi_mb_x == (uint8_t)rx &&
+        ctx->roi_mb_y == (uint8_t)ry &&
+        ctx->roi_mb_w == len_x &&
+        ctx->roi_mb_h == len_y) {
+        return;
+    }
+
+    if (esp_h264_enc_hw_get_param_hd(ctx->h264_enc, &param) != ESP_H264_ERR_OK) {
+        return;
+    }
+    if (!ctx->roi_active) {
+        esp_h264_enc_roi_cfg_t cfg = {
+            .roi_mode = ESP_H264_ROI_MODE_DELTA_QP,
+            .none_roi_delta_qp = 1,
+        };
+        if (esp_h264_enc_hw_cfg_roi(param, cfg) != ESP_H264_ERR_OK) {
+            return;
+        }
+        ctx->roi_active = true;
+    }
+    esp_h264_enc_roi_reg_t reg = {
+        .x = (uint8_t)rx,
+        .y = (uint8_t)ry,
+        .len_x = len_x,
+        .len_y = len_y,
+        .qp = -6,
+        .reg_idx = 0U,
+    };
+    if (esp_h264_enc_hw_set_roi_region(param, reg) == ESP_H264_ERR_OK) {
+        ctx->roi_mb_x = (uint8_t)rx;
+        ctx->roi_mb_y = (uint8_t)ry;
+        ctx->roi_mb_w = len_x;
+        ctx->roi_mb_h = len_y;
+    }
+}
+#endif
+
 static void h264_pipeline_encode_one(app_ctx_t *ctx,
                                      uint8_t *raw_buffer,
                                      size_t raw_size,
@@ -2365,6 +2457,9 @@ static void h264_pipeline_encode_one(app_ctx_t *ctx,
     };
 
     h264_sync_idr_arm(ctx);
+#if CONFIG_JETKVM_EXP_POINTER_ROI_QP
+    h264_hw_apply_pointer_roi(ctx);
+#endif
     int64_t start_us = esp_timer_get_time();
     esp_h264_err_t hr = esp_h264_enc_process(ctx->h264_enc,
                                               &in_frame, &out_frame);
