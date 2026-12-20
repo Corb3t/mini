@@ -2924,6 +2924,47 @@ static void screenshot_release_capture(void *arg, int8_t buffer_index)
     csi_release_consumed_buffer((app_ctx_t *)arg, buffer_index);
 }
 
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+static void screenshot_sample_ring_state(void *arg, int8_t buffer_index,
+                                         jetkvm_video_diag_ring_sample_t *out)
+{
+    app_ctx_t *ctx = (app_ctx_t *)arg;
+    if (ctx == NULL || out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    portENTER_CRITICAL(&s_direct_h264_pipeline_mux);
+    portENTER_CRITICAL(&s_csi_buffer_mux);
+    out->capture_buffer_count = ctx->capture_buffer_count;
+    out->h264_encoding_index = ctx->direct_h264_encoding_index;
+    out->h264_ready_index = ctx->direct_h264_ready_index;
+    out->direct_h264_active = ctx->direct_h264_active;
+    out->preview_only_active = ctx->preview_only_active;
+    out->free_buffers = ctx->free_buffers;
+    out->inflight_buffers = ctx->inflight_buffers;
+    out->ready_buffers = ctx->ready_buffers;
+    out->locked_buffers = ctx->locked_buffers;
+    if (buffer_index >= 0 && (uint8_t)buffer_index < CSI_FRAME_BUFFER_COUNT) {
+        out->slot_sequence = ctx->capture_buffer_sequences[(uint8_t)buffer_index];
+        out->slot_received_size =
+            (uint32_t)ctx->capture_received_sizes[(uint8_t)buffer_index];
+        out->slot_eof_us =
+            ctx->capture_buffer_timestamps_us[(uint8_t)buffer_index];
+    }
+    out->csi_no_free_buffers = ctx->csi_no_free_buffers;
+    out->capture_frames = ctx->metrics.capture_frames;
+    out->encode_attempts = ctx->metrics.encode_attempts;
+    out->encode_frames = ctx->metrics.encode_frames;
+    out->encode_output_skips = ctx->metrics.encode_output_skips;
+    out->encode_failures = ctx->metrics.encode_failures;
+    out->encode_overflows = ctx->metrics.encode_overflows;
+    out->direct_ready_replaced = ctx->metrics.direct_ready_replaced;
+    out->direct_expired_drops = ctx->metrics.direct_expired_drops;
+    portEXIT_CRITICAL(&s_csi_buffer_mux);
+    portEXIT_CRITICAL(&s_direct_h264_pipeline_mux);
+}
+#endif
+
 FORCE_INLINE_ATTR bool screenshot_offer_capture(app_ctx_t *ctx,
                                                 int8_t buffer_index)
 {
@@ -2936,7 +2977,7 @@ FORCE_INLINE_ATTR bool screenshot_offer_capture(app_ctx_t *ctx,
     const size_t frame_bytes =
         (size_t)ctx->capture_width * ctx->capture_height * 3U / 2U;
     uint8_t *const slot = ctx->capture_buffers[(uint8_t)buffer_index];
-    const video_screenshot_frame_t frame = {
+    video_screenshot_frame_t frame = {
         .pixels = ctx->capture_buffers[(uint8_t)buffer_index],
         .width = ctx->capture_width,
         .height = ctx->capture_height,
@@ -2951,7 +2992,13 @@ FORCE_INLINE_ATTR bool screenshot_offer_capture(app_ctx_t *ctx,
         .scratch_in_buffer = !spare,
         .release = screenshot_release_capture,
         .release_arg = ctx,
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+        .sample_ring = screenshot_sample_ring_state,
+#endif
     };
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    screenshot_sample_ring_state(ctx, buffer_index, &frame.offer_ring);
+#endif
     return video_screenshot_offer(&frame);
 }
 

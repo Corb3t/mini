@@ -126,4 +126,8 @@ config WEBRTC_TRANSPORT_RECONNECT_DELAY_MS
     range 100 10000
     default 1000
 
+config JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    bool "Capture consecutive scaled screenshot buffers for diff diagnostics"
+    default n
+
 endmenu

@@ -65,6 +65,30 @@ static SemaphoreHandle_t s_frame_signal;
 static ppa_client_handle_t s_ppa;
 static jpeg_encoder_handle_t s_jpeg;
 
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+static struct {
+    uint8_t *buffers[2];
+    size_t capacity;
+    int8_t active_slot;
+    bool check_cache;
+    jetkvm_video_diag_pair_meta_t meta;
+} s_diag_pair = {
+    .active_slot = -1,
+};
+
+static void diag_pair_free_locked(void)
+{
+    for (size_t i = 0; i < 2U; i++) {
+        heap_caps_free(s_diag_pair.buffers[i]);
+        s_diag_pair.buffers[i] = NULL;
+    }
+    s_diag_pair.capacity = 0U;
+    s_diag_pair.active_slot = -1;
+    s_diag_pair.check_cache = false;
+    memset(&s_diag_pair.meta, 0, sizeof(s_diag_pair.meta));
+}
+#endif
+
 bool video_screenshot_offer(const video_screenshot_frame_t *frame)
 {
     __atomic_store_n(&s_last_frame_tick, xTaskGetTickCount(),
@@ -480,8 +504,61 @@ static jetkvm_video_screenshot_result_t screenshot_capture(
         }
     }
     uint32_t quality = 0;
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    const int8_t diag_slot = s_diag_pair.active_slot;
+    const bool diag_active = (diag_slot == 0 || diag_slot == 1) &&
+                             s_diag_pair.buffers[diag_slot] != NULL;
+    jetkvm_video_diag_probe_t *diag_probe =
+        diag_active ? &s_diag_pair.meta.probes[diag_slot] : NULL;
+    if (diag_probe != NULL) {
+        memset(diag_probe, 0, sizeof(*diag_probe));
+        diag_probe->buffer_index = frame.buffer_index;
+        diag_probe->scratch_in_buffer = frame.scratch_in_buffer;
+        diag_probe->heap_picture = heap_picture != NULL;
+        diag_probe->pixels_addr = (uintptr_t)frame.pixels;
+        diag_probe->scratch_addr = (uintptr_t)frame.scratch;
+        diag_probe->picture_addr = (uintptr_t)picture;
+        diag_probe->picture_alloc_bytes = picture_bytes;
+        diag_probe->wait_us = frame_us - wait_start_us;
+        diag_probe->at_offer = frame.offer_ring;
+        if (frame.sample_ring != NULL) {
+            frame.sample_ring(frame.release_arg, frame.buffer_index,
+                              &diag_probe->before_scale);
+        }
+        dma_cache_fastpath_stats_t fp_stats = {0};
+        if (dma_cache_fastpath_get_stats(frame.fastpath, &fp_stats) == ESP_OK) {
+            diag_probe->fastpath_state_before = (uint32_t)fp_stats.state;
+            diag_probe->fastpath_passthrough_before = fp_stats.passthrough_calls;
+            diag_probe->fastpath_overlap_before =
+                fp_stats.unexpected_overlap_calls;
+        }
+        dma_cache_fastpath_global_stats_t g_stats = {0};
+        dma_cache_fastpath_get_global_stats(&g_stats);
+        diag_probe->global_overlap_before = g_stats.unexpected_overlap_calls;
+    }
+    const int64_t scale_start_us = esp_timer_get_time();
+#endif
     const esp_err_t error = screenshot_scale(&frame, &plan, picture,
                                              picture_bytes);
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    if (diag_probe != NULL) {
+        diag_probe->scale_us = esp_timer_get_time() - scale_start_us;
+        if (frame.sample_ring != NULL) {
+            frame.sample_ring(frame.release_arg, frame.buffer_index,
+                              &diag_probe->after_scale);
+        }
+        dma_cache_fastpath_stats_t fp_stats = {0};
+        if (dma_cache_fastpath_get_stats(frame.fastpath, &fp_stats) == ESP_OK) {
+            diag_probe->fastpath_state_after = (uint32_t)fp_stats.state;
+            diag_probe->fastpath_passthrough_after = fp_stats.passthrough_calls;
+            diag_probe->fastpath_overlap_after =
+                fp_stats.unexpected_overlap_calls;
+        }
+        dma_cache_fastpath_global_stats_t g_stats = {0};
+        dma_cache_fastpath_get_global_stats(&g_stats);
+        diag_probe->global_overlap_after = g_stats.unexpected_overlap_calls;
+    }
+#endif
     /* At 1080p30 the capture ring has no buffer to spare: capture drops a
      * frame in each frame period in which the screenshot holds one. The
      * buffer goes back before the fingerprint and the JPEG encode unless
@@ -503,6 +580,47 @@ static jetkvm_video_screenshot_result_t screenshot_capture(
     } else {
         result = screenshot_finish(request, screenshot, &plan, picture,
                                    &quality);
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+        if (diag_probe != NULL && result == JETKVM_VIDEO_SCREENSHOT_OK) {
+            const size_t raw_bytes = (size_t)plan.encode_width *
+                                     plan.encode_height * 3U / 2U;
+            if (raw_bytes <= s_diag_pair.capacity) {
+                const int64_t copy_start_us = esp_timer_get_time();
+                memcpy(s_diag_pair.buffers[diag_slot], picture, raw_bytes);
+                diag_probe->copy_us = esp_timer_get_time() - copy_start_us;
+                diag_probe->fingerprint = screenshot->fingerprint;
+                if (s_diag_pair.check_cache) {
+                    (void)esp_cache_msync(picture, picture_bytes,
+                                          ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+                    diag_probe->uncached_fingerprint =
+                        video_screenshot_fingerprint(
+                            picture, plan.width, plan.height,
+                            plan.encode_width);
+                    diag_probe->uncached_checked = true;
+                }
+                diag_probe->valid = true;
+                if (diag_slot == 0) {
+                    s_diag_pair.meta.source_width = frame.width;
+                    s_diag_pair.meta.source_height = frame.height;
+                    s_diag_pair.meta.width = plan.width;
+                    s_diag_pair.meta.height = plan.height;
+                    s_diag_pair.meta.encode_width = plan.encode_width;
+                    s_diag_pair.meta.encode_height = plan.encode_height;
+                    s_diag_pair.meta.scale_eighths = plan.scale_eighths;
+                    s_diag_pair.meta.line_bytes =
+                        (size_t)plan.encode_width * 3U / 2U;
+                    s_diag_pair.meta.used_line_bytes =
+                        (size_t)plan.width * 3U / 2U;
+                    s_diag_pair.meta.active_bytes =
+                        s_diag_pair.meta.used_line_bytes * plan.height;
+                    s_diag_pair.meta.raw_buffer_bytes = raw_bytes;
+                    s_diag_pair.meta.added_psram_copy_bytes_per_probe =
+                        raw_bytes * 2U;
+                }
+            }
+        }
+        s_diag_pair.active_slot = -1;
+#endif
     }
     if (picture_in_buffer) {
         screenshot_return_frame(&frame);
@@ -578,6 +696,9 @@ bool jetkvm_video_screenshot_pause(uint32_t timeout_ms)
     if (xSemaphoreTake(s_call_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
         return false;
     }
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    diag_pair_free_locked();
+#endif
     xSemaphoreGive(s_call_mutex);
     return true;
 }
@@ -606,3 +727,176 @@ void jetkvm_video_screenshot_free(jetkvm_video_screenshot_t *screenshot)
     screenshot->jpeg = NULL;
     screenshot->jpeg_size = 0;
 }
+
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+esp_err_t jetkvm_video_diag_pair_prepare(void)
+{
+    screenshot_init();
+    xSemaphoreTake(s_call_mutex, portMAX_DELAY);
+    if (s_diag_pair.buffers[0] != NULL && s_diag_pair.buffers[1] != NULL) {
+        s_diag_pair.active_slot = -1;
+        memset(&s_diag_pair.meta, 0, sizeof(s_diag_pair.meta));
+        xSemaphoreGive(s_call_mutex);
+        return ESP_OK;
+    }
+    diag_pair_free_locked();
+    size_t alignment = 64U;
+    (void)esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &alignment);
+    if (alignment == 0U) {
+        alignment = 64U;
+    }
+    const size_t bytes = (VIDEO_SCREENSHOT_PICTURE_MAX_BYTES + alignment - 1U) &
+                         ~(alignment - 1U);
+    s_diag_pair.buffers[0] = heap_caps_aligned_alloc(alignment, bytes,
+                                                     MALLOC_CAP_SPIRAM);
+    s_diag_pair.buffers[1] = heap_caps_aligned_alloc(alignment, bytes,
+                                                     MALLOC_CAP_SPIRAM);
+    if (s_diag_pair.buffers[0] == NULL || s_diag_pair.buffers[1] == NULL) {
+        diag_pair_free_locked();
+        xSemaphoreGive(s_call_mutex);
+        return ESP_ERR_NO_MEM;
+    }
+    s_diag_pair.capacity = bytes;
+    xSemaphoreGive(s_call_mutex);
+    return ESP_OK;
+}
+
+void jetkvm_video_diag_pair_free(void)
+{
+    screenshot_init();
+    xSemaphoreTake(s_call_mutex, portMAX_DELAY);
+    diag_pair_free_locked();
+    xSemaphoreGive(s_call_mutex);
+}
+
+void jetkvm_video_diag_pair_begin_probe(uint8_t slot, bool check_cache)
+{
+    screenshot_init();
+    xSemaphoreTake(s_call_mutex, portMAX_DELAY);
+    if (slot < 2U && s_diag_pair.buffers[slot] != NULL) {
+        if (slot == 0U) {
+            memset(&s_diag_pair.meta, 0, sizeof(s_diag_pair.meta));
+        }
+        s_diag_pair.active_slot = (int8_t)slot;
+        s_diag_pair.check_cache = check_cache;
+    } else {
+        s_diag_pair.active_slot = -1;
+    }
+    xSemaphoreGive(s_call_mutex);
+}
+
+void jetkvm_video_diag_pair_finish_pair(void)
+{
+    screenshot_init();
+    xSemaphoreTake(s_call_mutex, portMAX_DELAY);
+    s_diag_pair.active_slot = -1;
+    jetkvm_video_diag_pair_meta_t *m = &s_diag_pair.meta;
+    if (!m->probes[0].valid || !m->probes[1].valid ||
+        s_diag_pair.buffers[0] == NULL || s_diag_pair.buffers[1] == NULL) {
+        m->valid = false;
+        xSemaphoreGive(s_call_mutex);
+        return;
+    }
+    m->fingerprint_matched =
+        m->probes[0].fingerprint == m->probes[1].fingerprint;
+    m->diff_bytes = 0U;
+    m->luma_diff_bytes = 0U;
+    m->chroma_diff_bytes = 0U;
+    m->u_diff_bytes = 0U;
+    m->v_diff_bytes = 0U;
+    m->max_abs_diff = 0U;
+    m->max_luma_abs_diff = 0U;
+    m->max_chroma_abs_diff = 0U;
+    m->sum_abs_diff = 0U;
+    m->diff_rows = 0U;
+    m->first_diff_row = -1;
+    m->last_diff_row = -1;
+    m->min_diff_x = -1;
+    m->max_diff_x = -1;
+
+    const uint8_t *b0 = s_diag_pair.buffers[0];
+    const uint8_t *b1 = s_diag_pair.buffers[1];
+    const size_t line = m->line_bytes;
+    const size_t used = m->used_line_bytes;
+    for (uint16_t row = 0U; row < m->height; row++) {
+        const uint8_t *r0 = b0 + (size_t)row * line;
+        const uint8_t *r1 = b1 + (size_t)row * line;
+        bool row_has_diff = false;
+        for (size_t at = 0U; at < used; at++) {
+            const uint8_t v0 = r0[at];
+            const uint8_t v1 = r1[at];
+            if (v0 == v1) {
+                continue;
+            }
+            const uint8_t d = v0 > v1 ? (uint8_t)(v0 - v1) : (uint8_t)(v1 - v0);
+            row_has_diff = true;
+            m->diff_bytes++;
+            m->sum_abs_diff += d;
+            if (d > m->max_abs_diff) {
+                m->max_abs_diff = d;
+            }
+            const size_t mod = at % 3U;
+            const int32_t px = (int32_t)((at / 3U) * 2U + (mod == 2U ? 1U : 0U));
+            if (m->min_diff_x < 0 || px < m->min_diff_x) {
+                m->min_diff_x = px;
+            }
+            const int32_t px_hi = mod == 0U ? px + 1 : px;
+            if (px_hi > m->max_diff_x) {
+                m->max_diff_x = px_hi;
+            }
+            if (mod == 0U) {
+                m->chroma_diff_bytes++;
+                if ((row & 1U) == 0U) {
+                    m->u_diff_bytes++;
+                } else {
+                    m->v_diff_bytes++;
+                }
+                if (d > m->max_chroma_abs_diff) {
+                    m->max_chroma_abs_diff = d;
+                }
+            } else {
+                m->luma_diff_bytes++;
+                if (d > m->max_luma_abs_diff) {
+                    m->max_luma_abs_diff = d;
+                }
+            }
+        }
+        if (row_has_diff) {
+            m->diff_rows++;
+            if (m->first_diff_row < 0) {
+                m->first_diff_row = (int32_t)row;
+            }
+            m->last_diff_row = (int32_t)row;
+        }
+    }
+    m->valid = true;
+    xSemaphoreGive(s_call_mutex);
+}
+
+bool jetkvm_video_diag_pair_get_meta(jetkvm_video_diag_pair_meta_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    screenshot_init();
+    xSemaphoreTake(s_call_mutex, portMAX_DELAY);
+    *out = s_diag_pair.meta;
+    const bool ok = s_diag_pair.meta.valid;
+    xSemaphoreGive(s_call_mutex);
+    return ok;
+}
+
+const uint8_t *jetkvm_video_diag_pair_get_buffer(uint8_t slot,
+                                                 size_t *out_bytes)
+{
+    if (slot >= 2U || out_bytes == NULL) {
+        return NULL;
+    }
+    *out_bytes = 0U;
+    if (!s_diag_pair.meta.valid || s_diag_pair.buffers[slot] == NULL) {
+        return NULL;
+    }
+    *out_bytes = s_diag_pair.meta.raw_buffer_bytes;
+    return s_diag_pair.buffers[slot];
+}
+#endif

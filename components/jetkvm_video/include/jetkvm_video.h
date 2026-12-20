@@ -7,6 +7,11 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#if defined(__has_include)
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#endif
 #include "webrtc_transport.h"
 
 #ifdef __cplusplus
@@ -209,6 +214,99 @@ typedef jetkvm_video_screenshot_result_t (*jetkvm_video_guest_screenshot_t)(
     const jetkvm_video_screenshot_request_t *request,
     jetkvm_video_screenshot_t *screenshot);
 void jetkvm_video_set_guest_screenshot(jetkvm_video_guest_screenshot_t provider);
+
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+typedef struct {
+    uint8_t capture_buffer_count;
+    int8_t h264_encoding_index;
+    int8_t h264_ready_index;
+    bool direct_h264_active;
+    bool preview_only_active;
+    uint32_t free_buffers;
+    uint32_t inflight_buffers;
+    uint32_t ready_buffers;
+    uint32_t locked_buffers;
+    uint32_t slot_sequence;
+    uint32_t slot_received_size;
+    int64_t slot_eof_us;
+    uint32_t csi_no_free_buffers;
+    uint32_t capture_frames;
+    uint32_t encode_attempts;
+    uint32_t encode_frames;
+    uint32_t encode_output_skips;
+    uint32_t encode_failures;
+    uint32_t encode_overflows;
+    uint32_t direct_ready_replaced;
+    uint32_t direct_expired_drops;
+} jetkvm_video_diag_ring_sample_t;
+
+typedef struct {
+    bool valid;
+    int8_t buffer_index;
+    bool scratch_in_buffer;
+    bool heap_picture;
+    uintptr_t pixels_addr;
+    uintptr_t scratch_addr;
+    uintptr_t picture_addr;
+    size_t picture_alloc_bytes;
+    uint32_t fingerprint;
+    uint32_t uncached_fingerprint;
+    bool uncached_checked;
+    int64_t wait_us;
+    int64_t scale_us;
+    int64_t copy_us;
+    uint32_t fastpath_state_before;
+    uint32_t fastpath_state_after;
+    uint64_t fastpath_passthrough_before;
+    uint64_t fastpath_passthrough_after;
+    uint64_t fastpath_overlap_before;
+    uint64_t fastpath_overlap_after;
+    uint64_t global_overlap_before;
+    uint64_t global_overlap_after;
+    jetkvm_video_diag_ring_sample_t at_offer;
+    jetkvm_video_diag_ring_sample_t before_scale;
+    jetkvm_video_diag_ring_sample_t after_scale;
+} jetkvm_video_diag_probe_t;
+
+typedef struct {
+    bool valid;
+    uint16_t source_width;
+    uint16_t source_height;
+    uint16_t width;
+    uint16_t height;
+    uint16_t encode_width;
+    uint16_t encode_height;
+    uint8_t scale_eighths;
+    size_t line_bytes;
+    size_t used_line_bytes;
+    size_t active_bytes;
+    size_t raw_buffer_bytes;
+    size_t added_psram_copy_bytes_per_probe;
+    bool fingerprint_matched;
+    uint32_t diff_bytes;
+    uint32_t luma_diff_bytes;
+    uint32_t chroma_diff_bytes;
+    uint32_t u_diff_bytes;
+    uint32_t v_diff_bytes;
+    uint8_t max_abs_diff;
+    uint8_t max_luma_abs_diff;
+    uint8_t max_chroma_abs_diff;
+    uint64_t sum_abs_diff;
+    uint16_t diff_rows;
+    int32_t first_diff_row;
+    int32_t last_diff_row;
+    int32_t min_diff_x;
+    int32_t max_diff_x;
+    jetkvm_video_diag_probe_t probes[2];
+} jetkvm_video_diag_pair_meta_t;
+
+esp_err_t jetkvm_video_diag_pair_prepare(void);
+void jetkvm_video_diag_pair_free(void);
+void jetkvm_video_diag_pair_begin_probe(uint8_t slot, bool check_cache);
+void jetkvm_video_diag_pair_finish_pair(void);
+bool jetkvm_video_diag_pair_get_meta(jetkvm_video_diag_pair_meta_t *out);
+const uint8_t *jetkvm_video_diag_pair_get_buffer(uint8_t slot, size_t *out_bytes);
+#endif
 
 #ifdef __cplusplus
 }

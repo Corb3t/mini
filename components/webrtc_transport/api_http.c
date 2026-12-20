@@ -5,6 +5,7 @@
 
 #include "api_server.h"
 
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,10 @@ typedef struct {
     bool has_region;
     bool bad_query;
     char region[48];
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    char diag[16];
+    bool diag_check_cache;
+#endif
 } api_job_t;
 
 static const char *TAG = "api";
@@ -526,8 +531,321 @@ static void run_rpc(const api_job_t *job, api_call_t *call)
     cJSON_Delete(request);
 }
 
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+static cJSON *diag_ring_json(const jetkvm_video_diag_ring_sample_t *s)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (!o) {
+        return NULL;
+    }
+    cJSON_AddNumberToObject(o, "captureBufferCount", s->capture_buffer_count);
+    cJSON_AddNumberToObject(o, "h264EncodingIndex", s->h264_encoding_index);
+    cJSON_AddNumberToObject(o, "h264ReadyIndex", s->h264_ready_index);
+    cJSON_AddBoolToObject(o, "directH264Active", s->direct_h264_active);
+    cJSON_AddBoolToObject(o, "previewOnlyActive", s->preview_only_active);
+    cJSON_AddNumberToObject(o, "freeBuffers", s->free_buffers);
+    cJSON_AddNumberToObject(o, "inflightBuffers", s->inflight_buffers);
+    cJSON_AddNumberToObject(o, "readyBuffers", s->ready_buffers);
+    cJSON_AddNumberToObject(o, "lockedBuffers", s->locked_buffers);
+    cJSON_AddNumberToObject(o, "slotSequence", s->slot_sequence);
+    cJSON_AddNumberToObject(o, "slotReceivedSize", s->slot_received_size);
+    cJSON_AddNumberToObject(o, "slotEofUs", (double)s->slot_eof_us);
+    cJSON_AddNumberToObject(o, "csiNoFreeBuffers", s->csi_no_free_buffers);
+    cJSON_AddNumberToObject(o, "captureFrames", s->capture_frames);
+    cJSON_AddNumberToObject(o, "encodeAttempts", s->encode_attempts);
+    cJSON_AddNumberToObject(o, "encodeFrames", s->encode_frames);
+    cJSON_AddNumberToObject(o, "encodeOutputSkips", s->encode_output_skips);
+    cJSON_AddNumberToObject(o, "encodeFailures", s->encode_failures);
+    cJSON_AddNumberToObject(o, "encodeOverflows", s->encode_overflows);
+    cJSON_AddNumberToObject(o, "directReadyReplaced", s->direct_ready_replaced);
+    cJSON_AddNumberToObject(o, "directExpiredDrops", s->direct_expired_drops);
+    return o;
+}
+
+static cJSON *diag_probe_json(const jetkvm_video_diag_probe_t *p)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (!o) {
+        return NULL;
+    }
+    char addr_buf[20];
+    cJSON_AddBoolToObject(o, "valid", p->valid);
+    cJSON_AddNumberToObject(o, "bufferIndex", p->buffer_index);
+    cJSON_AddBoolToObject(o, "scratchInBuffer", p->scratch_in_buffer);
+    cJSON_AddBoolToObject(o, "heapPicture", p->heap_picture);
+    snprintf(addr_buf, sizeof(addr_buf), "0x%08" PRIxPTR, p->pixels_addr);
+    cJSON_AddStringToObject(o, "pixelsAddr", addr_buf);
+    snprintf(addr_buf, sizeof(addr_buf), "0x%08" PRIxPTR, p->scratch_addr);
+    cJSON_AddStringToObject(o, "scratchAddr", addr_buf);
+    snprintf(addr_buf, sizeof(addr_buf), "0x%08" PRIxPTR, p->picture_addr);
+    cJSON_AddStringToObject(o, "pictureAddr", addr_buf);
+    cJSON_AddNumberToObject(o, "pictureAllocBytes", (double)p->picture_alloc_bytes);
+    cJSON_AddNumberToObject(o, "fingerprint", p->fingerprint);
+    cJSON_AddBoolToObject(o, "uncachedChecked", p->uncached_checked);
+    cJSON_AddNumberToObject(o, "uncachedFingerprint", p->uncached_fingerprint);
+    cJSON_AddNumberToObject(o, "waitUs", (double)p->wait_us);
+    cJSON_AddNumberToObject(o, "scaleUs", (double)p->scale_us);
+    cJSON_AddNumberToObject(o, "copyUs", (double)p->copy_us);
+    cJSON_AddNumberToObject(o, "fastpathStateBefore", p->fastpath_state_before);
+    cJSON_AddNumberToObject(o, "fastpathStateAfter", p->fastpath_state_after);
+    cJSON_AddNumberToObject(o, "fastpathPassthroughBefore",
+                            (double)p->fastpath_passthrough_before);
+    cJSON_AddNumberToObject(o, "fastpathPassthroughAfter",
+                            (double)p->fastpath_passthrough_after);
+    cJSON_AddNumberToObject(o, "fastpathOverlapBefore",
+                            (double)p->fastpath_overlap_before);
+    cJSON_AddNumberToObject(o, "fastpathOverlapAfter",
+                            (double)p->fastpath_overlap_after);
+    cJSON_AddNumberToObject(o, "globalOverlapBefore",
+                            (double)p->global_overlap_before);
+    cJSON_AddNumberToObject(o, "globalOverlapAfter",
+                            (double)p->global_overlap_after);
+    cJSON_AddItemToObject(o, "atOffer", diag_ring_json(&p->at_offer));
+    cJSON_AddItemToObject(o, "beforeScale", diag_ring_json(&p->before_scale));
+    cJSON_AddItemToObject(o, "afterScale", diag_ring_json(&p->after_scale));
+    return o;
+}
+
+static void send_diag_meta_json(httpd_req_t *req, api_call_t *call,
+                                const jetkvm_video_diag_pair_meta_t *m)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        jetkvm_api_error_t err = make_error(500, -32603, "No memory for JSON");
+        api_send_error(req, NULL, &err, call);
+        return;
+    }
+    cJSON_AddBoolToObject(root, "valid", m->valid);
+    cJSON_AddNumberToObject(root, "sourceWidth", m->source_width);
+    cJSON_AddNumberToObject(root, "sourceHeight", m->source_height);
+    cJSON_AddNumberToObject(root, "width", m->width);
+    cJSON_AddNumberToObject(root, "height", m->height);
+    cJSON_AddNumberToObject(root, "encodeWidth", m->encode_width);
+    cJSON_AddNumberToObject(root, "encodeHeight", m->encode_height);
+    cJSON_AddNumberToObject(root, "scaleEighths", m->scale_eighths);
+    cJSON_AddNumberToObject(root, "lineBytes", (double)m->line_bytes);
+    cJSON_AddNumberToObject(root, "usedLineBytes", (double)m->used_line_bytes);
+    cJSON_AddNumberToObject(root, "activeBytes", (double)m->active_bytes);
+    cJSON_AddNumberToObject(root, "rawBufferBytes", (double)m->raw_buffer_bytes);
+    cJSON_AddNumberToObject(root, "addedPsramCopyBytesPerProbe",
+                            (double)m->added_psram_copy_bytes_per_probe);
+    cJSON_AddBoolToObject(root, "fingerprintMatched", m->fingerprint_matched);
+    cJSON_AddNumberToObject(root, "diffBytes", m->diff_bytes);
+    cJSON_AddNumberToObject(root, "lumaDiffBytes", m->luma_diff_bytes);
+    cJSON_AddNumberToObject(root, "chromaDiffBytes", m->chroma_diff_bytes);
+    cJSON_AddNumberToObject(root, "uDiffBytes", m->u_diff_bytes);
+    cJSON_AddNumberToObject(root, "vDiffBytes", m->v_diff_bytes);
+    cJSON_AddNumberToObject(root, "maxAbsDiff", m->max_abs_diff);
+    cJSON_AddNumberToObject(root, "maxLumaAbsDiff", m->max_luma_abs_diff);
+    cJSON_AddNumberToObject(root, "maxChromaAbsDiff", m->max_chroma_abs_diff);
+    cJSON_AddNumberToObject(root, "sumAbsDiff", (double)m->sum_abs_diff);
+    cJSON_AddNumberToObject(root, "diffRows", m->diff_rows);
+    cJSON_AddNumberToObject(root, "firstDiffRow", m->first_diff_row);
+    cJSON_AddNumberToObject(root, "lastDiffRow", m->last_diff_row);
+    cJSON_AddNumberToObject(root, "minDiffX", m->min_diff_x);
+    cJSON_AddNumberToObject(root, "maxDiffX", m->max_diff_x);
+    cJSON_AddItemToObject(root, "probe0", diag_probe_json(&m->probes[0]));
+    cJSON_AddItemToObject(root, "probe1", diag_probe_json(&m->probes[1]));
+    api_send_json(req, 200, root, call);
+}
+
+static void run_screenshot_diag(const api_job_t *job, api_call_t *call)
+{
+    jetkvm_api_error_t error;
+    if (strcmp(job->diag, "free") == 0) {
+        jetkvm_video_diag_pair_free();
+        cJSON *root = cJSON_CreateObject();
+        if (root) {
+            cJSON_AddBoolToObject(root, "freed", true);
+        }
+        api_send_json(job->req, 200, root, call);
+        return;
+    }
+    if (strcmp(job->diag, "capture") == 0) {
+        if (jetkvm_video_diag_pair_prepare() != ESP_OK) {
+            error = make_error(503, -32603, "No PSRAM for diagnostic buffers");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        jetkvm_video_screenshot_request_t probe = {
+            .fingerprint_only = true,
+            .settle_ms = 1200U,
+        };
+        jetkvm_video_screenshot_t s0 = {0};
+        jetkvm_video_screenshot_t s1 = {0};
+        jetkvm_video_diag_pair_begin_probe(0U, job->diag_check_cache);
+        const char *r0 = api_screenshot(&probe, &s0);
+        jetkvm_video_screenshot_free(&s0);
+        if (r0 != NULL) {
+            error = make_error(503, -32603, "probe0: %s", r0);
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        api_delay_ms(80U);
+        jetkvm_video_diag_pair_begin_probe(1U, job->diag_check_cache);
+        const char *r1 = api_screenshot(&probe, &s1);
+        jetkvm_video_screenshot_free(&s1);
+        if (r1 != NULL) {
+            error = make_error(503, -32603, "probe1: %s", r1);
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        jetkvm_video_diag_pair_finish_pair();
+        jetkvm_video_diag_pair_meta_t meta = {0};
+        if (!jetkvm_video_diag_pair_get_meta(&meta)) {
+            error = make_error(500, -32603, "Diagnostic pair incomplete");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        send_diag_meta_json(job->req, call, &meta);
+        return;
+    }
+    if (strcmp(job->diag, "meta") == 0) {
+        jetkvm_video_diag_pair_meta_t meta = {0};
+        if (!jetkvm_video_diag_pair_get_meta(&meta)) {
+            error = make_error(404, -32602, "No captured diagnostic pair");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        send_diag_meta_json(job->req, call, &meta);
+        return;
+    }
+    if (strcmp(job->diag, "buf0") == 0 || strcmp(job->diag, "buf1") == 0) {
+        const uint8_t slot = job->diag[3] == '1' ? 1U : 0U;
+        size_t total = 0U;
+        const uint8_t *buf = jetkvm_video_diag_pair_get_buffer(slot, &total);
+        if (buf == NULL || total == 0U) {
+            error = make_error(404, -32602, "No captured diagnostic buffer");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        httpd_resp_set_type(job->req, "application/octet-stream");
+        httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+        size_t off = 0U;
+        while (off < total) {
+            size_t chunk = total - off;
+            if (chunk > 16384U) {
+                chunk = 16384U;
+            }
+            if (httpd_resp_send_chunk(job->req, (const char *)(buf + off),
+                                      (ssize_t)chunk) != ESP_OK) {
+                return;
+            }
+            off += chunk;
+        }
+        (void)httpd_resp_send_chunk(job->req, NULL, 0);
+        return;
+    }
+    if (strcmp(job->diag, "diff") == 0) {
+        size_t total0 = 0U;
+        size_t total1 = 0U;
+        const uint8_t *b0 = jetkvm_video_diag_pair_get_buffer(0U, &total0);
+        const uint8_t *b1 = jetkvm_video_diag_pair_get_buffer(1U, &total1);
+        if (b0 == NULL || b1 == NULL || total0 == 0U || total0 != total1) {
+            error = make_error(404, -32602, "No captured diagnostic pair");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        uint8_t *scratch = jetkvm_memory_policy_control_alloc(4096U);
+        if (scratch == NULL) {
+            error = make_error(503, -32603, "No memory for diff chunk");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        httpd_resp_set_type(job->req, "application/octet-stream");
+        httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+        size_t off = 0U;
+        while (off < total0) {
+            size_t chunk = total0 - off;
+            if (chunk > 4096U) {
+                chunk = 4096U;
+            }
+            for (size_t i = 0U; i < chunk; i++) {
+                const uint8_t v0 = b0[off + i];
+                const uint8_t v1 = b1[off + i];
+                scratch[i] = v0 > v1 ? (uint8_t)(v0 - v1) : (uint8_t)(v1 - v0);
+            }
+            if (httpd_resp_send_chunk(job->req, (const char *)scratch,
+                                      (ssize_t)chunk) != ESP_OK) {
+                jetkvm_memory_policy_control_free(scratch);
+                return;
+            }
+            off += chunk;
+        }
+        jetkvm_memory_policy_control_free(scratch);
+        (void)httpd_resp_send_chunk(job->req, NULL, 0);
+        return;
+    }
+    if (strcmp(job->diag, "sparse") == 0) {
+        jetkvm_video_diag_pair_meta_t meta = {0};
+        size_t total0 = 0U;
+        size_t total1 = 0U;
+        const uint8_t *b0 = jetkvm_video_diag_pair_get_buffer(0U, &total0);
+        const uint8_t *b1 = jetkvm_video_diag_pair_get_buffer(1U, &total1);
+        if (!jetkvm_video_diag_pair_get_meta(&meta) ||
+            b0 == NULL || b1 == NULL || total0 == 0U || total0 != total1) {
+            error = make_error(404, -32602, "No captured diagnostic pair");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        uint8_t *scratch = jetkvm_memory_policy_control_alloc(4092U);
+        if (scratch == NULL) {
+            error = make_error(503, -32603, "No memory for sparse chunk");
+            api_send_error(job->req, NULL, &error, call);
+            return;
+        }
+        httpd_resp_set_type(job->req, "application/octet-stream");
+        httpd_resp_set_hdr(job->req, "Cache-Control", "no-store");
+        size_t fill = 0U;
+        for (uint16_t row = 0U; row < meta.height; row++) {
+            const size_t row_off = (size_t)row * meta.line_bytes;
+            for (size_t at = 0U; at < meta.used_line_bytes; at++) {
+                const uint8_t v0 = b0[row_off + at];
+                const uint8_t v1 = b1[row_off + at];
+                if (v0 == v1) {
+                    continue;
+                }
+                const uint32_t idx = (uint32_t)(row_off + at);
+                scratch[fill + 0U] = (uint8_t)(idx & 0xffU);
+                scratch[fill + 1U] = (uint8_t)((idx >> 8) & 0xffU);
+                scratch[fill + 2U] = (uint8_t)((idx >> 16) & 0xffU);
+                scratch[fill + 3U] = (uint8_t)((idx >> 24) & 0xffU);
+                scratch[fill + 4U] = v0;
+                scratch[fill + 5U] = v1;
+                fill += 6U;
+                if (fill == 4092U) {
+                    if (httpd_resp_send_chunk(job->req, (const char *)scratch,
+                                              (ssize_t)fill) != ESP_OK) {
+                        jetkvm_memory_policy_control_free(scratch);
+                        return;
+                    }
+                    fill = 0U;
+                }
+            }
+        }
+        if (fill > 0U &&
+            httpd_resp_send_chunk(job->req, (const char *)scratch,
+                                  (ssize_t)fill) != ESP_OK) {
+            jetkvm_memory_policy_control_free(scratch);
+            return;
+        }
+        jetkvm_memory_policy_control_free(scratch);
+        (void)httpd_resp_send_chunk(job->req, NULL, 0);
+        return;
+    }
+    error = make_error(400, -32602, "Unknown diag mode");
+    api_send_error(job->req, NULL, &error, call);
+}
+#endif
+
 static void run_screenshot(const api_job_t *job, api_call_t *call)
 {
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    if (!job->bad_query && job->diag[0] != '\0') {
+        run_screenshot_diag(job, call);
+        return;
+    }
+#endif
     jetkvm_video_screenshot_request_t request = { 0 };
     jetkvm_video_screenshot_t screenshot = { 0 };
     jetkvm_api_error_t error;
@@ -798,6 +1116,19 @@ static esp_err_t api_handler(httpd_req_t *req)
             job->bad_query = found == ESP_ERR_HTTPD_RESULT_TRUNC;
             job->has_region = found == ESP_OK && job->region[0] != '\0';
             percent_decode(job->region);
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+            esp_err_t diag_found = httpd_query_key_value(
+                query, "diag", job->diag, sizeof(job->diag));
+            if (diag_found == ESP_ERR_HTTPD_RESULT_TRUNC) {
+                job->bad_query = true;
+            }
+            char cc[8] = {0};
+            if (httpd_query_key_value(query, "check_cache", cc, sizeof(cc)) ==
+                    ESP_OK &&
+                strcmp(cc, "1") == 0) {
+                job->diag_check_cache = true;
+            }
+#endif
         }
     } else if (req->content_len == 0 || req->content_len > API_BODY_MAX) {
         error = make_error(

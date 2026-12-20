@@ -6,6 +6,7 @@
 
 #include "dma_cache_fastpath.h"
 #include "esp_err.h"
+#include "jetkvm_video.h"
 
 /* A completed capture buffer whose LOCKED bit the screenshot owns. It holds
  * the buffer for one PPA pass, and for the JPEG encode when the picture is
@@ -27,6 +28,11 @@ typedef struct {
     bool scratch_in_buffer;
     void (*release)(void *arg, int8_t buffer_index);
     void *release_arg;
+#if CONFIG_JETKVM_DIAG_SCREENSHOT_PAIR_DIFF
+    jetkvm_video_diag_ring_sample_t offer_ring;
+    void (*sample_ring)(void *arg, int8_t buffer_index,
+                        jetkvm_video_diag_ring_sample_t *out);
+#endif
 } video_screenshot_frame_t;
 
 /* Per-frame path of the encode task. True when a waiting screenshot took
