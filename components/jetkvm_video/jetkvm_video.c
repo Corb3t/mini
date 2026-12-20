@@ -66,6 +66,9 @@
 #include "hdmi_bridge_fault.h"
 #include "hdmi_health.h"
 #include "webrtc_transport.h"
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+#include "jetkvm_hid_input.h"
+#endif
 
 #define TC_CSI_YUV422_DATA_TYPE    0x1e
 #define TC_CSI_USE_RAW_DATA_TYPE   0
@@ -522,6 +525,90 @@ static void h264_sync_idr_production_complete(app_ctx_t *ctx, bool success);
 static void video_metrics_begin_mode(app_ctx_t *ctx, uint16_t width, uint16_t height, uint16_t fps);
 static void video_metrics_maybe_log(app_ctx_t *ctx);
 static void direct_h264_pipeline_activate(app_ctx_t *ctx);
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+static portMUX_TYPE s_input_gate_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct {
+    int64_t last_dispatched_ts_us;
+    uint32_t p_min_bytes;
+    uint16_t floor_run;
+} s_input_gate = {
+    .p_min_bytes = UINT32_MAX,
+};
+
+static void input_gated_fps_reset(void)
+{
+    portENTER_CRITICAL(&s_input_gate_mux);
+    s_input_gate.last_dispatched_ts_us = 0;
+    s_input_gate.p_min_bytes = UINT32_MAX;
+    s_input_gate.floor_run = 0U;
+    portEXIT_CRITICAL(&s_input_gate_mux);
+}
+
+static void input_gated_fps_on_hid_wake(void *arg)
+{
+    app_ctx_t *c = (app_ctx_t *)arg;
+    if (c != NULL && c->direct_h264_encode_task != NULL) {
+        xTaskNotifyGive(c->direct_h264_encode_task);
+    }
+}
+
+static void input_gated_fps_on_encoded(uint16_t width, uint16_t height,
+                                       bool keyframe, bool sync_idr,
+                                       uint32_t coded_bytes,
+                                       int64_t capture_ts_us)
+{
+    const uint32_t mb_count =
+        ((uint32_t)(width + 15U) / 16U) * ((uint32_t)(height + 15U) / 16U);
+    const uint32_t max_floor_bytes = 64U + mb_count / 8U;
+    portENTER_CRITICAL(&s_input_gate_mux);
+    s_input_gate.last_dispatched_ts_us = capture_ts_us;
+    if (sync_idr) {
+        s_input_gate.floor_run = 0U;
+    } else if (!keyframe && coded_bytes > 0U) {
+        if (coded_bytes < s_input_gate.p_min_bytes) {
+            s_input_gate.p_min_bytes = coded_bytes;
+        }
+        const uint32_t p_min = s_input_gate.p_min_bytes;
+        const uint32_t threshold = p_min + 48U + p_min / 8U;
+        if (p_min <= max_floor_bytes && coded_bytes <= threshold) {
+            if (s_input_gate.floor_run < UINT16_MAX) {
+                s_input_gate.floor_run++;
+            }
+        } else {
+            s_input_gate.floor_run = 0U;
+        }
+    }
+    portEXIT_CRITICAL(&s_input_gate_mux);
+}
+
+static bool input_gated_fps_should_skip(app_ctx_t *ctx, int64_t frame_ts_us)
+{
+    h264_sync_idr_arm(ctx);
+    if (ctx->h264_sync_idr_generation != 0U) {
+        return false;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t last_hid_us = jetkvm_hid_input_last_activity_us();
+    if (last_hid_us > 0 && now_us - last_hid_us < 1000000LL) {
+        return false;
+    }
+    const uint16_t fps = ctx->h264_fps ? ctx->h264_fps : 30U;
+    uint16_t min_run = fps / 2U;
+    if (min_run < 8U) {
+        min_run = 8U;
+    }
+    bool skip = false;
+    portENTER_CRITICAL(&s_input_gate_mux);
+    if (s_input_gate.floor_run >= min_run &&
+        s_input_gate.last_dispatched_ts_us > 0 &&
+        frame_ts_us > s_input_gate.last_dispatched_ts_us &&
+        frame_ts_us - s_input_gate.last_dispatched_ts_us < 330000LL) {
+        skip = true;
+    }
+    portEXIT_CRITICAL(&s_input_gate_mux);
+    return skip;
+}
+#endif
 static void direct_h264_pipeline_deactivate(app_ctx_t *ctx);
 static esp_err_t direct_h264_pipeline_drain(app_ctx_t *ctx, uint32_t timeout_ms);
 static esp_err_t direct_h264_pipeline_submit(app_ctx_t *ctx,
@@ -2492,6 +2579,11 @@ static void h264_pipeline_encode_one(app_ctx_t *ctx,
     if (!sink_accepted) {
         goto cancel_output;
     }
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    input_gated_fps_on_encoded(ctx->h264_width, ctx->h264_height, keyframe,
+                               meta.sync_idr_generation != 0U,
+                               out_frame.length, capture_timestamp_us);
+#endif
     h264_sync_idr_production_complete(ctx, keyframe && sink_accepted);
     return;
 
@@ -2541,6 +2633,9 @@ static void direct_h264_pipeline_activate(app_ctx_t *ctx)
     }
     ctx->direct_h264_ready_index = DIRECT_H264_INVALID_INDEX;
     ctx->direct_h264_encoding_index = DIRECT_H264_INVALID_INDEX;
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    input_gated_fps_reset();
+#endif
     for (size_t i = 0; i < CSI_FRAME_BUFFER_COUNT; i++) {
         ctx->direct_h264_slots[i].generation = ctx->direct_h264_generation;
         ctx->direct_h264_slots[i].capture_sequence = 0;
@@ -3011,6 +3106,37 @@ static void direct_h264_pipeline_encode_task(void *arg)
             bool overlap_job = job.overlap_candidate &&
                                job.csi_dma_start_timestamp_us > 0 &&
                                !job.cancelled;
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+            int64_t gate_ts_us = overlap_job ?
+                job.csi_dma_start_timestamp_us :
+                job.csi_dma_eof_timestamp_us;
+            if (input_gated_fps_should_skip(ctx, gate_ts_us)) {
+                bool release_completed = false;
+                bool another_ready = false;
+                portENTER_CRITICAL(&s_direct_h264_pipeline_mux);
+                direct_h264_slot_t *slot =
+                    &ctx->direct_h264_slots[(uint8_t)buffer_index];
+                if (slot->generation == job.generation &&
+                    ctx->direct_h264_encoding_index == buffer_index) {
+                    slot->cancelled = true;
+                    release_completed = slot->capture_complete;
+                    ctx->direct_h264_encoding_index =
+                        DIRECT_H264_INVALID_INDEX;
+                }
+                another_ready = ctx->direct_h264_active &&
+                                ctx->direct_h264_ready_index >= 0;
+                portEXIT_CRITICAL(&s_direct_h264_pipeline_mux);
+                if (release_completed &&
+                    (overlap_job ||
+                     !screenshot_offer_capture(ctx, buffer_index))) {
+                    csi_release_consumed_buffer(ctx, buffer_index);
+                }
+                if (!another_ready) {
+                    break;
+                }
+                continue;
+            }
+#endif
             if (overlap_job && !job.capture_complete) {
                 int64_t start_deadline_us =
                     job.csi_dma_start_timestamp_us +
@@ -5215,6 +5341,10 @@ static void hdmi_capture_task(void *arg)
         &ctx, tskIDLE_PRIORITY + 7, &ctx.direct_h264_encode_task,
         VIDEO_MEDIA_CORE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(direct_encode_task_created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    jetkvm_hid_input_set_activity_wake_handler(input_gated_fps_on_hid_wake,
+                                               &ctx);
+#endif
     ESP_LOGI(TAG, "csi_cm: direct hardware YUV422 -> O_UYY_E_VYY ready");
 
     ESP_LOGI(TAG, "init:gpio");

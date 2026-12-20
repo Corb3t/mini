@@ -126,4 +126,8 @@ config WEBRTC_TRANSPORT_RECONNECT_DELAY_MS
     range 100 10000
     default 1000
 
+config JETKVM_EXP_INPUT_GATED_FPS
+    bool "Input-gated low frame rate when P-frames are at floor"
+    default n
+
 endmenu

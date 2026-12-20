@@ -9,6 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "esp_err.h"
 #include "jetkvm_control.h"
 #include "jetkvm_keyboard_layout.h"
@@ -298,6 +301,13 @@ void jetkvm_hid_input_set_keyboard_layout(
 
 /** Monotonic timestamp of the last successfully delivered user/HID report. */
 int64_t jetkvm_hid_input_last_user_input_us(void);
+
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+typedef void (*jetkvm_hid_activity_wake_fn)(void *ctx);
+void jetkvm_hid_input_set_activity_wake_handler(
+    jetkvm_hid_activity_wake_fn handler, void *ctx);
+int64_t jetkvm_hid_input_last_activity_us(void);
+#endif
 
 /* Upstream attemptHidWriteRecovery: after three consecutive keyboard report
  * timeouts while the gadget is configured, the owner reconnects the gadget,

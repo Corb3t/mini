@@ -567,6 +567,28 @@ static void note_keyboard_write_result(int type, esp_err_t error)
     }
 }
 
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+static jetkvm_hid_activity_wake_fn s_activity_wake_fn;
+static void *s_activity_wake_ctx;
+static int64_t s_last_activity_us;
+
+static void note_hid_activity_now(int64_t now_us)
+{
+    jetkvm_hid_activity_wake_fn fn = NULL;
+    void *ctx = NULL;
+    portENTER_CRITICAL(&s_state_lock);
+    if (now_us > s_last_activity_us) {
+        s_last_activity_us = now_us;
+    }
+    fn = s_activity_wake_fn;
+    ctx = s_activity_wake_ctx;
+    portEXIT_CRITICAL(&s_state_lock);
+    if (fn != NULL) {
+        fn(ctx);
+    }
+}
+#endif
+
 static void record_user_input_now(void)
 {
     int64_t now_us = esp_timer_get_time();
@@ -1205,6 +1227,9 @@ static bool process_macro_due(macro_runtime_t *runtime,
         return execute_release_all(releases, keepalive);
     }
     record_user_input_now();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(esp_timer_get_time());
+#endif
     note_keyboard_changed();
 
     clear_automatic_releases(releases, keepalive);
@@ -1302,6 +1327,11 @@ static void process_command(const input_command_t *command,
     count_processed(command->type);
     if (error == ESP_OK) {
         record_user_input_now();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+        if (command->type != COMMAND_MOUSE_MOVE) {
+            note_hid_activity_now(esp_timer_get_time());
+        }
+#endif
     }
 }
 
@@ -1560,6 +1590,9 @@ static bool process_typing_due(type_runtime_t *typing,
         return execute_release_all(releases, keepalive);
     }
     record_user_input_now();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(esp_timer_get_time());
+#endif
     note_keyboard_changed();
     clear_automatic_releases(releases, keepalive);
     typing->next_step++;
@@ -2154,6 +2187,9 @@ esp_err_t jetkvm_hid_input_init(void)
     s_ctx.macro_step_count = 0U;
     s_ctx.macro_state_revision = 0U;
     s_ctx.last_user_input_us = esp_timer_get_time();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    s_last_activity_us = s_ctx.last_user_input_us;
+#endif
     portEXIT_CRITICAL(&s_state_lock);
     return ESP_OK;
 
@@ -2595,6 +2631,9 @@ static jetkvm_hid_input_submit_result_t submit_macro_event(
     }
     portEXIT_CRITICAL(&s_state_lock);
     notify_worker();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(esp_timer_get_time());
+#endif
     return JETKVM_HID_INPUT_SUBMIT_ACCEPTED;
 }
 
@@ -2702,6 +2741,9 @@ static jetkvm_hid_input_submit_result_t submit_type_text(
     }
     portEXIT_CRITICAL(&s_state_lock);
     notify_worker();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(received_at_us);
+#endif
     return JETKVM_HID_INPUT_SUBMIT_ACCEPTED;
 }
 
@@ -2851,6 +2893,11 @@ static jetkvm_hid_input_submit_result_t submit_paste_piece(
         result != JETKVM_HID_INPUT_SUBMIT_STALE_GENERATION) {
         notify_worker();
     }
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    if (result == JETKVM_HID_INPUT_SUBMIT_ACCEPTED) {
+        note_hid_activity_now(esp_timer_get_time());
+    }
+#endif
     return result;
 }
 
@@ -2998,6 +3045,9 @@ static jetkvm_hid_input_submit_result_t submit_event(
     }
     portEXIT_CRITICAL(&s_state_lock);
     notify_worker();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(received_at_us);
+#endif
     return JETKVM_HID_INPUT_SUBMIT_ACCEPTED;
 }
 
@@ -3130,6 +3180,9 @@ jetkvm_hid_input_submit_result_t jetkvm_hid_input_submit_local_event(
     }
     portEXIT_CRITICAL(&s_state_lock);
     notify_worker();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(command.received_at_us);
+#endif
     return JETKVM_HID_INPUT_SUBMIT_ACCEPTED;
 }
 
@@ -3259,6 +3312,9 @@ static jetkvm_hid_input_submit_result_t submit_local_macro(
     }
     portEXIT_CRITICAL(&s_state_lock);
     notify_worker();
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+    note_hid_activity_now(esp_timer_get_time());
+#endif
     return JETKVM_HID_INPUT_SUBMIT_ACCEPTED;
 }
 
@@ -3319,6 +3375,26 @@ int64_t jetkvm_hid_input_last_user_input_us(void)
     portEXIT_CRITICAL(&s_state_lock);
     return last_user_input_us;
 }
+
+#if CONFIG_JETKVM_EXP_INPUT_GATED_FPS
+void jetkvm_hid_input_set_activity_wake_handler(
+    jetkvm_hid_activity_wake_fn handler, void *ctx)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    s_activity_wake_fn = handler;
+    s_activity_wake_ctx = ctx;
+    portEXIT_CRITICAL(&s_state_lock);
+}
+
+int64_t jetkvm_hid_input_last_activity_us(void)
+{
+    int64_t ts;
+    portENTER_CRITICAL(&s_state_lock);
+    ts = s_last_activity_us;
+    portEXIT_CRITICAL(&s_state_lock);
+    return ts;
+}
+#endif
 
 esp_err_t jetkvm_hid_input_get_snapshot(
     jetkvm_hid_input_snapshot_t *snapshot)
