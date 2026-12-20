@@ -59,27 +59,40 @@ The ESP32-P4 rev 3 H.264 hardware encoder (`h264_gop_conf_reg_t.gop_num`) native
 | `720p60` | Encode Time (`ms/frame`) | `14.534` (`0.001`) | `14.534, 14.534, 14.533` | `14.547` (`0.004`) | `14.547, 14.545, 14.549` | `+0.013 ms` |
 | `720p60` | Freezes / Spontaneous PLIs | `0 / 0` | `0/0, 0/0, 0/0` | **`0 / 0`** | `0/0, 0/0, 0/0` | `0` (`2x frame_num` wraps clean) |
 
-### 2. Forced Bidirectional `300 ms` Packet-Loss Recovery (`video` Motion)
+### 2. Forced Bidirectional `300 ms` Packet-Loss Recovery (`video` Motion, NACK-Repaired)
 
 | Mode | Metric | Flag OFF Mean (Spread) | Flag OFF Run Means (`run1, run2, run3`) | Flag ON Mean (Spread) | Flag ON Run Means (`run1, run2, run3`) | Ratio (`ON / OFF`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `1080p30` | Recovery Time (`ms`) | `141.18` (`59.96`) | `111.32, 171.28, 140.94` (`min..max 53.73..228.31`) | `173.53` (`56.70`) | `176.96, 200.17, 143.47` (`min..max 96.62..284.81`) | **`1.23x`** (`<= 2.0x` PASS) |
+| `1080p30` | Recovery Time (`ms`) | `141.18` (`59.96`) | `111.32, 171.28, 140.94` (`min..max 53.73..228.31`) | `173.53` (`56.70`) | `176.96, 200.17, 143.47` (`min..max 96.62..284.81`) | `1.23x` (NACK only, `pliSum=0`) |
 | `1080p30` | Trials Recovered | `12 / 12` | `4/4, 4/4, 4/4` (`nackSum=19, pliSum=0`) | `12 / 12` | `4/4, 4/4, 4/4` (`nackSum=24, pliSum=0`) | `100%` |
-| `720p60` | Recovery Time (`ms`) | `105.02` (`60.61`) | `86.67, 144.50, 83.89` (`min..max 53.29..176.57`) | `102.83` (`28.91`) | `114.55, 108.31, 85.64` (`min..max 53.29..177.36`) | **`0.98x`** (`<= 2.0x` PASS) |
+| `720p60` | Recovery Time (`ms`) | `105.02` (`60.61`) | `86.67, 144.50, 83.89` (`min..max 53.29..176.57`) | `102.83` (`28.91`) | `114.55, 108.31, 85.64` (`min..max 53.29..177.36`) | `0.98x` (NACK only, `pliSum=0`) |
 | `720p60` | Trials Recovered | `12 / 12` | `4/4, 4/4, 4/4` (`nackSum=17, pliSum=0`) | `12 / 12` | `4/4, 4/4, 4/4` (`nackSum=17, pliSum=0`) | `100%` |
+
+### 3. Follow-Up Rerun: Forced Bidirectional `2,000 ms` (`2 s`) Blackout (`video` Motion, NACK Pool Evicted so PLI Must Do the Work)
+
+Because `300 ms` (`136..217` packets) fit inside `esp_peer`'s `1 MiB` (`1,048,576` B, `1,536`-packet) RTP retransmission cache (`pliSum = 0`), we reran `3` alternating `OFF / ON` pairs (`6` flashes, `4 x 2,000 ms` bidirectional UDP blackouts per mode per run = `12` blackouts/mode/flag) to overflow the `1 MiB` RTP pool and force genuine RTCP PLI -> hardware IDR recovery.
+
+| Mode | Metric | Flag OFF Mean (Spread) | Flag OFF Run Means & Raw 12 (`ms`) | Flag ON Mean (Spread) | Flag ON Run Means & Raw 12 (`ms`) | Ratio (`ON / OFF`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `1080p30` | **Recovery Time (`ms`)** | **`198.33`** (`65.12`) | Runs `[172.95, 238.07, 183.98]`, All 12 `[176.1, 170.1, 177.3, 168.3, 172.3, 169.6, 444.9, 165.5, 169.2, 179.5, 212.1, 175.2]` | **`824.70`** (`727.46`) | Runs `[895.08, 1153.24, 425.78]`, All 12 `[177.1, 1110.6, 1151.2, 1141.4, 1174.7, 1157.2, 1139.3, 1141.7, 214.5, 168.9, 1144.8, 174.9]` | **`4.16x` (`> 2.0x` KILL)** |
+| `1080p30` | Blackout Bytes / Dropped Pkts | `2,543,166` B / `1,993.9` | `12 / 12` overflowed `1 MiB` pool (`nackSum=0`) | `2,447,866` B / `1,916.3` | `12 / 12` overflowed `1 MiB` pool (`nackSum=1`) | Pure PLI path |
+| `1080p30` | PLI / Firmware IDR Counts (`12` trials) | `pliTrials=12/12` (`pliSum=14`) | `fwIdrDuringBlackout=24`, `fwIdrDuringRecovery=12`, `kfDecoded=12/12` | `pliTrials=12/12` (`pliSum=22`) | **`fwIdrDuringBlackout=0`, `fwIdrDuringRecovery=14`**, `kfDecoded=12/12` | PLI did `100%` of work |
+| `720p60` | **Recovery Time (`ms`)** | `401.58` (`249.45`) | Runs `[493.69, 244.24, 466.80]`, All 12 `[231.6, 1362.1, 234.7, 146.4, 227.8, 62.7, 347.3, 339.1, 173.0, 58.1, 216.5, 1419.7]` | `669.71` (`455.31`) | Runs `[966.00, 510.69, 532.45]`, All 12 `[58.1, 1946.9, 62.0, 1797.0, 64.2, 1814.4, 58.3, 106.0, 1849.7, 53.9, 169.5, 56.8]` | `1.67x` overall (**`4.61x` / `1,852 ms` on `> 1 MiB` `< 1000`-pkt trials**) |
+| `720p60` | Blackout Bytes / Dropped Pkts | `1,063,902` B / `898.7` | `7 / 12` `> 1 MiB` (`fwIdrDuringBlackout=24`, `fwIdrDuringRecovery=0`, `pliSum=1`, `nackSum=36`) | `1,026,543` B / `872.3` | `3 / 12` `> 1 MiB` (`fwIdrDuringBlackout=0`, `fwIdrDuringRecovery=5`, `pliSum=6`, `nackSum=74`) | NACK-eviction boundary |
 
 ## Kill-Criterion Check
 
-1. **Post-loss recovery ratio:** `1.23x` at `1080p30` (`173.53 ms` vs `141.18 ms`, inside overlapping run-to-run spread `56.70..59.96 ms`) and `0.98x` at `720p60` (`102.83 ms` vs `105.02 ms`). Both are well below the `2.0x` kill threshold (`282.36 ms` at `1080p30`, `210.04 ms` at `720p60`).
-2. **8-bit `frame_num` wrap stability:** Every `1080p30` run encoded `301` consecutive P-frames (crossing `255 -> 0`) and every `720p60` run encoded `601..602` consecutive P-frames (crossing `255 -> 0` twice) with `0` freezes, `0` dropped frames, and `0` spontaneous browser PLIs.
-3. **`combined_load --list=short` (`0.5.26-exp05on`):** **`PASS`** (`3 min 23 s`, `USABILITY no glitch`, `uploadBytesPerSecond = 2046 KiB/s`, `video` PSRAM `1156.8 KiB` / `128 B` kept).
+1. **Post-loss recovery ratio (`<= 2.0x` threshold): FAIL (KILLED) under `2,000 ms` PLI-forced blackouts.**
+   - At `1080p30`, every `2 s` blackout dropped `1,742..2,092` packets (`2.23..2.68 MiB`), exceeding both `esp_peer`'s `1 MiB` RTP pool and Chromium's `1,000`-packet `kMaxPacketAgeToNack` threshold (`nackSum = 0..1`). On Flag-ON, `4 / 12` trials recovered on the first PLI in `168.9..214.5 ms`, while **`8 / 12` trials required a second RTCP PLI (`pliDelta = 2..3`, `fwIdrDuringRecovery = 1..2`) and stalled for `1,110.6..1,174.7 ms`** because Chromium's first PLI fired before link restoration (dropped by the bidirectional blackout) and libwebrtc throttled its next PLI retransmission by `1,000 ms` (`kMaxWaitForKeyFrameMs`). Mean recovery rose from `198.33 ms` (Flag-OFF) to **`824.70 ms` (`4.16x`, exceeding the `2.0x` kill limit)**.
+   - At `720p60`, `2 s` dropped `780..1,091` packets (`0.90..1.31 MiB`), straddling `1 MiB` while staying mostly below Chromium's `1,000`-packet NACK age cap. On Flag-OFF, firmware emitted `2` periodic IDRs during each `2 s` blackout (`fwIdrDuringBlackout = 24`), so the most recent periodic IDR remained inside the `1 MiB` NACK ring and Chromium recovered via NACK (`pli = 0` on `11 / 12` trials, mean `401.58 ms`). On Flag-ON, whenever `auBytesDuringBlackout` crossed `~1.04 MiB` with `< 1,000` dropped packets (`4` trials: `1,946.9, 1,797.0, 1,814.4, 1,849.7 ms`), Chromium spent `~1.8 s` NACKing (`nack = 16..17`) evicted P-frames before giving up and sending `pli = 1`.
+2. **8-bit `frame_num` wrap stability:** `0` freezes, `0` dropped frames, and `0` spontaneous PLIs across `frame_num` `255 -> 0` wraps on clean links.
+3. **`combined_load --list=short` (`0.5.26-exp05on`):** **`PASS`** (`3 min 23 s`, `USABILITY no glitch`, `uploadBytesPerSecond = 2046 KiB/s`).
 
 ## Verdict
 
-- **WIN on static/idle desktop bandwidth (`-98.98%` at `1080p30`, `-98.32%` at `720p60` at identical `QP = 28.00`), PASS on `300 ms` packet-loss recovery (`1.23x` at `1080p30`, `0.98x` at `720p60`, both inside run spread and well below `2.0x`).**
-- **Mechanism:** Eliminating the `1 Hz` (`Wi-Fi`) / `2 Hz` (`Ethernet`) unconditional `~64 KiB` IDR refresh removes `98..99%` of steady-state RTP/SDIO traffic when the host screen is static while keeping full `30.02` / `60.11 fps` responsiveness (unlike Idea 4's FPS gating, `33 ms` / `16.7 ms` P-frame cadence continues uninterrupted, so Chromium's `150 ms` `inbound-rtp` freeze counter remains `0`). During `300 ms` (`140..217` packet) Wi-Fi outages, `esp_peer`'s `1 MiB` / `1536`-packet RTP send queue repairs the entire gap via RTCP NACK retransmission in `103..174 ms` without even needing an IDR, while unrecoverable gaps fall back to RTCP PLI / FIR (`120 ms` cooldown).
+- **KILLED by the `2 s` blackout recovery criterion (`4.16x > 2.0x` at `1080p30`).**
+- **Mechanism:** Pure PLI-only infinite GOP eliminates `98.3%..99.0%` of static desktop bandwidth (`514.72 -> 5.25 kbps` at `1080p30`) and survives `300 ms` outages (`1.23x` / `0.98x`) when `esp_peer`'s `1 MiB` RTP NACK cache holds the entire gap. Once a `2 s` bidirectional Wi-Fi blackout overflows the `1 MiB` RTP cache, removing periodic IDRs exposes two client-side WebRTC delays: (1) if Chromium's first PLI is lost to the dead link, libwebrtc waits `1,000 ms` before retransmitting PLI (`1,111..1,175 ms` recovery on `8 / 12` `1080p30` trials), and (2) when `880..980` packets (`< 1,000` `kMaxPacketAgeToNack`) exceed `1 MiB` (`720p60`), Chromium retries NACKs for `~1.8 s` on evicted P-frames where Flag-OFF already had a `< 1 s`-old periodic IDR cached in the `1 MiB` ring.
 
 ## What We Would Test Next
 
-1. **Outages exceeding the `1536`-packet (`1 MiB`) RTP NACK retransmission cache (`>= 1.5..2.0 s` blackout at high motion):** Force NACK cache eviction so recovery must complete a full RTCP PLI -> forced hardware IDR round-trip under heavy Wi-Fi loss, and verify whether PLI retransmission pacing in Chromium ever delays recovery when the PLI packet itself encounters loss.
-2. **Long-duration (`30+ minute`) macroblock drift / quantization accumulation soak:** Verify whether ESP32-P4 hardware integer motion compensation exhibits any subtle chroma/luma drift after `> 50,000` consecutive P-frames without an IDR, and whether a very long safety ceiling (e.g., `GOP = 600..1800` frames = `20..60 s`, or IDR only after `N` high-motion frames followed by settle) captures `> 97%` of the bandwidth win while bounding worst-case drift.
+1. **Content-gated / gap-triggered server-side IDR without relying solely on client PLI:** Use adaptive long GOP (`10..30 s`) on static `12 B` skip P-frames (capturing `90%..97%` of the static bandwidth savings), automatically drop back to `1 Hz` GOP during high-bitrate (`> 500 KiB/s`) motion where `64 KiB/s` of IDRs is `< 5%` of stream bandwidth, and force an immediate server-side IDR whenever firmware detects an SDIO TX queue stall or RTCP receiver-report `fraction_lost` / timeout gap without waiting `1,000 ms` for a retransmitted browser PLI.
