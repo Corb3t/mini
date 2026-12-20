@@ -151,12 +151,12 @@ function trace(a, x, y, w, h, max, c, sw = 2, area = false, steps = false, end =
     path(points, c, sw) + (end ? dot(x + w, py(a.at(-1)), sw + 1.2, c) : '')
 }
 
-function missingFace(bg, portBar, fg = WHITE) {
+function missingFace(bg, portBar, fg = WHITE, stale = false) {
   return rect(0, 0, 240, 240, bg) +
     portBar +
     glyphIcon('pulse', 102, 66, 36, '#a6b2c6', 2.2) +
     mid(120, 128, 'Mac data unavailable', 19.5, fg, 760, -0.5) +
-    mid(120, 156, 'No current reading', 15, '#a6b2c6', 540) +
+    mid(120, 156, stale ? 'Last update stale' : 'No current reading', 15, '#a6b2c6', 540) +
     mid(120, 194, 'Check the network', 15, '#e8bc6a', 600)
 }
 
@@ -272,11 +272,12 @@ function bot(t, n) {
 }
 
 export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = null) {
+  const stale = portStatus?.issue === 'stale' || !!rawData?.stale
   const d = normalizeMacTelemetry(rawData, tick)
   const portBar = renderMiniPortBarSvg(portStatus)
   if (layout === 'twin_dials') {
     const bg = '#101525'
-    if (!d) return missingFace(bg, portBar)
+    if (!d) return missingFace(bg, portBar, WHITE, stale)
     const net = trace(d.history.down, 14, 134, 212, 24, d.bound, '#6bbaff', 2.0, true) +
       trace(d.history.up, 14, 134, 212, 24, d.bound, '#ffcc65', 2.0) +
       glyphIcon('down', 11, 166, 18, '#6bbaff', 2.8) + text(34, 181, fmt1(d.down), 18, '#6bbaff', 740, 'start', -0.6) +
@@ -287,7 +288,7 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
   }
   if (layout === 'channels') {
     const bg = '#172d83'
-    if (!d) return missingFace(bg, portBar)
+    if (!d) return missingFace(bg, portBar, WHITE, stale)
     const rows = [
       ['cpu', 'CPU', d.cpu + '%', d.history.cpu, 100, '#82f5ff'],
       ['ram', 'RAM', d.ram + '%', d.history.ram, 100, '#ffe492'],
@@ -305,7 +306,7 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
   }
   if (layout === 'traffic') {
     const bg = '#081b1d'
-    if (!d) return missingFace(bg, portBar)
+    if (!d) return missingFace(bg, portBar, WHITE, stale)
     const h = d.history
     const net = glyphIcon('down', 10, 44, 18, '#68fbe0', 3) + text(33, 60, fmt1(d.down), d.down >= 100 ? 19 : 22, '#68fbe0', 760, 'start', -0.8) +
       mid(120, 58, 'MB/s', 13, '#aac4c5', 660) + glyphIcon('up', 145, 44, 18, '#ffdc65', 3) + right(229, 60, fmt1(d.up), d.up >= 100 ? 19 : 22, '#ffdc65', 760, -0.8) +
@@ -319,7 +320,7 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
   }
   if (layout === 'agent_watch') {
     const bg = '#1a1029'
-    if (!d) return missingFace(bg, portBar)
+    if (!d) return missingFace(bg, portBar, WHITE, stale)
     const h = d.history
     const mcp = bot(d.tick, d.agents) + text(75, 57, 'MCP', 15, '#cea4ff', 800) + right(228, 57, '60 s', 13.5, '#c5b2d6', 600) +
       text(74, 83, agentLabel(d.agents), d.agents >= 10 ? 24 : 27, WHITE, 760, 'start', -1.0) +
@@ -333,7 +334,7 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
   }
   if (layout === 'mosaic') {
     const colors = ['#d8ff5e', '#b9abff', '#6ce0ff', '#ff9e64']
-    if (!d) return missingFace('#090e15', portBar)
+    if (!d) return missingFace('#090e15', portBar, WHITE, stale)
     const h = d.history
     const tile = (i, key, n, unit, plot) => {
       const x = (i % 2) * 121
@@ -352,7 +353,7 @@ export function renderMacFaceInnerSvg(layout, rawData, tick = 0, portStatus = nu
       tile(3, 'mcp', String(d.agents), plural(d.agents), baseRule + trace(h.agents, 10, 68, 95, 20, d.agentBound, INK, 2.2, true, true))
   }
   const bg = '#090e15'
-  if (!d) return missingFace(bg, portBar)
+  if (!d) return missingFace(bg, portBar, WHITE, stale)
   const h = d.history
   const cpu = glyphIcon('cpu', 12, 46, 19, '#c4ff53') + text(37, 61, 'CPU', 17, '#c4ff53', 760) + text(78, 60, '60 s', 12.5, MUTE, 600) +
     right(228, 68, d.cpu + '%', 38, WHITE, 760, -2.0) +

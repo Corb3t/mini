@@ -655,6 +655,13 @@ export function recipeForPreset(d, presetKey, liveDeskHubCards = {}) {
   }
 }
 
+function resolveNativeFaceTtl(hubCard, defaultTtl = 45) {
+  const cardTtl = Number(hubCard?.ttlSec ?? hubCard?.ttl_sec ?? 0) || 0
+  const telTtl = Number(hubCard?.telemetry?.ttl_sec ?? hubCard?.telemetry?.ttlSec ?? 0) || 0
+  const best = Math.max(cardTtl, telTtl)
+  return Math.max(45, best > 0 ? best : defaultTtl)
+}
+
 export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
   const cards = effectiveHubCards(d, liveDeskHubCards)
   const [rawMode, rawFace] = String(recipe?.preset || 'composite:custom').split(':')
@@ -694,7 +701,7 @@ export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
       tone: 1,
       bars: telemetry.missing ? [] : (telemetry.history?.cpu || []).slice(-16),
       rows,
-      ttlSec: 45,
+      ttlSec: resolveNativeFaceTtl(hubCard, 45),
       ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
       mode: 'macface',
       faceId,
@@ -731,7 +738,7 @@ export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
       tone: telemetry.problem ? 5 : 1,
       bars: telemetry.missing ? [] : (telemetry.history?.cpu || []).slice(-16),
       rows: rows.slice(0, 3),
-      ttlSec: 45,
+      ttlSec: resolveNativeFaceTtl(hubCard, 900),
       ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
       mode: 'unraidface',
       faceId,
@@ -766,7 +773,7 @@ export function evaluateWidgetRecipe(recipe, d, liveDeskHubCards = {}) {
       tone: telemetry.held ? 4 : 1,
       bars: telemetry.missing ? [] : (telemetry.hot || []).slice(-16),
       rows,
-      ttlSec: 45,
+      ttlSec: resolveNativeFaceTtl(hubCard, 45),
       ageSec: Number(hubCard?.ageSec ?? hubCard?.age_sec ?? 0),
       mode: 'bambuface',
       faceId,

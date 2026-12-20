@@ -2292,6 +2292,26 @@ class LiveFleetHub:
         return urls
 
     @staticmethod
+    def _resolve_native_face_ttl(card_dict: dict | None, default_ttl: int = 45) -> int:
+        if not isinstance(card_dict, dict):
+            return max(45, default_ttl)
+        raw_ttl = card_dict.get("ttlSec", card_dict.get("ttl_sec", 0))
+        try:
+            card_ttl = int(raw_ttl) if raw_ttl is not None else 0
+        except (TypeError, ValueError):
+            card_ttl = 0
+        tel = card_dict.get("telemetry")
+        tel_ttl = 0
+        if isinstance(tel, dict):
+            raw_tel_ttl = tel.get("ttl_sec", tel.get("ttlSec", 0))
+            try:
+                tel_ttl = int(raw_tel_ttl) if raw_tel_ttl is not None else 0
+            except (TypeError, ValueError):
+                tel_ttl = 0
+        best = max(card_ttl, tel_ttl)
+        return max(45, best if best > 0 else default_ttl)
+
+    @staticmethod
     def _normalize_card_model(raw: dict, mode: str = "deskhub", face_id: str = "") -> dict | None:
         if not isinstance(raw, dict) or not raw.get("title") or raw.get("value") is None:
             return None
@@ -2941,6 +2961,7 @@ class LiveFleetHub:
                             base_card["layout"] = layout_id
                             base_card["mode"] = "macface"
                             base_card["faceId"] = layout_id
+                            base_card["ttlSec"] = self._resolve_native_face_ttl(base_card, 45)
                             candidate_card = base_card
                             if not needs_activate:
                                 snap["deskCard"] = base_card
@@ -2963,6 +2984,7 @@ class LiveFleetHub:
                             base_card["layout"] = layout_id
                             base_card["mode"] = wmode
                             base_card["faceId"] = layout_id
+                            base_card["ttlSec"] = self._resolve_native_face_ttl(base_card, 900 if wmode == "unraidface" else 45)
                             candidate_card = base_card
                             if not needs_activate:
                                 snap["deskCard"] = base_card
@@ -3727,6 +3749,11 @@ class LiveFleetHub:
                 if norm_mode == "macface":
                     layout_id = norm_face if norm_face in ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic") else "pulse"
                     source = self.desk_hub_cards.get(f"mac_{layout_id}") or self.desk_hub_cards.get("mac_pulse")
+                    has_in_ttl = isinstance(in_card, dict) and (
+                        "ttlSec" in in_card
+                        or "ttl_sec" in in_card
+                        or (isinstance(in_card.get("telemetry"), dict) and ("ttl_sec" in in_card["telemetry"] or "ttlSec" in in_card["telemetry"]))
+                    )
                     base_c = dict(source) if source else (self._normalize_card_model(in_card, "macface", layout_id) or {})
                     base_c.setdefault("title", str(in_card.get("title") or layout_id.replace("_", " ").title())[:24])
                     base_c.setdefault("value", str(in_card.get("value") or "--")[:18])
@@ -3734,8 +3761,12 @@ class LiveFleetHub:
                     base_c.setdefault("bars", [])
                     base_c.setdefault("rows", [])
                     base_c["tag"] = "LIVE"
-                    base_c["ttlSec"] = 45
-                    base_c["ageSec"] = 0
+                    base_c["ttlSec"] = self._resolve_native_face_ttl(source, 45) if source else (self._resolve_native_face_ttl(in_card, 45) if has_in_ttl else 45)
+                    raw_age = (source if source else in_card).get("ageSec", (source if source else in_card).get("age_sec", 0))
+                    try:
+                        base_c["ageSec"] = max(0, int(raw_age or 0))
+                    except (TypeError, ValueError):
+                        base_c["ageSec"] = 0
                     base_c["mode"] = "macface"
                     base_c["faceId"] = layout_id
                     base_c["layout"] = layout_id
@@ -3749,7 +3780,13 @@ class LiveFleetHub:
                         else ("bambu_build_plate", "bambu_time_dial", "bambu_thermals", "bambu_spool_rack", "bambu_layer_stack", "bambu_job_ticket")
                     )
                     layout_id = norm_face if norm_face in valid_set else valid_set[0]
+                    default_ttl = 900 if norm_mode == "unraidface" else 45
                     source = self.desk_hub_cards.get(layout_id) or self.desk_hub_cards.get(valid_set[0])
+                    has_in_ttl = isinstance(in_card, dict) and (
+                        "ttlSec" in in_card
+                        or "ttl_sec" in in_card
+                        or (isinstance(in_card.get("telemetry"), dict) and ("ttl_sec" in in_card["telemetry"] or "ttlSec" in in_card["telemetry"]))
+                    )
                     base_c = dict(source) if source else (self._normalize_card_model(in_card, norm_mode, layout_id) or {})
                     base_c.setdefault("title", str(in_card.get("title") or layout_id.replace("_", " ").title())[:24])
                     base_c.setdefault("value", str(in_card.get("value") or "--")[:18])
@@ -3757,8 +3794,12 @@ class LiveFleetHub:
                     base_c.setdefault("bars", [])
                     base_c.setdefault("rows", [])
                     base_c["tag"] = "LIVE"
-                    base_c["ttlSec"] = 45
-                    base_c["ageSec"] = 0
+                    base_c["ttlSec"] = self._resolve_native_face_ttl(source, default_ttl) if source else (self._resolve_native_face_ttl(in_card, default_ttl) if has_in_ttl else default_ttl)
+                    raw_age = (source if source else in_card).get("ageSec", (source if source else in_card).get("age_sec", 0))
+                    try:
+                        base_c["ageSec"] = max(0, int(raw_age or 0))
+                    except (TypeError, ValueError):
+                        base_c["ageSec"] = 0
                     base_c["mode"] = norm_mode
                     base_c["faceId"] = layout_id
                     base_c["layout"] = layout_id
@@ -4900,6 +4941,7 @@ def run_self_test() -> None:
             u_dc = u_resp["fleet"]["devices"][0]["deskCard"]
             assert u_dc["layout"] == "unraid_array_bay"
             assert u_dc["telemetry"]["running"] == 47
+            assert u_dc["ttlSec"] == 900
 
             orig_refresh = hub.refresh_now
             hub.refresh_now = lambda **kw: None

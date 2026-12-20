@@ -424,14 +424,17 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
             let tag = cObj["tag"] as? String ?? (mode == "custom" ? "CUSTOM" : "LIVE")
             let value = cObj["value"] as? String ?? "--"
             let tone = (cObj["tone"] as? NSNumber)?.intValue ?? 2
-            let ttl = (cObj["ttlSec"] as? NSNumber)?.intValue ?? ((cObj["ttl_sec"] as? NSNumber)?.intValue ?? 300)
+            let layout = (cObj["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isUnraidDefault = mode == "unraidface" || (layout?.hasPrefix("unraid_") == true)
+            let fallbackTtl = isUnraidDefault ? 900 : ((mode == "macface" || mode == "bambuface") ? 45 : 300)
+            let ttl = (cObj["ttlSec"] as? NSNumber)?.intValue ?? ((cObj["ttl_sec"] as? NSNumber)?.intValue ?? fallbackTtl)
+            let age = max(0, (cObj["ageSec"] as? NSNumber)?.intValue ?? ((cObj["age_sec"] as? NSNumber)?.intValue ?? 0))
             let bars = ((cObj["bars"] as? [NSNumber]) ?? []).map(\.intValue)
             let rawRows = (cObj["rows"] as? [[Any]]) ?? []
             let rows: [[String]] = rawRows.compactMap { pair in
                 guard pair.count >= 2 else { return nil }
                 return ["\(pair[0])", "\(pair[1])"]
             }
-            let layout = (cObj["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawTelObj = cObj["telemetry"] as? [String: Any]
             let isHomelabLayout = layout.map { DeskCardWidget.bambuFaceLayouts.contains($0) || DeskCardWidget.unraidFaceLayouts.contains($0) } ?? false
             let telemetry = isHomelabLayout ? nil : MacDisplayTelemetry.parse(rawTelObj)
@@ -444,7 +447,7 @@ final class CommandCenterWebController: NSObject, ObservableObject, WKNavigation
                 bars: bars,
                 rows: rows,
                 ttlSec: ttl,
-                ageSec: 0,
+                ageSec: age,
                 mode: mode,
                 faceId: faceId,
                 layout: (layout?.isEmpty == false) ? layout : nil,

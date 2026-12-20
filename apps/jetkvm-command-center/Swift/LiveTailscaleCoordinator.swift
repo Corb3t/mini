@@ -1036,7 +1036,7 @@ final class LiveFleetCoordinator: ObservableObject {
             resolvedCard.mode = "macface"
             resolvedCard.faceId = layoutId
             resolvedCard.tag = "LIVE"
-            resolvedCard.ttlSec = 45
+            resolvedCard.ttlSec = resolvedCard.resolvedNativeFaceTTL(defaultTTL: 45)
             if var tel = resolvedCard.telemetry, tel.missing != true {
                 let activeAgents = pollSnapshots[deviceId]?.liveAgents.count ?? 0
                 if activeAgents > tel.agents {
@@ -1070,7 +1070,7 @@ final class LiveFleetCoordinator: ObservableObject {
             resolvedCard.mode = normalizedMode
             resolvedCard.faceId = layoutId
             resolvedCard.tag = "LIVE"
-            resolvedCard.ttlSec = 45
+            resolvedCard.ttlSec = resolvedCard.resolvedNativeFaceTTL(defaultTTL: isUnraid ? 900 : 45)
             if resolvedCard.rawTelemetry == nil {
                 resolvedCard.rawTelemetry = ["missing": .bool(true)]
             }
@@ -1151,6 +1151,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     latest.layout = layoutId
                     latest.mode = "macface"
                     latest.faceId = layoutId
+                    latest.ttlSec = latest.resolvedNativeFaceTTL(defaultTTL: 45)
                     var updatedSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
                     updatedSnap.deskCard = latest
                     pollSnapshots[deviceId] = updatedSnap
@@ -1164,6 +1165,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     latest.layout = layoutId
                     latest.mode = normalizedMode
                     latest.faceId = layoutId
+                    latest.ttlSec = latest.resolvedNativeFaceTTL(defaultTTL: isUnraid ? 900 : 45)
                     var updatedSnap = pollSnapshots[deviceId] ?? LiveDevicePollSnapshot()
                     updatedSnap.deskCard = latest
                     pollSnapshots[deviceId] = updatedSnap
@@ -2388,6 +2390,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     c.layout = layoutId
                     c.mode = "macface"
                     c.faceId = layoutId
+                    c.ttlSec = c.resolvedNativeFaceTTL(defaultTTL: 45)
                     if var tel = c.telemetry, tel.missing != true, snap.liveAgents.count > tel.agents {
                         tel.agents = snap.liveAgents.count
                         c.telemetry = tel
@@ -2418,6 +2421,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     c.layout = layoutId
                     c.mode = wMode
                     c.faceId = layoutId
+                    c.ttlSec = c.resolvedNativeFaceTTL(defaultTTL: isUnraid ? 900 : 45)
                     candidateCard = c
                     if !needsActivate {
                         snap.deskCard = c

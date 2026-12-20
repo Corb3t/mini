@@ -363,6 +363,52 @@ enum PureSwiftSelfTests {
             throw NSError(domain: "SelfTest", code: 19, userInfo: [NSLocalizedDescriptionKey: "Mac face wire payload serialization failed"])
         }
 
+        let unraidClobberedCard = DeskCardWidget(
+            title: "Array Bay",
+            tag: "LIVE",
+            value: "82% Array",
+            tone: 1,
+            bars: [12],
+            rows: [["Array", "89.8/109.1 TB"]],
+            ttlSec: 45,
+            ageSec: 272,
+            mode: "unraidface",
+            faceId: "unraid_array_bay",
+            layout: "unraid_array_bay",
+            rawTelemetry: ["ttl_sec": .number(900), "capacity": .number(82)]
+        )
+        let unraidDefaultCard = DeskCardWidget(
+            title: "Array Bay",
+            tag: "LIVE",
+            value: "82% Array",
+            tone: 1,
+            bars: [],
+            rows: [],
+            ttlSec: 0,
+            ageSec: 180,
+            mode: "unraidface",
+            faceId: "unraid_array_bay",
+            layout: "unraid_array_bay"
+        )
+        let macShortTtlCard = DeskCardWidget(
+            title: "Pulse",
+            tag: "LIVE",
+            value: "18% CPU",
+            tone: 1,
+            bars: [],
+            rows: [],
+            ttlSec: 20,
+            ageSec: 4,
+            mode: "macface",
+            faceId: "pulse",
+            layout: "pulse"
+        )
+        guard unraidClobberedCard.resolvedNativeFaceTTL(defaultTTL: 900) == 900,
+              unraidDefaultCard.resolvedNativeFaceTTL(defaultTTL: 900) == 900,
+              macShortTtlCard.resolvedNativeFaceTTL(defaultTTL: 45) == 45 else {
+            throw NSError(domain: "SelfTest", code: 22, userInfo: [NSLocalizedDescriptionKey: "Native face TTL resolution failed"])
+        }
+
         let now = Date()
         var snap = LiveDevicePollSnapshot()
         snap.fault = "1080p60 refused"
