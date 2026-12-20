@@ -28,6 +28,8 @@
 static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static StaticSemaphore_t s_mutex_buf;
 static SemaphoreHandle_t s_mutex;
+static webrtc_transport_activity_event_t *s_ring;
+static char *s_audit_buf;
 static inline void act_lock(void)
 {
     SemaphoreHandle_t m = __atomic_load_n(&s_mutex, __ATOMIC_ACQUIRE);
@@ -42,6 +44,18 @@ static inline void act_lock(void)
         taskEXIT_CRITICAL(&s_init_mux);
     }
     (void)xSemaphoreTake(m, portMAX_DELAY);
+    if (__builtin_expect(s_ring == NULL, 0)) {
+        s_ring = jetkvm_memory_policy_control_alloc(
+            WEBRTC_ACTIVITY_RING_CAP * sizeof(*s_ring));
+        ESP_ERROR_CHECK(s_ring != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+        memset(s_ring, 0, WEBRTC_ACTIVITY_RING_CAP * sizeof(*s_ring));
+    }
+    if (__builtin_expect(s_audit_buf == NULL, 0)) {
+        s_audit_buf = jetkvm_memory_policy_control_alloc(
+            WEBRTC_ACTIVITY_AUDIT_BUF_CAP);
+        ESP_ERROR_CHECK(s_audit_buf != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+        memset(s_audit_buf, 0, WEBRTC_ACTIVITY_AUDIT_BUF_CAP);
+    }
 }
 static inline void act_unlock(void)
 {
@@ -90,15 +104,19 @@ typedef struct {
 } token_slot_t;
 
 static EXT_RAM_BSS_ATTR token_slot_t s_tokens[WEBRTC_ACTIVITY_TOKEN_SLOTS];
+#ifndef ESP_PLATFORM
 static EXT_RAM_BSS_ATTR webrtc_transport_activity_event_t
     s_ring[WEBRTC_ACTIVITY_RING_CAP];
+#endif
 static EXT_RAM_BSS_ATTR webrtc_transport_activity_actor_stats_t
     s_actors[WEBRTC_ACTIVITY_ACTOR_CAP];
 static EXT_RAM_BSS_ATTR webrtc_transport_net_sample_t
     s_series_60s[WEBRTC_ACTIVITY_SERIES_60S_CAP];
 static EXT_RAM_BSS_ATTR webrtc_transport_net_minute_t
     s_series_60m[WEBRTC_ACTIVITY_SERIES_60M_CAP];
+#ifndef ESP_PLATFORM
 static EXT_RAM_BSS_ATTR char s_audit_buf[WEBRTC_ACTIVITY_AUDIT_BUF_CAP];
+#endif
 static EXT_RAM_BSS_ATTR char s_audit_line_buf[1536];
 
 static size_t s_ring_head;
@@ -661,7 +679,7 @@ void webrtc_activity_reset(void)
 {
     ACT_LOCK();
     memset(s_tokens, 0, sizeof(s_tokens));
-    memset(s_ring, 0, sizeof(s_ring));
+    memset(s_ring, 0, WEBRTC_ACTIVITY_RING_CAP * sizeof(*s_ring));
     memset(s_actors, 0, sizeof(s_actors));
     memset(s_series_60s, 0, sizeof(s_series_60s));
     memset(s_series_60m, 0, sizeof(s_series_60m));

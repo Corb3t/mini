@@ -3010,9 +3010,8 @@ static void api_task(void *arg)
     api_call_t *call = jetkvm_memory_policy_control_alloc(sizeof(*call));
     if (call) {
         memset(call, 0, sizeof(*call));
-        call->reply = heap_caps_aligned_alloc(
-            64U, JETKVM_MEMORY_RPC_SCRATCH_BYTES,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        call->reply = jetkvm_memory_policy_control_alloc(
+            JETKVM_MEMORY_RPC_SCRATCH_BYTES);
     }
     for (;;) {
         api_job_t *job = NULL;
@@ -3036,7 +3035,7 @@ static void api_task(void *arg)
     ESP_LOGI(TAG, "API task ends: stack low mark %u bytes",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     if (call) {
-        heap_caps_free(call->reply);
+        jetkvm_memory_policy_control_free(call->reply);
     }
     jetkvm_memory_policy_control_free(call);
     vTaskDeleteWithCaps(NULL);

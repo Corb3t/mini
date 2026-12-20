@@ -119,8 +119,8 @@ static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_family_cards[JETKVM_FAMI
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_family_snapshots[JETKVM_FAMILY_CACHE_COUNT];
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_preview_snapshot;
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_mac_last_rendered;
-static EXT_RAM_BSS_ATTR uint16_t s_mac_face_pixels[JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT];
-static EXT_RAM_BSS_ATTR uint16_t s_port_bar_pixels[JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT];
+static uint16_t *s_mac_face_pixels;
+static uint16_t *s_port_bar_pixels;
 #else
 static inline void desk_lock(void) {}
 static inline void desk_unlock(void) {}
@@ -144,7 +144,11 @@ static lv_image_dsc_t s_mac_face_dsc = {
         .stride = JETKVM_MAC_FACE_WIDTH * sizeof(uint16_t),
     },
     .data_size = JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT * sizeof(uint16_t),
+#ifdef ESP_PLATFORM
+    .data = NULL,
+#else
     .data = (const uint8_t *)s_mac_face_pixels,
+#endif
 };
 static lv_obj_t *s_port_bar_img;
 static lv_image_dsc_t s_port_bar_dsc = {
@@ -157,7 +161,11 @@ static lv_image_dsc_t s_port_bar_dsc = {
         .stride = JETKVM_MAC_FACE_WIDTH * sizeof(uint16_t),
     },
     .data_size = JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT * sizeof(uint16_t),
+#ifdef ESP_PLATFORM
+    .data = NULL,
+#else
     .data = (const uint8_t *)s_port_bar_pixels,
+#endif
 };
 static bool s_desk_has_card;
 static bool s_desk_dirty;
@@ -1198,25 +1206,43 @@ void jetkvm_screen_activity_init(void)
         }
     }
     if (objects.home_screen != NULL && s_mac_face_img == NULL) {
-        s_mac_face_img = lv_image_create(objects.home_screen);
-        lv_obj_remove_style_all(s_mac_face_img);
-        lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_FLOATING);
-        lv_obj_remove_flag(s_mac_face_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(s_mac_face_img, 0, 0);
-        lv_obj_set_size(s_mac_face_img, JETKVM_MAC_FACE_WIDTH, JETKVM_MAC_FACE_HEIGHT);
-        lv_image_set_src(s_mac_face_img, &s_mac_face_dsc);
-        lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(s_mac_face_img);
+#ifdef ESP_PLATFORM
+        if (s_mac_face_pixels == NULL) {
+            s_mac_face_pixels = lv_malloc_zeroed(
+                JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT * sizeof(uint16_t));
+            s_mac_face_dsc.data = (const uint8_t *)s_mac_face_pixels;
+        }
+#endif
+        if (s_mac_face_dsc.data != NULL) {
+            s_mac_face_img = lv_image_create(objects.home_screen);
+            lv_obj_remove_style_all(s_mac_face_img);
+            lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_FLOATING);
+            lv_obj_remove_flag(s_mac_face_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_pos(s_mac_face_img, 0, 0);
+            lv_obj_set_size(s_mac_face_img, JETKVM_MAC_FACE_WIDTH, JETKVM_MAC_FACE_HEIGHT);
+            lv_image_set_src(s_mac_face_img, &s_mac_face_dsc);
+            lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_mac_face_img);
+        }
     }
     if (objects.home_screen != NULL && s_port_bar_img == NULL) {
-        s_port_bar_img = lv_image_create(objects.home_screen);
-        lv_obj_remove_style_all(s_port_bar_img);
-        lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_FLOATING);
-        lv_obj_remove_flag(s_port_bar_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(s_port_bar_img, 0, 0);
-        lv_obj_set_size(s_port_bar_img, JETKVM_MAC_FACE_WIDTH, JETKVM_PORT_BAR_HEIGHT);
-        lv_image_set_src(s_port_bar_img, &s_port_bar_dsc);
-        lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_HIDDEN);
+#ifdef ESP_PLATFORM
+        if (s_port_bar_pixels == NULL) {
+            s_port_bar_pixels = lv_malloc_zeroed(
+                JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT * sizeof(uint16_t));
+            s_port_bar_dsc.data = (const uint8_t *)s_port_bar_pixels;
+        }
+#endif
+        if (s_port_bar_dsc.data != NULL) {
+            s_port_bar_img = lv_image_create(objects.home_screen);
+            lv_obj_remove_style_all(s_port_bar_img);
+            lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_FLOATING);
+            lv_obj_remove_flag(s_port_bar_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_pos(s_port_bar_img, 0, 0);
+            lv_obj_set_size(s_port_bar_img, JETKVM_MAC_FACE_WIDTH, JETKVM_PORT_BAR_HEIGHT);
+            lv_image_set_src(s_port_bar_img, &s_port_bar_dsc);
+            lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_HIDDEN);
+        }
     }
     jetkvm_screen_deck_set_view_sync_cb(on_deck_view_synced);
     jetkvm_screen_deck_ui_init();
