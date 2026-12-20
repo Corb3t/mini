@@ -1013,6 +1013,21 @@ static esp_err_t stats_json_create(cJSON **root_out, bool detailed)
                 stats.hidrpc_events_unsupported);
         add_u64(data_channel, "hidrpcInactiveMessages",
                 stats.hidrpc_inactive_messages);
+#if CONFIG_JETKVM_EXP_REDUNDANT_WS_HID
+        webrtc_redundant_ws_hid_stats_t ws_hid_stats = {0};
+        webrtc_transport_ws_hid_get_stats(&ws_hid_stats);
+        cJSON *ws_hid = cJSON_AddObjectToObject(data_channel, "redundantWsHid");
+        if (ws_hid) {
+            add_u64(ws_hid, "wsFramesRx", ws_hid_stats.ws_frames_rx);
+            add_u64(ws_hid, "dcSeqFramesRx", ws_hid_stats.dc_seq_frames_rx);
+            add_u64(ws_hid, "wsFirstDelivered", ws_hid_stats.ws_first_delivered);
+            add_u64(ws_hid, "dcFirstDelivered", ws_hid_stats.dc_first_delivered);
+            add_u64(ws_hid, "duplicatesDropped", ws_hid_stats.duplicates_dropped);
+            add_u64(ws_hid, "reorderedBuffered", ws_hid_stats.reordered_buffered);
+            add_u64(ws_hid, "reorderedDrained", ws_hid_stats.reordered_drained);
+            add_u64(ws_hid, "gapFlushed", ws_hid_stats.gap_flushed);
+        }
+#endif
     }
     jetkvm_hid_input_snapshot_t hid_snapshot = {0};
     jetkvm_hid_input_stats_t hid_stats = {0};

@@ -330,6 +330,8 @@ export const useWebSocketSignaling: SignalingHook = ({
 
       onClose(event: WebSocketEventMap["close"]) {
         console.debug("[Websocket] onClose", event);
+        useRTCStore.getState().setRedundantWsHid(false);
+        useRTCStore.getState().setSignalingBinarySender(null);
         endVersionCheck();
         retirePeer(willReconnect(event) ? "connecting" : "closed");
         if (event.code === 4421) {
@@ -378,7 +380,24 @@ export const useWebSocketSignaling: SignalingHook = ({
         if (sessionSupersededRef.current) return;
 
         if (parsedMessage.type === "device-metadata") {
-          const { deviceVersion } = parsedMessage.data;
+          const { deviceVersion, redundantWsHid } = parsedMessage.data;
+          const wsHidEnabled = Boolean(isOnDevice && redundantWsHid);
+          useRTCStore.getState().setRedundantWsHid(wsHidEnabled);
+          useRTCStore.getState().setSignalingBinarySender(
+            wsHidEnabled
+              ? (payload: Uint8Array) => {
+                  const ws = getSignalingSocketRef.current?.();
+                  if (!(ws instanceof WebSocket) || ws.readyState !== WebSocket.OPEN) return false;
+                  if (ws.bufferedAmount > 65536) return false;
+                  try {
+                    ws.send(payload);
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                }
+              : null,
+          );
           console.debug("[Websocket] Received device-metadata message");
           console.debug("[Websocket] Device version", deviceVersion);
 
@@ -591,6 +610,8 @@ export const useWebSocketSignaling: SignalingHook = ({
 
   useEffect(() => {
     return () => {
+      useRTCStore.getState().setRedundantWsHid(false);
+      useRTCStore.getState().setSignalingBinarySender(null);
       endVersionCheck();
       retirePeer();
     };

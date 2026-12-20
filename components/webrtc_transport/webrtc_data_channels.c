@@ -1613,6 +1613,296 @@ static void peer_note_local_and_kvm_activity(void)
     peer_note_kvm_only_activity();
 }
 
+#if CONFIG_JETKVM_EXP_REDUNDANT_WS_HID
+#define WEBRTC_WS_HID_MAGIC 0xE6U
+#define WEBRTC_WS_HID_FLAG_RELIABLE 0x01U
+#define WEBRTC_WS_HID_FLAG_MOVEMENT 0x02U
+#define WEBRTC_WS_HID_RING_SLOTS 16U
+#define WEBRTC_WS_HID_SLOT_MAX_BYTES 128U
+
+typedef struct {
+    bool used;
+    uint32_t seq;
+    uint16_t len;
+    uint8_t payload[WEBRTC_WS_HID_SLOT_MAX_BYTES];
+} ws_hid_slot_t;
+
+typedef struct {
+    uint32_t generation;
+    uint32_t last_reliable_seq;
+    uint32_t last_move_seq;
+    uint64_t ws_frames_rx;
+    uint64_t dc_seq_frames_rx;
+    uint64_t ws_first_delivered;
+    uint64_t dc_first_delivered;
+    uint64_t duplicates_dropped;
+    uint64_t reordered_buffered;
+    uint64_t reordered_drained;
+    uint64_t gap_flushed;
+    ws_hid_slot_t ring[WEBRTC_WS_HID_RING_SLOTS];
+} ws_hid_state_t;
+
+static EXT_RAM_BSS_ATTR ws_hid_state_t s_ws_hid;
+static portMUX_TYPE s_ws_hid_init_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_ws_hid_init_state = 0U;
+static StaticSemaphore_t s_ws_hid_mutex_buf;
+static SemaphoreHandle_t s_ws_hid_mutex = NULL;
+
+static SemaphoreHandle_t ws_hid_mutex_get(void)
+{
+    while (true) {
+        uint8_t state;
+        SemaphoreHandle_t handle;
+        portENTER_CRITICAL(&s_ws_hid_init_mux);
+        state = s_ws_hid_init_state;
+        if (state == 0U) {
+            s_ws_hid_init_state = 1U;
+        }
+        handle = s_ws_hid_mutex;
+        portEXIT_CRITICAL(&s_ws_hid_init_mux);
+        if (state == 2U) {
+            return handle;
+        }
+        if (state == 0U) {
+            handle = xSemaphoreCreateMutexStatic(&s_ws_hid_mutex_buf);
+            portENTER_CRITICAL(&s_ws_hid_init_mux);
+            s_ws_hid_mutex = handle;
+            s_ws_hid_init_state = 2U;
+            portEXIT_CRITICAL(&s_ws_hid_init_mux);
+            return handle;
+        }
+        vTaskDelay(1);
+    }
+}
+
+static void ws_hid_dispatch_raw(transport_ctx_t *ctx, uint32_t generation,
+                                bool local_session, bool movement_only,
+                                const uint8_t *raw, size_t raw_len)
+{
+    hidrpc_submit_context_t hid_submit = {
+        .transport = ctx,
+        .generation = generation,
+        .movement_only = movement_only,
+        .local = local_session,
+    };
+    uint8_t response[2];
+    size_t response_size = 0;
+    jetkvm_hidrpc_context_t hidrpc_context = {
+        .on_event = hidrpc_submit_event,
+        .ctx = &hid_submit,
+    };
+    jetkvm_control_result_t result =
+        jetkvm_control_handle_hidrpc_with_context(
+            &hidrpc_context, raw, raw_len,
+            response, sizeof(response), &response_size);
+    if (result == JETKVM_CONTROL_EVENT_HANDLED) {
+        return;
+    }
+    portENTER_CRITICAL(&ctx->lock);
+    if (result == JETKVM_CONTROL_NO_RESPONSE) {
+        ctx->stats.hidrpc_unsupported_messages++;
+    } else {
+        ctx->stats.data_channel_protocol_errors++;
+    }
+    portEXIT_CRITICAL(&ctx->lock);
+}
+
+static void ws_hid_handle_sequenced_frame(transport_ctx_t *ctx,
+                                          uint32_t generation,
+                                          bool local_session,
+                                          bool channel_allows_reliable,
+                                          bool from_ws,
+                                          const uint8_t *data,
+                                          size_t size)
+{
+    if (!ctx || generation == 0U || !data || size < 7U ||
+        data[0] != WEBRTC_WS_HID_MAGIC) {
+        return;
+    }
+    uint8_t flags = data[1];
+    uint32_t seq = ((uint32_t)data[2] << 24) | ((uint32_t)data[3] << 16) |
+                   ((uint32_t)data[4] << 8) | (uint32_t)data[5];
+    const uint8_t *raw = data + 6U;
+    size_t raw_len = size - 6U;
+    if (seq == 0U || raw_len == 0U || raw[0] == 0x01U ||
+        (flags != WEBRTC_WS_HID_FLAG_RELIABLE &&
+         flags != WEBRTC_WS_HID_FLAG_MOVEMENT) ||
+        (flags == WEBRTC_WS_HID_FLAG_RELIABLE && !channel_allows_reliable)) {
+        portENTER_CRITICAL(&ctx->lock);
+        ctx->stats.data_channel_protocol_errors++;
+        portEXIT_CRITICAL(&ctx->lock);
+        return;
+    }
+
+    SemaphoreHandle_t mutex = ws_hid_mutex_get();
+    xSemaphoreTake(mutex, portMAX_DELAY);
+
+    if (s_ws_hid.generation != generation) {
+        s_ws_hid.generation = generation;
+        s_ws_hid.last_reliable_seq = 0U;
+        s_ws_hid.last_move_seq = 0U;
+        memset(s_ws_hid.ring, 0, sizeof(s_ws_hid.ring));
+    }
+    if (from_ws) {
+        s_ws_hid.ws_frames_rx++;
+    } else {
+        s_ws_hid.dc_seq_frames_rx++;
+    }
+
+    if (flags == WEBRTC_WS_HID_FLAG_MOVEMENT) {
+        if (seq <= s_ws_hid.last_move_seq) {
+            s_ws_hid.duplicates_dropped++;
+            xSemaphoreGive(mutex);
+            return;
+        }
+        s_ws_hid.last_move_seq = seq;
+        if (from_ws) {
+            s_ws_hid.ws_first_delivered++;
+        } else {
+            s_ws_hid.dc_first_delivered++;
+        }
+        ws_hid_dispatch_raw(ctx, generation, local_session, true, raw, raw_len);
+        xSemaphoreGive(mutex);
+        return;
+    }
+
+    if (seq <= s_ws_hid.last_reliable_seq) {
+        s_ws_hid.duplicates_dropped++;
+        xSemaphoreGive(mutex);
+        return;
+    }
+
+    if (seq == s_ws_hid.last_reliable_seq + 1U) {
+        s_ws_hid.ring[seq % WEBRTC_WS_HID_RING_SLOTS].used = false;
+        s_ws_hid.last_reliable_seq = seq;
+        if (from_ws) {
+            s_ws_hid.ws_first_delivered++;
+        } else {
+            s_ws_hid.dc_first_delivered++;
+        }
+        ws_hid_dispatch_raw(ctx, generation, local_session, false, raw, raw_len);
+        while (true) {
+            uint32_t next_seq = s_ws_hid.last_reliable_seq + 1U;
+            ws_hid_slot_t *slot = &s_ws_hid.ring[next_seq % WEBRTC_WS_HID_RING_SLOTS];
+            if (!slot->used || slot->seq != next_seq) {
+                break;
+            }
+            slot->used = false;
+            s_ws_hid.last_reliable_seq = next_seq;
+            s_ws_hid.reordered_drained++;
+            ws_hid_dispatch_raw(ctx, generation, local_session, false,
+                                slot->payload, slot->len);
+        }
+        xSemaphoreGive(mutex);
+        return;
+    }
+
+    if (seq <= s_ws_hid.last_reliable_seq + WEBRTC_WS_HID_RING_SLOTS &&
+        raw_len <= WEBRTC_WS_HID_SLOT_MAX_BYTES) {
+        ws_hid_slot_t *slot = &s_ws_hid.ring[seq % WEBRTC_WS_HID_RING_SLOTS];
+        if (slot->used && slot->seq == seq) {
+            s_ws_hid.duplicates_dropped++;
+            xSemaphoreGive(mutex);
+            return;
+        }
+        slot->used = true;
+        slot->seq = seq;
+        slot->len = (uint16_t)raw_len;
+        memcpy(slot->payload, raw, raw_len);
+        s_ws_hid.reordered_buffered++;
+        if (from_ws) {
+            s_ws_hid.ws_first_delivered++;
+        } else {
+            s_ws_hid.dc_first_delivered++;
+        }
+        xSemaphoreGive(mutex);
+        return;
+    }
+
+    while (true) {
+        ws_hid_slot_t *min_slot = NULL;
+        for (size_t i = 0U; i < WEBRTC_WS_HID_RING_SLOTS; ++i) {
+            ws_hid_slot_t *cand = &s_ws_hid.ring[i];
+            if (!cand->used) {
+                continue;
+            }
+            if (cand->seq <= s_ws_hid.last_reliable_seq) {
+                cand->used = false;
+                continue;
+            }
+            if (cand->seq < seq && (!min_slot || cand->seq < min_slot->seq)) {
+                min_slot = cand;
+            }
+        }
+        if (!min_slot) {
+            break;
+        }
+        min_slot->used = false;
+        s_ws_hid.last_reliable_seq = min_slot->seq;
+        s_ws_hid.reordered_drained++;
+        ws_hid_dispatch_raw(ctx, generation, local_session, false,
+                            min_slot->payload, min_slot->len);
+    }
+    for (size_t i = 0U; i < WEBRTC_WS_HID_RING_SLOTS; ++i) {
+        if (s_ws_hid.ring[i].used && s_ws_hid.ring[i].seq <= seq) {
+            s_ws_hid.ring[i].used = false;
+        }
+    }
+    s_ws_hid.last_reliable_seq = seq;
+    s_ws_hid.gap_flushed++;
+    if (from_ws) {
+        s_ws_hid.ws_first_delivered++;
+    } else {
+        s_ws_hid.dc_first_delivered++;
+    }
+    ws_hid_dispatch_raw(ctx, generation, local_session, false, raw, raw_len);
+    xSemaphoreGive(mutex);
+}
+
+void webrtc_transport_ws_hid_receive(uint32_t session_id, uint32_t generation,
+                                     const uint8_t *data, size_t size)
+{
+    transport_ctx_t *ctx = webrtc_transport_context();
+    bool active = false;
+    bool local_session = false;
+    portENTER_CRITICAL(&ctx->lock);
+    if (session_id != 0U && generation != 0U &&
+        ctx->active_peer_session == session_id &&
+        ctx->hidrpc_handshake_complete &&
+        hid_generation_active_locked(ctx, generation)) {
+        active = true;
+        local_session =
+            ctx->active_peer_role != WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED;
+    } else {
+        ctx->stats.hidrpc_inactive_messages++;
+    }
+    portEXIT_CRITICAL(&ctx->lock);
+    if (!active) {
+        return;
+    }
+    ws_hid_handle_sequenced_frame(ctx, generation, local_session, true, true,
+                                  data, size);
+}
+
+void webrtc_transport_ws_hid_get_stats(webrtc_redundant_ws_hid_stats_t *out)
+{
+    if (!out) {
+        return;
+    }
+    SemaphoreHandle_t mutex = ws_hid_mutex_get();
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    out->ws_frames_rx = s_ws_hid.ws_frames_rx;
+    out->dc_seq_frames_rx = s_ws_hid.dc_seq_frames_rx;
+    out->ws_first_delivered = s_ws_hid.ws_first_delivered;
+    out->dc_first_delivered = s_ws_hid.dc_first_delivered;
+    out->duplicates_dropped = s_ws_hid.duplicates_dropped;
+    out->reordered_buffered = s_ws_hid.reordered_buffered;
+    out->reordered_drained = s_ws_hid.reordered_drained;
+    out->gap_flushed = s_ws_hid.gap_flushed;
+    xSemaphoreGive(mutex);
+}
+#endif
+
 int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
 {
     transport_ctx_t *ctx = arg;
@@ -1695,6 +1985,16 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
             portEXIT_CRITICAL(&ctx->lock);
             return ESP_PEER_ERR_NONE;
         }
+#if CONFIG_JETKVM_EXP_REDUNDANT_WS_HID
+        if ((size_t)frame->size >= 7U &&
+            ((const uint8_t *)frame->data)[0] == WEBRTC_WS_HID_MAGIC) {
+            ws_hid_handle_sequenced_frame(ctx, hid_input_generation,
+                                          local_session, is_hidrpc_reliable,
+                                          false, (const uint8_t *)frame->data,
+                                          (size_t)frame->size);
+            return ESP_PEER_ERR_NONE;
+        }
+#endif
         uint8_t response[2];
         size_t response_size = 0;
         jetkvm_hidrpc_context_t hidrpc_context = {

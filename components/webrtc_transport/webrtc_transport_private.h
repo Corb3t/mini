@@ -77,3 +77,25 @@ bool webrtc_transport_keyboard_change_pending(void);
 void webrtc_transport_datagram_arrived(void);
 
 void webrtc_transport_revoke_local(void);
+
+#if defined(__has_include)
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#endif
+#if CONFIG_JETKVM_EXP_REDUNDANT_WS_HID
+typedef struct {
+    uint64_t ws_frames_rx;
+    uint64_t dc_seq_frames_rx;
+    uint64_t ws_first_delivered;
+    uint64_t dc_first_delivered;
+    uint64_t duplicates_dropped;
+    uint64_t reordered_buffered;
+    uint64_t reordered_drained;
+    uint64_t gap_flushed;
+} webrtc_redundant_ws_hid_stats_t;
+
+void webrtc_transport_ws_hid_receive(uint32_t session_id, uint32_t generation,
+                                     const uint8_t *data, size_t size);
+void webrtc_transport_ws_hid_get_stats(webrtc_redundant_ws_hid_stats_t *out);
+#endif

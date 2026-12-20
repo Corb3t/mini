@@ -132,6 +132,11 @@ export interface RTCState {
 
   terminalChannel: RTCDataChannel | null;
   setTerminalChannel: (channel: RTCDataChannel | null) => void;
+
+  redundantWsHid: boolean;
+  setRedundantWsHid: (enabled: boolean) => void;
+  sendSignalingBinary: ((payload: Uint8Array) => boolean) | null;
+  setSignalingBinarySender: (sender: ((payload: Uint8Array) => boolean) | null) => void;
 }
 
 export const useRTCStore = create<RTCState>(set => ({
@@ -168,6 +173,11 @@ export const useRTCStore = create<RTCState>(set => ({
 
   terminalChannel: null,
   setTerminalChannel: channel => set({ terminalChannel: channel }),
+
+  redundantWsHid: false,
+  setRedundantWsHid: enabled => set({ redundantWsHid: enabled }),
+  sendSignalingBinary: null,
+  setSignalingBinarySender: sender => set({ sendSignalingBinary: sender }),
 }));
 
 export interface MouseMove {

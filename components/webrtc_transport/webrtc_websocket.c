@@ -92,6 +92,12 @@ static esp_err_t send_metadata(websocket_client_t *client)
     char *wire = NULL;
     if (data && cJSON_AddStringToObject(root, "type", "device-metadata") &&
         cJSON_AddStringToObject(data, "deviceVersion", esp_app_get_description()->version)) {
+#if CONFIG_JETKVM_EXP_REDUNDANT_WS_HID
+        if (!cJSON_AddBoolToObject(data, "redundantWsHid", true)) {
+            cJSON_Delete(root);
+            return ESP_ERR_NO_MEM;
+        }
+#endif
         wire = cJSON_PrintUnformatted(root);
     }
     cJSON_Delete(root);
@@ -559,6 +565,30 @@ static esp_err_t websocket_handler(httpd_req_t *req)
         if (err == ESP_OK) client->last_receive_us = esp_timer_get_time();
         return err;
     }
+#if CONFIG_JETKVM_EXP_REDUNDANT_WS_HID
+    if (frame.type == HTTPD_WS_TYPE_BINARY) {
+        uint8_t small_buf[64];
+        uint8_t *heap_buf = NULL;
+        if (!frame.final || frame.len < 7U || frame.len > 1024U) return ESP_ERR_INVALID_SIZE;
+        if (frame.len <= sizeof(small_buf)) {
+            frame.payload = small_buf;
+        } else {
+            heap_buf = jetkvm_memory_policy_control_alloc(frame.len);
+            if (!heap_buf) return ESP_ERR_NO_MEM;
+            frame.payload = heap_buf;
+        }
+        err = httpd_ws_recv_frame(req, &frame, frame.len);
+        if (err == ESP_OK) {
+            client->last_receive_us = esp_timer_get_time();
+            if (!close_unknown_host(client) && client->session_id != 0U && client->generation != 0U) {
+                webrtc_transport_ws_hid_receive(client->session_id, client->generation,
+                                                frame.payload, frame.len);
+            }
+        }
+        if (heap_buf) jetkvm_memory_policy_control_free(heap_buf);
+        return err;
+    }
+#endif
     if (frame.type != HTTPD_WS_TYPE_TEXT || !frame.final ||
         frame.len == 0 || frame.len > WS_MESSAGE_MAX) return ESP_ERR_INVALID_SIZE;
     uint8_t *wire = jetkvm_memory_policy_control_alloc(frame.len + 1U);

@@ -32,6 +32,33 @@ const HANDSHAKE_TIMEOUT = 30 * 1000; // 30 seconds
 const HANDSHAKE_MAX_ATTEMPTS = 10;
 const logger = new Logger({ name: "hidrpc" });
 
+const REDUNDANT_WS_HID_MAGIC = 0xe6;
+const REDUNDANT_WS_HID_FLAG_RELIABLE = 0x01;
+const REDUNDANT_WS_HID_FLAG_MOVEMENT = 0x02;
+const channelSeqMap = new WeakMap<RTCDataChannel, { reliableSeq: number; moveSeq: number }>();
+
+function wrapSequencedHidFrame(
+  channel: RTCDataChannel,
+  isMovement: boolean,
+  raw: Uint8Array,
+): Uint8Array {
+  let state = channelSeqMap.get(channel);
+  if (!state) {
+    state = { reliableSeq: 0, moveSeq: 0 };
+    channelSeqMap.set(channel, state);
+  }
+  const seq = isMovement ? ++state.moveSeq : ++state.reliableSeq;
+  const framed = new Uint8Array(6 + raw.length);
+  framed[0] = REDUNDANT_WS_HID_MAGIC;
+  framed[1] = isMovement ? REDUNDANT_WS_HID_FLAG_MOVEMENT : REDUNDANT_WS_HID_FLAG_RELIABLE;
+  framed[2] = (seq >>> 24) & 0xff;
+  framed[3] = (seq >>> 16) & 0xff;
+  framed[4] = (seq >>> 8) & 0xff;
+  framed[5] = seq & 0xff;
+  framed.set(raw, 6);
+  return framed;
+}
+
 export function doRpcHidHandshake(
   rpcHidChannel: RTCDataChannel,
   setRpcHidProtocolVersion: (version: number | null) => void,
@@ -166,6 +193,8 @@ export function useHidRpc(onHidRpcMessage?: (payload: RpcMessage) => void) {
     rpcHidUnreliableChannel,
     rpcHidUnreliableNonOrderedChannel,
     rpcHidProtocolVersion,
+    redundantWsHid,
+    sendSignalingBinary,
   } = useRTCStore();
 
   const rpcHidReady = useMemo(() => {
@@ -205,6 +234,31 @@ export function useHidRpc(onHidRpcMessage?: (payload: RpcMessage) => void) {
       }
       if (!data) return false;
 
+      if (redundantWsHid && !(message instanceof HandshakeMessage)) {
+        const isMovement = Boolean(useUnreliableChannel);
+        const framed = wrapSequencedHidFrame(rpcHidChannel, isMovement, data);
+        let dcSent = false;
+        try {
+          if (useUnreliableChannel) {
+            if (requireOrdered && rpcHidUnreliableReady) {
+              rpcHidUnreliableChannel?.send(framed as unknown as ArrayBuffer);
+              dcSent = true;
+            } else if (!requireOrdered && rpcHidUnreliableNonOrderedReady) {
+              rpcHidUnreliableNonOrderedChannel?.send(framed as unknown as ArrayBuffer);
+              dcSent = true;
+            }
+          }
+          if (!dcSent) {
+            rpcHidChannel.send(framed as unknown as ArrayBuffer);
+            dcSent = true;
+          }
+        } catch (e) {
+          logger.warn("DataChannel HID send failed", e);
+        }
+        const wsSent = sendSignalingBinary ? sendSignalingBinary(framed) : false;
+        return dcSent || wsSent;
+      }
+
       if (useUnreliableChannel) {
         if (requireOrdered && rpcHidUnreliableReady) {
           rpcHidUnreliableChannel?.send(data as unknown as ArrayBuffer);
@@ -225,6 +279,8 @@ export function useHidRpc(onHidRpcMessage?: (payload: RpcMessage) => void) {
       rpcHidReady,
       rpcHidUnreliableReady,
       rpcHidUnreliableNonOrderedReady,
+      redundantWsHid,
+      sendSignalingBinary,
     ],
   );
 
