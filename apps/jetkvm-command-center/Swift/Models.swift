@@ -757,6 +757,17 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
         }
     }
 
+    func resolvedNativeFaceTTL(defaultTTL: Int = 45) -> Int {
+        var telTtl = 0
+        if case .number(let n)? = rawTelemetry?["ttl_sec"] {
+            telTtl = Int(n)
+        } else if case .number(let n)? = rawTelemetry?["ttlSec"] {
+            telTtl = Int(n)
+        }
+        let best = max(ttlSec, telTtl)
+        return max(45, best > 0 ? best : defaultTTL)
+    }
+
     func clampedWirePayload(activate: Bool) -> [String: Any] {
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
         let cleanTag = String((tag.isEmpty ? "LIVE" : tag).trimmingCharacters(in: .whitespacesAndNewlines).prefix(15))

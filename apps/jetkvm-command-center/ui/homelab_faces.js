@@ -234,6 +234,7 @@ export function normalizeBambuTelemetry(raw) {
     aux: padSeries(raw.aux, right),
     plate: padSeries(raw.plate, bed),
     air: padSeries(raw.air, chamber),
+    ttl_sec: Number(raw.ttl_sec ?? raw.ttlSec ?? 0) || undefined,
     tick: Number(raw.tick || 0)
   }
 }
@@ -270,18 +271,25 @@ export function normalizeUnraidTelemetry(raw) {
       cpu: padSeries(raw.history?.cpu, cpu),
       ram: padSeries(raw.history?.ram, ram)
     },
+    ttl_sec: Number(raw.ttl_sec ?? raw.ttlSec ?? 0) || undefined,
     tick: Number(raw.tick || 0)
   }
 }
 
-function renderMissing(printer, bg, accent, fg = WHITE) {
+function renderMissing(printer, bg, accent, fg = WHITE, stale = false) {
   const chips = printer
     ? [['print', 'Job'], ['layer', 'Layer'], ['chamber', 'Temp'], ['spool', 'AMS']]
     : [['cpu', 'Host'], ['array', 'Array'], ['docker', 'Docker'], ['wifi', 'Net']]
+  const title = stale
+    ? (printer ? 'Printer data stale' : 'Server data stale')
+    : (printer ? 'No printer data' : 'No server data')
+  const subtitle = stale
+    ? (printer ? 'Waiting for Bambu update' : 'Waiting for Unraid update')
+    : (printer ? 'Start Bambu collector' : 'Start Unraid collector')
   return rect(0, 0, 240, 240, bg) +
-    glyph('offline', 105, 44, 30, accent) +
-    mid(120, 93, printer ? 'No printer data' : 'No server data', 19, fg, 760) +
-    mid(120, 114, printer ? 'Start Bambu collector' : 'Start Unraid collector', 13.5, accent, 580) +
+    glyph(stale ? 'clock' : 'offline', 105, 44, 30, accent) +
+    mid(120, 93, title, 19, fg, 760) +
+    mid(120, 114, subtitle, 13.5, accent, 580) +
     rect(13, 126, 214, 1, fg, 0, 0.22) +
     chips.map(([ic, lbl], i) => {
       const x = 14 + (i % 2) * 112
@@ -328,10 +336,10 @@ function netRow(u, y, c, fg = WHITE) {
   return glyph('offline', 12, y, 18, c) + txt(38, y + 15, 'Check AP feed', 14.5, fg, 660)
 }
 
-function renderBambuBody(layout, d) {
+function renderBambuBody(layout, d, stale = false) {
   if (layout === 'bambu_build_plate') {
     const bg = '#081914', mint = '#6dfbb3', muted = '#afccc3'
-    if (!d) return renderMissing(true, bg, mint)
+    if (!d) return renderMissing(true, bg, mint, WHITE, stale)
     const c = d.held ? '#ffb964' : mint
     const top = d.total > 0 ? Math.round((d.layer / d.total) * 40) : Math.round((d.pct / 100) * 40)
     const cx = 62, py = 140
@@ -373,7 +381,7 @@ function renderBambuBody(layout, d) {
 
   if (layout === 'bambu_time_dial') {
     const bg = '#1f1221', sun = '#ffaf65', pink = '#ff92bd', cool = '#e9ccee'
-    if (!d) return renderMissing(true, bg, sun)
+    if (!d) return renderMissing(true, bg, sun, WHITE, stale)
     let ticks = ''
     for (let i = 0; i < 31; i++) {
       const a = ((135 + i * 9) * Math.PI) / 180
@@ -398,7 +406,7 @@ function renderBambuBody(layout, d) {
 
   if (layout === 'bambu_thermals') {
     const bg = '#0b1428', ice = '#78e3ff', lime = '#adf790'
-    if (!d) return renderMissing(true, bg, ice)
+    if (!d) return renderMissing(true, bg, ice, WHITE, stale)
     const rows = [
       ['Left', d.hot, '#ff9b77', 'nozzle', d.nozzle],
       ['Right', d.aux, '#f7ce77', 'nozzle', d.right],
@@ -426,7 +434,7 @@ function renderBambuBody(layout, d) {
 
   if (layout === 'bambu_spool_rack') {
     const bg = '#15151b', fg = '#fcfaf6', mint = '#75f6ae'
-    if (!d) return renderMissing(true, bg, mint)
+    if (!d) return renderMissing(true, bg, mint, WHITE, stale)
     const c = d.held ? '#ffb862' : mint
     const topRight = d.held ? d.phase : (d.idle && d.humidity != null ? `RH ${d.humidity}%` : `${d.source} · ${d.material}`)
     const reels = d.spools.slice(0, 4).map((sp, i) => {
@@ -453,7 +461,7 @@ function renderBambuBody(layout, d) {
 
   if (layout === 'bambu_layer_stack') {
     const bg = '#162b89', blue = '#77eeff', lemon = '#fff788'
-    if (!d) return renderMissing(true, bg, blue)
+    if (!d) return renderMissing(true, bg, blue, WHITE, stale)
     const filledN = d.total > 0 ? Math.floor((d.layer * 20) / d.total) : Math.floor((d.pct * 20) / 100)
     let stack = ''
     for (let i = 0; i < 20; i++) {
@@ -476,7 +484,7 @@ function renderBambuBody(layout, d) {
   }
 
   const bg = '#fff6df', accent = '#a32f0a'
-  if (!d) return renderMissing(true, bg, accent, INK)
+  if (!d) return renderMissing(true, bg, accent, INK, stale)
   let perf = ''
   for (let i = 0; i < 24; i++) perf += rect(12 + i * 9, 198, 5, 1.5, '#a39a89')
   return rect(0, 0, 240, 240, bg) +
@@ -492,12 +500,12 @@ function renderBambuBody(layout, d) {
     heatPair(d, 12, 206, accent, accent, INK, 56)
 }
 
-function renderUnraidBody(layout, u) {
+function renderUnraidBody(layout, u, stale = false) {
   const tbStr = u ? `${u.used_tb.toFixed(1)}/${u.total_tb.toFixed(1)} TB` : '--'
 
   if (layout === 'unraid_array_bay') {
     const bg = '#15161a', gold = '#ffb565', aqua = '#79dcec', lime = '#b4f184'
-    if (!u) return renderMissing(false, bg, gold)
+    if (!u) return renderMissing(false, bg, gold, WHITE, stale)
     const bays = u.disks.slice(0, 4).map((dk, i) => {
       const y = 64 + i * 20
       const pct = Math.max(0, Math.min(100, Math.round(Number(dk.pct || 0))))
@@ -518,7 +526,7 @@ function renderUnraidBody(layout, u) {
 
   if (layout === 'unraid_container_wall') {
     const bg = '#0a1c23', mint = '#63f4c7', warn = '#ffa575', cyan = '#75dafa'
-    if (!u) return renderMissing(false, bg, mint)
+    if (!u) return renderMissing(false, bg, mint, WHITE, stale)
     const st = u.problem ? warn : mint
     const sub = u.problem && u.problem_label
       ? u.problem_label
@@ -551,7 +559,7 @@ function renderUnraidBody(layout, u) {
 
   if (layout === 'unraid_airwaves') {
     const bg = '#121435', blue = '#78d9ff', pink = '#ff9cb7', yellow = '#ffdb83'
-    if (!u) return renderMissing(false, bg, blue)
+    if (!u) return renderMissing(false, bg, blue, WHITE, stale)
     let topBlock
     if (u.wlan) {
       const w = u.wlan
@@ -595,7 +603,7 @@ function renderUnraidBody(layout, u) {
     const vals = [u?.cpu || 0, u?.ram || 0, u?.capacity || 0]
     const keys = ['cpu', 'ram', 'array']
     const lbls = ['CPU', 'RAM', 'Array']
-    if (!u) return renderMissing(false, bg, cols[0])
+    if (!u) return renderMissing(false, bg, cols[0], WHITE, stale)
     const rings = [0, 1, 2].map(i => {
       const r = 46 - i * 12.5
       const y = 44 + i * 39
@@ -614,7 +622,7 @@ function renderUnraidBody(layout, u) {
 
   if (layout === 'unraid_topology') {
     const bg = '#1d1331', violet = '#cbabff', gold = '#ffda7d', mint = '#68f2c7', warn = '#ff9b86'
-    if (!u) return renderMissing(false, bg, violet)
+    if (!u) return renderMissing(false, bg, violet, WHITE, stale)
     const c = u.problem ? warn : mint
     const blades = [0, 1, 2].map(i => {
       const y = 42 + i * 15
@@ -645,7 +653,7 @@ function renderUnraidBody(layout, u) {
   }
 
   const bg = '#f1f4ea', teal = '#006550', blue = '#1b4baf', red = '#a9370f'
-  if (!u) return renderMissing(false, bg, teal, INK)
+  if (!u) return renderMissing(false, bg, teal, INK, stale)
   const net = u.wlan || u.lan
   const netBlock = net
     ? glyph(u.wlan ? 'wifi' : 'net', 12, 117, 18, teal) +
@@ -670,13 +678,14 @@ function renderUnraidBody(layout, u) {
 }
 
 export function renderHomelabFaceInnerSvg(layout, telemetry, portStatus = null) {
+  const stale = portStatus?.issue === 'stale' || !!telemetry?.stale
   let body = ''
   if (isBambuFaceLayout(layout)) {
     const d = normalizeBambuTelemetry(telemetry)
-    body = renderBambuBody(layout, d)
+    body = renderBambuBody(layout, d, stale)
   } else {
     const u = normalizeUnraidTelemetry(telemetry)
-    body = renderUnraidBody(layout, u)
+    body = renderUnraidBody(layout, u, stale)
   }
   return body + renderMiniPortBarSvg(portStatus)
 }

@@ -676,7 +676,7 @@ function go(action, value) {
               .filter(r => r[0] || r[1])
           : [],
         ttlSec: Math.max(5, Number(value.card?.ttlSec || 120)),
-        ageSec: 0,
+        ageSec: Math.max(0, Math.floor(Number(value.card?.ageSec ?? value.card?.age_sec ?? 0) || 0)),
         mode,
         faceId,
         ...(value.card?.layout
