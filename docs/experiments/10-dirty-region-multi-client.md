@@ -69,7 +69,7 @@ Any single stale or missing region in the `3 x 10` multi-token trials, or any no
 
 - **Suite 1 (`A -> Change -> B -> A`):**
   - Step 1 (`A` full `1200x670`): `[94.62, 112.98, 96.06, 98.19, 100.95, 124.37, 126.93, 92.74, 151.62, 94.21]`
-  - Step 3 (`B` `screenshot`): `[118.84, 88.87, 70.11, 104.50, 75.42, 79.25, 69.18, 75.61, 80.16, 84.95]` (Trial 1 returned `B`'s initial `1200x670` full frame; Trials `2..10` returned `B`'s `992,16 208x64` crop)
+  - Step 3 (`B` `screenshot`): `[118.84, 88.87, 70.11, 104.50, 75.42, 79.25, 69.18, 75.61, 80.16, 84.95]` (Trial 1 returned `B`'s initial `1200x670` full frame, while Trials `2..10` returned `B`'s `992,16 208x64` crop)
   - Step 4 (`A` `screenshot`): `[82.92, 99.50, 67.90, 97.88, 95.74, 98.49, 66.87, 102.36, 67.09, 89.98]` (`10 / 10` returned `208x64` JPEG at `992,16`)
 - **Suite 2 (`B -> Change -> A -> B`):**
   - Step 1 (`B` full `1200x670`): `[130.42, 129.37, 123.58, 99.10, 1466.65, 131.67, 127.73, 93.94, 97.04, 102.72]`
