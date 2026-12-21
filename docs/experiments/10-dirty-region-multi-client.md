@@ -239,3 +239,43 @@ Raw wall times (`ms`, `n = 10` per suite):
   - With all `4` baseline slots active (`86,512` B `s_dirty` allocated in `controlArena`), `/webrtc/stats` reported `controlArenaFree = 1,180,504` B (`1,152.84 KiB`), `controlArenaMinimum = 1,133,400` B (`1,106.84 KiB` low-water free out of `1,310,720` B), `controlAllocationFailures = 0`, and `admissionDenials = 0`.
   - With `s_dirty` primed in `controlArena` prior to starting the walk, `tools/combined_load/run.sh --list=short` completed in **`3m23s`** with **`PASS`**, **`USABILITY: no glitch`**, and **`1,986 KiB/s`** median upload throughput.
 - **Wrap-Up Device State:** `mac-mini-kvm` was restored to starting firmware `stock-029bedb-wifi/jetkvm-mini.bin` (`0.5.26-g0d04c`, SHA-256 `ffe1347f508c1c6bf53d97fce69a474f4ef92e9c5ca84bcb6b015041b68ce9c1`, `appElfSha256 = 17b2f5bf...`) with Tailscale re-enabled and live `1920x1080@30` MCP `screenshot` verified.
+
+---
+
+## Step 2 Addendum: Per-Token Slot Cap (`2 / 4`) and Forced Full-Frame Refresh (`10` Deltas or `60 s`)
+
+### Pre-Code Contract (Locked Before Writing C Code)
+
+#### Locked Parameters (Do Not Tune)
+
+1. **Base branch:** Rebased onto `fix/signaling-socket-contention` (`e9d6e5f`) on branch `exp/10-capped-explicit-baseline` so all testing runs with **Tailscale ON** and an active WebRTC viewer.
+2. **Per-token slot cap (`2` of `4` slots):**
+   - `VIDEO_SCREENSHOT_BASELINE_SLOTS = 4U`, `VIDEO_SCREENSHOT_MAX_SLOTS_PER_TOKEN = 2U`.
+   - One token (`token_key`) may hold at most `2` of the `4` baseline slots.
+   - When a token already holds `2` slots and needs a third slot (`slot == NULL`), firmware evicts that same token's oldest slot (`min last_seq` for `token_key`) and never evicts another token's slot.
+   - When a token holds `1` slot and needs a second slot, it takes a free (`baseline_id == 0U`) or `>= 60 s`-expired slot if one exists. When all other slots belong to live (`< 60 s`) tokens, it reuses its own existing slot rather than evicting another live token.
+   - Cross-token eviction of a live slot occurs only when the requesting token currently holds `0` slots (`owned_count == 0`) and all `4` slots are occupied, preferring the oldest slot of any token currently holding `2` slots before falling back to global LRU oldest.
+3. **Forced full-frame refresh (`10` consecutive deltas or `60 s` age):**
+   - `VIDEO_SCREENSHOT_MAX_CONSECUTIVE_DELTAS = 10U`, `VIDEO_SCREENSHOT_MAX_FULL_AGE_US = (60LL * 1000000LL)`.
+   - Each slot records `uint8_t delta_count` (`0` on every full frame, incremented by `1` on each cropped or `unchanged` delta response) and `int64_t full_time_us` (`esp_timer_get_time()` timestamp of that chain's last full frame).
+   - When a call presents a matching `(token_key, baseline_id, width, height)` slot whose `delta_count >= 10U` (chain has produced `10` consecutive deltas, so this `11`th delta request in the chain triggers refresh) **or** `(now_us - slot->full_time_us) >= 60,000,000 us`, firmware encodes a full frame, resets `delta_count = 0U` and `full_time_us = now_us`, rotates `slot->baseline_id`, sets `screenshot->dirty_scheduled_full = true`, and emits `"scheduled full frame"` plus the new `Baseline` number in the tool text.
+
+#### Hypothesis
+
+1. Under a `500 ms` noisy polling token `M` calling `screenshot({})` without `baseline`, `M` is confined to its own slot(s) and never evicts concurrent delta chains on tokens `A`, `B`, and `C` (`10 / 10` trials).
+2. Opening three concurrent chains under one token evicts that token's own oldest chain on the third open while leaving other tokens' slots intact (`10 / 10` trials).
+3. After seeding a chain (`delta_count = 0`) and issuing `10` consecutive delta calls (`delta_count` reaching `10`), the `11`th call passing `baseline` in that chain returns a scheduled full frame with a new `Baseline` (`10 / 10` trials), as does any delta request made at `61` seconds (`>= 60 s`) after the chain's last full frame (`10 / 10` trials).
+4. All Experiment 10 safety and lifecycle invariants continue to pass `100%` with Tailscale enabled, `s_dirty` grows by `+32` B (`86,512 -> 86,544` B in `controlArena`), and `combined_load --list=short` passes with Tailscale ON.
+
+#### Method
+
+On `mac-mini-kvm` running `exp/10-capped-explicit-baseline` with **Tailscale ON**:
+1. **Noisy client (`10` trials):** Start background loop on Token `M` calling `screenshot({})` (no `baseline`) every `500 ms`. Concurrently run `10` trials where Tokens `A`, `B`, and `C` each seed a chain, mutate `#mutate-badge`, and execute delta steps passing their respective `baseline` numbers. Verify `A`, `B`, and `C` receive deltas (never evicted to full frames) on every eligible step across all `10` trials.
+2. **Same-token cap (`10` trials):** While Tokens `B` and `C` hold live baselines, Token `A` opens three chains (`c1`, `c2`, `c3` via `screenshot({})`). Mutate `#mutate-badge` and call `screenshot({baseline})` on `c1`, `c2`, `c3`, `B`, and `C`. Verify `c1` (oldest of `A`) was evicted to a full frame while `c2`, `c3`, `B`, and `C` all return valid deltas (`10 / 10`).
+3. **Refresh by count (`10` trials):** Seed a chain with `screenshot({})`, execute `10` consecutive delta calls (`1..10` passing rotated `baseline`), and execute the `11`th call passing `baseline`. Verify calls `1..10` return deltas and call `11` returns a `1200x670` full frame whose text announces a scheduled full frame and a rotated `Baseline` (`10 / 10`).
+4. **Refresh by age (`10` trials):** Seed chains (`4 + 4 + 2 = 10` trials across `3` waves of `61.2 s` using up to `4` distinct tokens concurrently), wait `61` seconds, and request `{baseline}`. Verify all `10 / 10` return a `1200x670` scheduled full frame with a rotated `Baseline` (plus a `< 60 s` control confirming deltas still hit before `60 s`).
+5. **Full Experiment 10 safety matrix + Tailscale-ON `combined_load --list=short`:** Rerun all `3 x 10` interleaving suites, cross-token isolation, shared-token 2-process, forked-subagent single-use rotation, compaction, reconnect, revoke/recreate, Mini restart, record `controlArena` telemetry, and run `tools/combined_load/run.sh --list=short` with Tailscale ON.
+
+#### Decision Rule (Locked Before Coding)
+
+Any single failure in the `4 x 10` cap/refresh suites, any single stale or missing region in the Experiment 10 safety matrix, or any glitch/failure in Tailscale-ON `combined_load --list=short` fails the build. Do not tune parameters after seeing data.
