@@ -269,16 +269,18 @@ static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
 static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
 {
     api_delay_ms(MCP_SETTLE_DELAY_MS);
-    /* Each probe costs the video stream a frame, so the probe that finds
-     * the screen unchanged also gives the JPEG. */
+    void *settle_cells = jetkvm_memory_policy_control_alloc(
+        JETKVM_VIDEO_SCREENSHOT_SETTLE_CELLS_BYTES);
     jetkvm_video_screenshot_request_t probe = {
         .fingerprint_only = true,
+        .settle_cells = settle_cells,
         .settle_ms = (uint16_t)(MCP_SETTLE_TIMEOUT_US / 1000),
     };
     const int64_t deadline = esp_timer_get_time() + MCP_SETTLE_TIMEOUT_US;
     for (;;) {
         const char *reason = api_screenshot(&probe, screenshot);
         if (reason || screenshot->jpeg) {
+            jetkvm_memory_policy_control_free(settle_cells);
             return reason;
         }
         if (esp_timer_get_time() > deadline) {
@@ -286,8 +288,11 @@ static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
         }
         probe.jpeg_if_unchanged = true;
         probe.unchanged_fingerprint = screenshot->fingerprint;
+        probe.settle_width = screenshot->width;
+        probe.settle_height = screenshot->height;
         api_delay_ms(MCP_SETTLE_INTERVAL_MS);
     }
+    jetkvm_memory_policy_control_free(settle_cells);
     const jetkvm_video_screenshot_request_t whole = { 0 };
     return api_screenshot(&whole, screenshot);
 }

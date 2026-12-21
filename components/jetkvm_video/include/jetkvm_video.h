@@ -128,6 +128,9 @@ typedef struct {
      * unchanged_fingerprint. */
     bool jpeg_if_unchanged;
     uint32_t unchanged_fingerprint;
+    void *settle_cells;
+    uint16_t settle_width;
+    uint16_t settle_height;
     /* The wait for a frame while frames come. When no frame came in the
      * last second (video sleep, hidden host display, a new mode), the wait
      * is at least JETKVM_VIDEO_SCREENSHOT_COLD_START_MS. */
@@ -141,6 +144,9 @@ typedef struct {
 /* The largest screenshot. */
 #define JETKVM_VIDEO_SCREENSHOT_MAX_WIDTH 1280U
 #define JETKVM_VIDEO_SCREENSHOT_MAX_HEIGHT 720U
+#define JETKVM_VIDEO_SCREENSHOT_SETTLE_CELLS_BYTES \
+    ((size_t)(JETKVM_VIDEO_SCREENSHOT_MAX_WIDTH / 8U) * \
+     (JETKVM_VIDEO_SCREENSHOT_MAX_HEIGHT / 8U) * 3U)
 /* The largest JPEG that a screenshot of OS Services can have. */
 #define JETKVM_VIDEO_GUEST_SCREENSHOT_MAX_BYTES (1024U * 1024U)
 

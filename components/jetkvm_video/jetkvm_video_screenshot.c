@@ -402,11 +402,24 @@ static jetkvm_video_screenshot_result_t screenshot_finish(
     uint32_t *quality)
 {
     if (request->fingerprint_only) {
-        screenshot->fingerprint = video_screenshot_fingerprint(
-            picture, plan->width, plan->height, plan->encode_width);
-        if (!request->jpeg_if_unchanged ||
-            screenshot->fingerprint != request->unchanged_fingerprint) {
-            return JETKVM_VIDEO_SCREENSHOT_OK;
+        if (request->settle_cells != NULL) {
+            const bool can_compare = request->jpeg_if_unchanged &&
+                request->settle_width == plan->width &&
+                request->settle_height == plan->height;
+            const bool settled = video_screenshot_settle_compare_and_update(
+                picture, plan->width, plan->height, plan->encode_width,
+                (video_screenshot_settle_cell_t *)request->settle_cells,
+                can_compare);
+            if (!settled) {
+                return JETKVM_VIDEO_SCREENSHOT_OK;
+            }
+        } else {
+            screenshot->fingerprint = video_screenshot_fingerprint(
+                picture, plan->width, plan->height, plan->encode_width);
+            if (!request->jpeg_if_unchanged ||
+                screenshot->fingerprint != request->unchanged_fingerprint) {
+                return JETKVM_VIDEO_SCREENSHOT_OK;
+            }
         }
     }
     if (__atomic_load_n(&s_pauses, __ATOMIC_ACQUIRE) != 0U) {

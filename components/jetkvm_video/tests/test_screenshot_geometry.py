@@ -221,14 +221,89 @@ static void test_jpeg_set_size(void)
     assert(video_screenshot_jpeg_set_size(no_soi, sizeof(no_soi), 2, 2) == 0);
 }
 
+static void test_settle_cells(void)
+{
+    enum { W = 1200, H = 670, EW = 1200, EH = 672 };
+    const size_t line = (size_t)EW * 3U / 2U;
+    const size_t bytes = line * EH;
+    uint8_t *buf = aligned_alloc(64, (bytes + 63U) & ~(size_t)63U);
+    video_screenshot_settle_cell_t *cells = calloc(
+        VIDEO_SCREENSHOT_SETTLE_MAX_CELLS, sizeof(*cells));
+    assert(buf && cells);
+    memset(buf, 128, bytes);
+
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, false));
+    assert(video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, true));
+
+    for (size_t r = 0; r < H; r++) {
+        uint8_t *row = buf + r * line;
+        for (size_t p = 0; p < W / 2U; p++) {
+            row[p * 3U] = (uint8_t)(128 + ((r & 1U) ? 2 : -2));
+            row[p * 3U + 1U] = 130;
+            row[p * 3U + 2U] = 126;
+        }
+    }
+    assert(video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, true));
+
+    memset(buf, 128, bytes);
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, false));
+    for (uint32_t r = 0; r < 8; r++) {
+        uint8_t *row = buf + r * line;
+        for (uint32_t p = 0; p < 4; p++) {
+            row[p * 3U + 1U] = 131;
+            row[p * 3U + 2U] = 131;
+        }
+    }
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, true));
+
+    memset(buf, 128, bytes);
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, false));
+    for (uint32_t r = 664; r < 670; r++) {
+        uint8_t *row = buf + r * line;
+        for (uint32_t p = 0; p < 4; p++) {
+            row[p * 3U + 1U] = 131;
+            row[p * 3U + 2U] = 131;
+        }
+    }
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, true));
+
+    memset(buf, 128, bytes);
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, false));
+    for (uint32_t r = 0; r < 8; r++) {
+        if ((r & 1U) == 1U) {
+            uint8_t *row = buf + r * line;
+            for (uint32_t p = 0; p < 4; p++) {
+                row[p * 3U] = 131;
+            }
+        }
+    }
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, true));
+
+    memset(buf, 128, bytes);
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, false));
+    for (uint32_t r = 0; r < 8; r++) {
+        if ((r & 1U) == 0U) {
+            uint8_t *row = buf + r * line;
+            for (uint32_t p = 0; p < 4; p++) {
+                row[p * 3U] = 125;
+            }
+        }
+    }
+    assert(!video_screenshot_settle_compare_and_update(buf, W, H, EW, cells, true));
+
+    free(cells);
+    free(buf);
+}
+
 int main(void)
 {
     test_plan();
     test_pad();
     test_fingerprint();
     test_jpeg_set_size();
+    test_settle_cells();
     puts("screenshot: fit to 1280x720 in eighths, even crops, MCU encode "
-         "size, edge padding, fingerprint, SOF0 size: PASS");
+         "size, edge padding, fingerprint, SOF0 size, settle cells: PASS");
 }
 '''
 

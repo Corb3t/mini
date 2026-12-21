@@ -18,6 +18,20 @@
 #define VIDEO_SCREENSHOT_MCU 16U
 #define VIDEO_SCREENSHOT_PICTURE_MAX_BYTES \
     ((size_t)VIDEO_SCREENSHOT_MAX_WIDTH * VIDEO_SCREENSHOT_MAX_HEIGHT * 3U / 2U)
+#define VIDEO_SCREENSHOT_SETTLE_CELL 8U
+#define VIDEO_SCREENSHOT_SETTLE_THRESHOLD 2U
+#define VIDEO_SCREENSHOT_SETTLE_MAX_COLS \
+    (VIDEO_SCREENSHOT_MAX_WIDTH / VIDEO_SCREENSHOT_SETTLE_CELL)
+#define VIDEO_SCREENSHOT_SETTLE_MAX_ROWS \
+    (VIDEO_SCREENSHOT_MAX_HEIGHT / VIDEO_SCREENSHOT_SETTLE_CELL)
+#define VIDEO_SCREENSHOT_SETTLE_MAX_CELLS \
+    (VIDEO_SCREENSHOT_SETTLE_MAX_COLS * VIDEO_SCREENSHOT_SETTLE_MAX_ROWS)
+
+typedef struct {
+    uint8_t y;
+    uint8_t u;
+    uint8_t v;
+} video_screenshot_settle_cell_t;
 
 _Static_assert(VIDEO_SCREENSHOT_MAX_WIDTH % VIDEO_SCREENSHOT_MCU == 0 &&
                VIDEO_SCREENSHOT_MAX_HEIGHT % VIDEO_SCREENSHOT_MCU == 0,
@@ -196,6 +210,74 @@ static inline uint32_t video_screenshot_fingerprint(const uint8_t *pixels,
     hash *= 0xc2b2ae35U;
     hash ^= hash >> 16;
     return hash;
+}
+
+static inline bool video_screenshot_settle_compare_and_update(
+    const uint8_t *pixels, uint32_t width, uint32_t height,
+    uint32_t encode_width, video_screenshot_settle_cell_t *cells, bool compare)
+{
+    const size_t line = (size_t)encode_width * 3U / 2U;
+    const uint32_t cols =
+        (width + VIDEO_SCREENSHOT_SETTLE_CELL - 1U) / VIDEO_SCREENSHOT_SETTLE_CELL;
+    const uint32_t rows =
+        (height + VIDEO_SCREENSHOT_SETTLE_CELL - 1U) / VIDEO_SCREENSHOT_SETTLE_CELL;
+    bool changed = false;
+    for (uint32_t cy = 0U; cy < rows; cy++) {
+        const uint32_t y0 = cy * VIDEO_SCREENSHOT_SETTLE_CELL;
+        uint32_t y1 = y0 + VIDEO_SCREENSHOT_SETTLE_CELL;
+        if (y1 > height) {
+            y1 = height;
+        }
+        const uint32_t h_px = y1 - y0;
+        const uint32_t half_h = h_px / 2U;
+        for (uint32_t cx = 0U; cx < cols; cx++) {
+            const uint32_t x0 = cx * VIDEO_SCREENSHOT_SETTLE_CELL;
+            uint32_t x1 = x0 + VIDEO_SCREENSHOT_SETTLE_CELL;
+            if (x1 > width) {
+                x1 = width;
+            }
+            const uint32_t w_px = x1 - x0;
+            const uint32_t p0 = x0 / 2U;
+            const uint32_t p1 = x1 / 2U;
+            uint32_t y_sum = 0U;
+            uint32_t c0_sum = 0U;
+            uint32_t c1_sum = 0U;
+            for (uint32_t r = y0; r < y1; r++) {
+                const uint8_t *row_ptr = pixels + (size_t)r * line;
+                uint32_t *c_dst = (r & 1U) == 0U ? &c0_sum : &c1_sum;
+                for (uint32_t p = p0; p < p1; p++) {
+                    const size_t off = (size_t)p * 3U;
+                    *c_dst += row_ptr[off];
+                    y_sum += row_ptr[off + 1U];
+                    y_sum += row_ptr[off + 2U];
+                }
+            }
+            const uint32_t n_y = w_px * h_px;
+            const uint32_t n_c = (p1 - p0) * half_h;
+            const uint8_t mean_y = (uint8_t)((y_sum + n_y / 2U) / n_y);
+            const uint8_t mean_v = (uint8_t)((c0_sum + n_c / 2U) / n_c);
+            const uint8_t mean_u = (uint8_t)((c1_sum + n_c / 2U) / n_c);
+            video_screenshot_settle_cell_t *cell =
+                &cells[(size_t)cy * cols + cx];
+            if (compare) {
+                const int dy = (int)mean_y - (int)cell->y;
+                const int du = (int)mean_u - (int)cell->u;
+                const int dv = (int)mean_v - (int)cell->v;
+                if (dy > (int)VIDEO_SCREENSHOT_SETTLE_THRESHOLD ||
+                    dy < -(int)VIDEO_SCREENSHOT_SETTLE_THRESHOLD ||
+                    du > (int)VIDEO_SCREENSHOT_SETTLE_THRESHOLD ||
+                    du < -(int)VIDEO_SCREENSHOT_SETTLE_THRESHOLD ||
+                    dv > (int)VIDEO_SCREENSHOT_SETTLE_THRESHOLD ||
+                    dv < -(int)VIDEO_SCREENSHOT_SETTLE_THRESHOLD) {
+                    changed = true;
+                }
+            }
+            cell->y = mean_y;
+            cell->u = mean_u;
+            cell->v = mean_v;
+        }
+    }
+    return compare && !changed;
 }
 
 /* The encoder writes the encode size into SOF0. With the picture size there,
