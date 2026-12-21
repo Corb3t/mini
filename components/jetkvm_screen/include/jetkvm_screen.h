@@ -319,6 +319,29 @@ uint8_t jetkvm_screen_get_mac_face_layout(void);
 bool jetkvm_screen_mac_face_fullbleed_active(void);
 void jetkvm_screen_set_view_change_hook(void (*hook)(void));
 
+#define JETKVM_SCREEN_REPAINT_RING_CAP 32U
+
+typedef struct {
+    uint32_t seq;
+    uint32_t paint_us;
+    uint32_t refr_us;
+    uint32_t pixels;
+} jetkvm_screen_repaint_sample_t;
+
+typedef struct {
+    uint32_t count;
+    uint32_t full_count;
+    uint32_t partial_count;
+    uint64_t paint_sum_us;
+    uint32_t paint_max_us;
+    uint64_t refr_sum_us;
+    uint32_t refr_max_us;
+    size_t sample_count;
+    jetkvm_screen_repaint_sample_t samples[JETKVM_SCREEN_REPAINT_RING_CAP];
+} jetkvm_screen_repaint_stats_t;
+
+bool jetkvm_screen_get_repaint_stats(jetkvm_screen_repaint_stats_t *out);
+
 #ifdef __cplusplus
 }
 #endif

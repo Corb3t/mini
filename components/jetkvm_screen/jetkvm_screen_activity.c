@@ -16,6 +16,7 @@
 #include <lvgl.h>
 
 #ifdef ESP_PLATFORM
+#include "sdkconfig.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -1280,11 +1281,31 @@ static bool resolve_strip_target(lv_event_t *e,
     return true;
 }
 
+#if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
+static portMUX_TYPE s_repaint_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_pass_paint_us;
+static uint32_t s_pass_pixels;
+static uint32_t s_pass_strips;
+static uint32_t s_repaint_count;
+static uint32_t s_repaint_full_count;
+static uint32_t s_repaint_partial_count;
+static uint64_t s_repaint_paint_sum_us;
+static uint32_t s_repaint_paint_max_us;
+static uint64_t s_repaint_refr_sum_us;
+static uint32_t s_repaint_refr_max_us;
+static jetkvm_screen_repaint_sample_t s_repaint_ring[JETKVM_SCREEN_REPAINT_RING_CAP];
+static size_t s_repaint_ring_head;
+static size_t s_repaint_ring_count;
+#endif
+
 static void on_mac_face_draw_main(lv_event_t *e)
 {
     if (!s_mac_has_rendered) {
         return;
     }
+#if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
+    int64_t t0 = esp_timer_get_time();
+#endif
     uint16_t *dst = NULL;
     int stride_px = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (!resolve_strip_target(e, &dst, &stride_px, &x0, &y0, &x1, &y1)) {
@@ -1292,6 +1313,88 @@ static void on_mac_face_draw_main(lv_event_t *e)
     }
     jetkvm_screen_mac_face_render_strip(dst, stride_px, x0, y0, x1, y1,
                                         &s_mac_render_state);
+#if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
+    int64_t t1 = esp_timer_get_time();
+    if (t1 > t0) {
+        s_pass_paint_us += (uint32_t)(t1 - t0);
+    }
+    if (x1 > x0 && y1 > y0) {
+        s_pass_pixels += (uint32_t)((x1 - x0) * (y1 - y0));
+    }
+    ++s_pass_strips;
+#endif
+}
+
+void jetkvm_screen_activity_finish_refr_pass(uint32_t refr_us)
+{
+#if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
+    if (s_pass_strips == 0U) {
+        return;
+    }
+    uint32_t paint_us = s_pass_paint_us;
+    uint32_t pixels = s_pass_pixels;
+    s_pass_paint_us = 0U;
+    s_pass_pixels = 0U;
+    s_pass_strips = 0U;
+
+    taskENTER_CRITICAL(&s_repaint_mux);
+    uint32_t seq = ++s_repaint_count;
+    if (pixels >= (JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT)) {
+        ++s_repaint_full_count;
+    } else {
+        ++s_repaint_partial_count;
+    }
+    s_repaint_paint_sum_us += paint_us;
+    if (paint_us > s_repaint_paint_max_us) {
+        s_repaint_paint_max_us = paint_us;
+    }
+    s_repaint_refr_sum_us += refr_us;
+    if (refr_us > s_repaint_refr_max_us) {
+        s_repaint_refr_max_us = refr_us;
+    }
+    s_repaint_ring[s_repaint_ring_head] = (jetkvm_screen_repaint_sample_t){
+        .seq = seq,
+        .paint_us = paint_us,
+        .refr_us = refr_us,
+        .pixels = pixels,
+    };
+    s_repaint_ring_head = (s_repaint_ring_head + 1U) % JETKVM_SCREEN_REPAINT_RING_CAP;
+    if (s_repaint_ring_count < JETKVM_SCREEN_REPAINT_RING_CAP) {
+        ++s_repaint_ring_count;
+    }
+    taskEXIT_CRITICAL(&s_repaint_mux);
+#else
+    (void)refr_us;
+#endif
+}
+
+bool jetkvm_screen_get_repaint_stats(jetkvm_screen_repaint_stats_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+#if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
+    taskENTER_CRITICAL(&s_repaint_mux);
+    out->count = s_repaint_count;
+    out->full_count = s_repaint_full_count;
+    out->partial_count = s_repaint_partial_count;
+    out->paint_sum_us = s_repaint_paint_sum_us;
+    out->paint_max_us = s_repaint_paint_max_us;
+    out->refr_sum_us = s_repaint_refr_sum_us;
+    out->refr_max_us = s_repaint_refr_max_us;
+    size_t n = s_repaint_ring_count;
+    size_t start = (s_repaint_ring_head + JETKVM_SCREEN_REPAINT_RING_CAP - n) %
+                   JETKVM_SCREEN_REPAINT_RING_CAP;
+    out->sample_count = n;
+    for (size_t i = 0U; i < n; ++i) {
+        out->samples[i] = s_repaint_ring[(start + i) % JETKVM_SCREEN_REPAINT_RING_CAP];
+    }
+    taskEXIT_CRITICAL(&s_repaint_mux);
+    return true;
+#else
+    return false;
+#endif
 }
 
 static void on_port_bar_draw_main(lv_event_t *e)

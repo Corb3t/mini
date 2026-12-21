@@ -21,6 +21,11 @@
 #include "jetkvm_keyboard_layout.h"
 #include "jetkvm_memory_policy.h"
 #include "jetkvm_ota.h"
+#if CONFIG_JETKVM_STATS_RUNTIME
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "jetkvm_screen.h"
+#endif
 #include "mbedtls/base64.h"
 #include "webrtc_api_screen.h"
 
@@ -1220,6 +1225,68 @@ static bool tool_device_status(tool_run_t *run)
             cJSON_AddNumberToObject(ve, "idrEncodeUs", (double)enc.idr_encode_us);
             cJSON_AddNumberToObject(ve, "idrEncodeMaxUs", (double)enc.idr_encode_max_us);
             cJSON_AddNumberToObject(ve, "qpX100Sum", (double)enc.qp_x100_sum);
+        }
+    }
+#endif
+
+#if CONFIG_JETKVM_STATS_RUNTIME
+    {
+        UBaseType_t cap = uxTaskGetNumberOfTasks() + 8U;
+        TaskStatus_t *tasks = calloc(cap, sizeof(*tasks));
+        if (tasks != NULL) {
+            uint64_t wall_us = (uint64_t)esp_timer_get_time();
+            UBaseType_t got = uxTaskGetSystemState(tasks, cap, NULL);
+            TaskHandle_t idle0_h = xTaskGetIdleTaskHandleForCore(0);
+            TaskHandle_t idle1_h = xTaskGetIdleTaskHandleForCore(1);
+            uint32_t idle0_us = 0U;
+            uint32_t idle1_us = 0U;
+            uint32_t screen_us = 0U;
+            for (UBaseType_t i = 0U; i < got; ++i) {
+                uint32_t rt = (uint32_t)tasks[i].ulRunTimeCounter;
+                if (tasks[i].xHandle == idle0_h) {
+                    idle0_us = rt;
+                } else if (tasks[i].xHandle == idle1_h) {
+                    idle1_us = rt;
+                } else if (tasks[i].pcTaskName != NULL &&
+                           strcmp(tasks[i].pcTaskName, "jetkvm_screen") == 0) {
+                    screen_us = rt;
+                }
+            }
+            free(tasks);
+            cJSON *rs = cJSON_AddObjectToObject(root, "runtimeStats");
+            if (rs != NULL) {
+                cJSON_AddNumberToObject(rs, "wallTimeUs", (double)wall_us);
+                cJSON_AddNumberToObject(rs, "idle0Us32", (double)idle0_us);
+                cJSON_AddNumberToObject(rs, "idle1Us32", (double)idle1_us);
+                cJSON_AddNumberToObject(rs, "screenTaskUs32", (double)screen_us);
+                cJSON_AddNumberToObject(rs, "taskCount", (double)got);
+            }
+        }
+        jetkvm_screen_repaint_stats_t rps;
+        if (jetkvm_screen_get_repaint_stats(&rps)) {
+            cJSON *sr = cJSON_AddObjectToObject(root, "screenRepaint");
+            if (sr != NULL) {
+                cJSON_AddNumberToObject(sr, "count", (double)rps.count);
+                cJSON_AddNumberToObject(sr, "fullCount", (double)rps.full_count);
+                cJSON_AddNumberToObject(sr, "partialCount", (double)rps.partial_count);
+                cJSON_AddNumberToObject(sr, "paintSumUs", (double)rps.paint_sum_us);
+                cJSON_AddNumberToObject(sr, "paintMaxUs", (double)rps.paint_max_us);
+                cJSON_AddNumberToObject(sr, "refrSumUs", (double)rps.refr_sum_us);
+                cJSON_AddNumberToObject(sr, "refrMaxUs", (double)rps.refr_max_us);
+                cJSON *arr = cJSON_AddArrayToObject(sr, "recent");
+                if (arr != NULL) {
+                    for (size_t i = 0U; i < rps.sample_count; ++i) {
+                        cJSON *row = cJSON_CreateArray();
+                        if (row != NULL) {
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].seq));
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].paint_us));
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].refr_us));
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].pixels));
+                            cJSON_AddItemToArray(arr, row);
+                        }
+                    }
+                }
+            }
         }
     }
 #endif
