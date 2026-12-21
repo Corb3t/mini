@@ -153,3 +153,89 @@ Comparison against `controlArena` (`JETKVM_MEMORY_CONTROL_ARENA_BYTES = 1,310,72
 | **`N = 16`** (`JETKVM_API_TOKEN_MAX`) | `259,600` B (`253.52 KiB`) | `+201,952` B (`+197.22 KiB`) | `49.51%` | `19.81%` | `1,013,512` B (`989.76 KiB`) |
 
 `N = 4` slots (`86,512` B total, `14,424` B per client, `16.50%` of `controlRuntimeHeadroom`) covers 4 concurrent MCP agent sessions without LRU thrashing while keeping over `1.15 MiB` free at `controlArena` low-water mark. Exceeding `N` concurrent sessions degrades gracefully to full-frame screenshots via LRU eviction and never produces a stale or missing region.
+
+---
+
+## Implemented Fix & Hardware Verification: Explicit Per-Call `baseline` Capability Token (`exp/10-explicit-baseline-mcp`)
+
+### Why Opt-In Per-Call `baseline` Beats `Mcp-Session-Id`
+
+An HTTP session header (`Mcp-Session-Id`) fixes reconnects and separate sessions sharing a token, yet still guesses what image the model currently holds in context. When a long agent session compacts its context window, the earlier full-frame JPEG disappears from model memory while the HTTP session remains alive and the server keeps returning deltas against a forgotten frame.
+
+Making delta screenshots **opt-in per call via an explicit `baseline` integer** closes that gap along with reconnect, shared tokens, forked subagents, eviction, and reboot under one invariant: **the server never returns `unchanged` or a crop unless the caller presents the live capability number from the exact frame it holds.**
+
+### Implementation Summary (`exp/10-explicit-baseline-mcp`, `CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP`, `default n`)
+
+Built on top of `exp/08-combined-mcp-123` (`e8d1908`) across four files (`components/webrtc_transport/Kconfig`, `components/jetkvm_video/include/jetkvm_video.h`, `components/jetkvm_video/jetkvm_video_screenshot.c`, and `components/webrtc_transport/api_mcp.c`):
+
+1. **4-Slot `controlArena` LRU (`86,512` B total):**
+   - `VIDEO_SCREENSHOT_BASELINE_SLOTS = 4U`, `sizeof(screenshot_dirty_slot_t) = 14,424` B (`uint64_t token_key`, `uint32_t baseline_id`, `uint32_t last_seq`, `uint16_t width`, `uint16_t height`, `uint8_t grid[14400]`, plus `4` B alignment tail), plus `28,816` B shared working buffers (`probe[14400]` and `current[14400]`), allocated once in `controlArena`.
+2. **Boot-Random Seed + `(token_key, baseline_id)` Binding:**
+   - `s_dirty->next_baseline` seeds at allocation from `100000U + (esp_random() % 800000000U)` (`100000..999999999`, positive 9-digit integers exact in IEEE-754 `double` and `int32_t`).
+   - Slot lookup requires matching `baseline_id`, 64-bit FNV-1a `token_key` of `call->identity.id`, `plan->width`, and `plan->height`. Any omitted, `null`, `<= 0`, unknown, evicted, cross-token, or pre-reboot `baseline` misses `s_dirty->slots[0..3]` and encodes a full frame into the LRU victim slot.
+3. **Single-Use Rotation on Every Capture:**
+   - Every successful capture (full frame, dirty crop, or `0,0 0x0 unchanged`) advances `next_baseline_id()` and overwrites `slot->baseline_id` with the new number, retiring the consumed number immediately. Two forked subagents inheriting the same `baseline` from a parent prompt cannot clobber each other: the first consumes `B -> B_next1`, and the second presenting retired `B` automatically receives a full frame (`B_next2`).
+4. **Uniform Tool Schema & Self-Prompting Result Text:**
+   - Optional `baseline` (`type: "integer"`) added to `screenshot`, `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `paste_text`, `press_key`, `batch_input`, and `power`, validated in `call_tool()` before executing any HID side effects (non-integer values fail cleanly with `"baseline must be an integer"`).
+   - On `batch_input`, omitting `screenshot` defaults to `"region"` when `baseline` is provided and `"full"` when `baseline` is omitted.
+   - Every screenshot result appends `Baseline: <N> (pass baseline: <N> for only the changed region)`.
+
+### Hardware Verification Results (`0.5.26-exp10on`, `1a7f88a`)
+
+- **Device:** `mac-mini-kvm` (`http://192.168.1.111`, device ID `80f1b2dbb4ec`).
+- **Firmware Image:** `exp10-on-wifi/jetkvm-mini.bin` (`0.5.26-exp10on`, `6,164,784` B, SHA-256 `8c3f905a7d4c081c9f425e21d7bad18b3d6942920cf9531ba1a2eb74695f58b4`, ELF SHA-256 `ab6c8fd2026c87fb046326d5de8c4dfb680134e1c85e26eba99653c8f0d69ea7`).
+- **Workload:** `1920x1080@30` static IDE workload (`1200x670` scaled screenshot), `#mutate-badge` calibrated at `{"x": 992, "y": 16, "width": 208, "height": 64}`. Five temporary API tokens (`A..E`) were minted and revoked on completion.
+
+#### 1. Multi-Token Interleaving Suites (`3 x 10` Trials)
+
+Step 1 calls `screenshot({})` (no `baseline`, receiving a full `1200x670` frame and `B_1`), Step 2 mutates `#mutate-badge`, Step 3 exercises the second token (alternating full `{}` on odd trials and `{baseline}` delta on even trials), and Step 4 calls `screenshot({baseline: B_1})` on the target token.
+
+| Suite | Order | Trials Passed | Step 1 Full (`1200x670`) Wall Mean (Spread) | Step 3 Other-Token `screenshot` Wall Mean (Spread) | Step 4 Target-Token `screenshot({baseline})` Wall Mean (Spread) | Step 4 Returned Region & Rotation (`n = 10`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Suite 1** | `A -> Change -> B -> A(baseline)` | **`10 / 10` PASS** | `112.59 ms` (`42.43 ms`) | `92.73 ms` (`52.63 ms`) | `77.16 ms` (`32.00 ms`) | `992,16 208x64` + rotated `Baseline` on `10 / 10` |
+| **Suite 2** | `B -> Change -> A -> B(baseline)` | **`10 / 10` PASS** | `115.11 ms` (`44.93 ms`) | `88.20 ms` (`37.91 ms`) | `76.59 ms` (`35.77 ms`) | `992,16 208x64` + rotated `Baseline` on `10 / 10` |
+| **Suite 3** | `A -> Change -> B -> A(baseline)` + Token `C` `zoom` | **`10 / 10` PASS** | `107.90 ms` (`36.43 ms`) | `94.42 ms` (`66.51 ms`) | `78.32 ms` (`6.24 ms`) | `992,16 208x64` + rotated `Baseline` on `10 / 10` |
+
+Raw wall times (`ms`, `n = 10` per suite):
+- **Suite 1:**
+  - Step 1 (`A` full): `[124.18, 132.60, 93.38, 131.00, 99.45, 125.34, 94.93, 118.71, 90.17, 116.09]`
+  - Step 3 (`B` interleaved): `[120.88, 68.25, 97.36, 98.70, 94.26, 91.05, 106.32, 74.92, 103.21, 72.33]`
+  - Step 4 (`A` delta): `[81.97, 67.05, 71.20, 99.05, 73.06, 82.45, 79.31, 68.18, 82.15, 67.14]`
+- **Suite 2:**
+  - Step 1 (`B` full): `[93.52, 138.01, 98.33, 119.73, 93.08, 128.88, 99.12, 132.51, 129.47, 118.42]`
+  - Step 3 (`A` interleaved): `[99.43, 65.38, 103.29, 74.65, 102.03, 99.70, 103.26, 69.52, 96.11, 68.61]`
+  - Step 4 (`B` delta): `[67.72, 67.76, 78.92, 67.27, 72.51, 65.78, 65.79, 101.55, 82.33, 96.25]`
+- **Suite 3 (`30 / 30` interleaved `C` `zoom` calls succeeded):**
+  - Step 1 (`A` full): `[102.47, 96.01, 131.59, 95.66, 100.14, 97.78, 98.28, 95.16, 131.44, 130.47]`
+  - Step 3 (`B` interleaved): `[110.75, 76.60, 109.48, 77.89, 134.37, 67.86, 112.04, 76.58, 102.72, 75.90]`
+  - Step 4 (`A` delta): `[77.94, 81.21, 78.54, 77.19, 78.59, 79.21, 74.97, 80.03, 78.99, 76.51]`
+
+#### 2. Lifecycle & Capability-Token Safety Matrix (`All Checks PASS`)
+
+| Safety / Lifecycle Check | Test Sequence Executed on Hardware | Observed Result | Verdict |
+| :--- | :--- | :--- | :--- |
+| **Lifecycle Case 1: Same-token reconnect** *(failed on `exp/08`)* | Prime `A` (`unchanged` confirmed live), close TCP socket, fresh `initialize`, call `screenshot({})` | Returned full `1200x670` JPEG + fresh `Baseline: 409331343` | **PASS** |
+| **Lifecycle Case 2: Same-name token revoke + recreate** | Revoke `2c8fced2f4b1c24c`, recreate `exp10-agent-a` (`e87d10f1ff3f3804`), test both old `baseline` replay and `{}` | Both returned full `1200x670` JPEGs | **PASS** |
+| **Lifecycle Case 3: Mini restart between Step 1 & Step 4** | Prime `B = 409331371`, mutate screen, `reboot({"force": true})` (`uptimeMs: 153,132 -> 20,372`), replay `baseline: 409331371` and `{}` | Boot seed rotated to `671783175`, both calls returned full `1200x670` JPEGs | **PASS** |
+| **Shared-token 2-process isolation** *(failed on `exp/08`)* | Two separate clients sharing Token `A` take `screenshot({})` (`B_1 != B_2`), screen mutates, Process 2 takes delta, Process 1 takes delta | Both Process 2 and Process 1 received `992,16 208x64` crops (no stale `unchanged`) | **PASS** |
+| **Forked-subagent single-use rotation** | Two clients sharing Token `A` both pass the exact same inherited `baseline: B_parent` after screen change | Child 1 consumed `B_parent` and got `992,16 208x64` crop, Child 2 replaying `B_parent` got a full `1200x670` frame | **PASS** |
+| **Unchanged-call rotation** | `screenshot({})` -> `B_0`, static `screenshot({baseline: B_0})` -> `0,0 0x0 (unchanged)` + `B_1`, then replay `B_0` | `B_1 != B_0` on `unchanged`, replaying retired `B_0` returned a full `1200x670` frame | **PASS** |
+| **Cross-token capability binding** | Token `B` passes Token `A`'s live `baseline: 409331323` after screen mutation, then Token `A` passes `409331323` | Token `B` missed (`token_key` mismatch) and got full `1200x670` without consuming `A`'s slot, Token `A` then got its `208x64` crop | **PASS** |
+| **4-slot concurrent LRU + 5th-client eviction** | `A, B, C, D` take full frames, screen mutates, all 4 pass `baseline`, then 5th token `E` takes full frame and screen mutates again | All `4 / 4` (`A..D`) hit `208x64` delta crops concurrently, `E` evicted oldest `A`, `B..E` (`4 / 4`) hit deltas, evicted `A` safely received full `1200x670` | **PASS** |
+| **Context compaction & action-tool `baseline`** | Omit `baseline` on same socket while slot is warm, pass unknown `87654321`, `click` without `baseline`, then `click` with `baseline` after mutation | Omitted/unknown returned full `1200x670`, `click` without `baseline` returned full `1200x670`, `click` with `baseline` returned `208x64` crop + rotated `Baseline` | **PASS** |
+| **Schema & input validation** | `tools/list` across all 10 tools + `baseline: "not_an_int"`, `42.5`, `0`, `-7`, `null` | All 10 tools advertise optional integer `baseline`, strings/floats fail with `"baseline must be an integer"`, `0`/`-7`/`null` return full `1200x670` | **PASS** |
+
+#### 3. Stacked Performance (`1080p30` Active WebRTC Viewer, `n = 3`) & Memory Headroom (`combined_load` Short)
+
+- **5-step explicit-baseline MCP sequence (`1080p30` viewer connected, `n = 3`):**
+  - Mean delta response bytes: **`5,312.7` B** (spread `4,145` B, raw `[8072, 3939, 3927]` B, `-92.8%` vs `74,021` B full frames).
+  - Total 5-step viewer frames lost: **`3.653` frames** (spread `1.260`, raw `[3.78, 2.96, 4.22]`), mean delta-step viewer frames lost **`0.727` frames/step** (spread `0.213`, raw `[0.853, 0.640, 0.688]`).
+  - Mean delta-step wall time (including two settled input steps): **`787.11 ms`** (spread `242.60 ms`, raw `[696.66, 939.26, 725.42]`).
+- **10-step `batch_input({steps, baseline})` (`1080p30` viewer connected, `n = 3`):**
+  - Wall time: **`1,096.66 ms`** (spread `51.94 ms`, raw `[1077.02, 1128.96, 1084.00]`, matching `exp/08`'s `1,087.6 ms`, `14.56x` faster than stock `15,964.5 ms`).
+  - Payload bytes: **`15,314.7` B** (spread `536` B, raw `[15672, 15136, 15136]` B for the `752x400` dirty box at `48,80`, `-94.4%` vs `272.5 KB` sequential).
+  - Viewer frames lost: **`1.457` frames** (spread `0.590`, raw `[1.20, 1.79, 1.38]`, `-98.4%` vs `89.90` sequential).
+- **Measured `controlArena` Cost & `combined_load --list=short`:**
+  - With all `4` baseline slots active (`86,512` B `s_dirty` allocated in `controlArena`), `/webrtc/stats` reported `controlArenaFree = 1,180,504` B (`1,152.84 KiB`), `controlArenaMinimum = 1,133,400` B (`1,106.84 KiB` low-water free out of `1,310,720` B), `controlAllocationFailures = 0`, and `admissionDenials = 0`.
+  - With `s_dirty` primed in `controlArena` prior to starting the walk, `tools/combined_load/run.sh --list=short` completed in **`3m23s`** with **`PASS`**, **`USABILITY: no glitch`**, and **`1,986 KiB/s`** median upload throughput.
+- **Wrap-Up Device State:** `mac-mini-kvm` was restored to starting firmware `stock-029bedb-wifi/jetkvm-mini.bin` (`0.5.26-g0d04c`, SHA-256 `ffe1347f508c1c6bf53d97fce69a474f4ef92e9c5ca84bcb6b015041b68ce9c1`, `appElfSha256 = 17b2f5bf...`) with Tailscale re-enabled and live `1920x1080@30` MCP `screenshot` verified.
