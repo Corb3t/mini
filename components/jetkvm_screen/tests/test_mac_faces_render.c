@@ -39,6 +39,66 @@ static float max_region_contrast(const uint16_t *fb, uint16_t bg,
 }
 
 static uint16_t s_fb[JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT];
+static uint16_t s_strip_fb[JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT];
+static uint16_t s_tile_buf[256 * 40];
+
+static void assert_strip_matches(const jetkvm_screen_mac_telemetry_t *t)
+{
+    const int fw = (int)JETKVM_MAC_FACE_WIDTH;
+    const int fh = (int)JETKVM_MAC_FACE_HEIGHT;
+    jetkvm_screen_mac_face_render(s_fb, t);
+    const int heights[2] = { 40, 17 };
+    for (int hi = 0; hi < 2; ++hi) {
+        int sh = heights[hi];
+        memset(s_strip_fb, 0xA5, sizeof(s_strip_fb));
+        for (int y0 = 0; y0 < fh; y0 += sh) {
+            int y1 = y0 + sh;
+            if (y1 > fh) y1 = fh;
+            jetkvm_screen_mac_face_render_strip(
+                s_strip_fb + y0 * fw, fw, 0, y0, fw, y1, t);
+        }
+        assert(memcmp(s_fb, s_strip_fb, sizeof(s_fb)) == 0);
+    }
+    memset(s_strip_fb, 0x5A, sizeof(s_strip_fb));
+    for (int y0 = 0; y0 < fh; y0 += 37) {
+        int y1 = y0 + 37;
+        if (y1 > fh) y1 = fh;
+        for (int x0 = 0; x0 < fw; x0 += 113) {
+            int x1 = x0 + 113;
+            if (x1 > fw) x1 = fw;
+            memset(s_tile_buf, 0x3C, sizeof(s_tile_buf));
+            jetkvm_screen_mac_face_render_strip(s_tile_buf, 256, x0, y0, x1, y1, t);
+            for (int y = y0; y < y1; ++y) {
+                memcpy(s_strip_fb + y * fw + x0,
+                       s_tile_buf + (y - y0) * 256,
+                       (size_t)(x1 - x0) * sizeof(uint16_t));
+            }
+        }
+    }
+    assert(memcmp(s_fb, s_strip_fb, sizeof(s_fb)) == 0);
+}
+
+static void assert_port_bar_strip_matches(uint8_t style, int8_t hdmi, int8_t usb,
+                                          int16_t sessions, uint8_t issue,
+                                          uint8_t contrast, uint32_t age_sec)
+{
+    const int fw = (int)JETKVM_MAC_FACE_WIDTH;
+    const int bh = (int)JETKVM_PORT_BAR_HEIGHT;
+    uint16_t ref[JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT];
+    uint16_t got[JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT];
+    memset(ref, 0, sizeof(ref));
+    memset(got, 0xA5, sizeof(got));
+    jetkvm_screen_port_bar_render_styled(ref, bh, style,
+                                         hdmi, usb, sessions, issue, contrast, age_sec);
+    for (int y0 = 0; y0 < bh; y0 += 11) {
+        int y1 = y0 + 11;
+        if (y1 > bh) y1 = bh;
+        jetkvm_screen_port_bar_render_styled_strip(
+            got + y0 * fw, fw, 0, y0, fw, y1,
+            style, hdmi, usb, sessions, issue, contrast, age_sec);
+    }
+    assert(memcmp(ref, got, sizeof(ref)) == 0);
+}
 
 static int count_non_bg(const uint16_t *fb, uint16_t bg, int x0, int y0, int x1, int y1)
 {
@@ -462,25 +522,46 @@ int main(int argc, char **argv)
     }
     for (uint8_t layout = JETKVM_NET_FACE_OVERVIEW; layout <= JETKVM_NET_FACE_BANDS; ++layout) {
         tn.layout = layout;
-        jetkvm_screen_mac_face_render(s_fb, &tn);
+        assert_strip_matches(&tn);
         assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
+    }
+
+    for (uint8_t layout = JETKVM_MAC_FACE_PULSE; layout <= JETKVM_MAC_FACE_MOSAIC; ++layout) {
+        jetkvm_screen_mac_telemetry_t tc = t;
+        tc.layout = layout;
+        assert_strip_matches(&tc);
+        tc.contrast_mode = 1U;
+        assert_strip_matches(&tc);
+        tc.contrast_mode = 2U;
+        assert_strip_matches(&tc);
+    }
+    for (uint8_t layout = JETKVM_BAMBU_FACE_BUILD_PLATE; layout <= JETKVM_BAMBU_FACE_JOB_TICKET; ++layout) {
+        tb.layout = layout;
+        assert_strip_matches(&tb);
+    }
+    for (uint8_t layout = JETKVM_UNRAID_FACE_ARRAY_BAY; layout <= JETKVM_UNRAID_FACE_STRIP_CHART; ++layout) {
+        tu.layout = layout;
+        assert_strip_matches(&tu);
     }
 
     for (uint8_t theme = 2U; theme <= 7U; ++theme) {
         jetkvm_screen_mac_telemetry_t tt = t;
         tt.theme_id = theme;
         tt.port_bar_mode = 2U;
-        jetkvm_screen_mac_face_render(s_fb, &tt);
+        assert_strip_matches(&tt);
         assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 0, 240, 240) > 1000);
 
         tt.port_bar_mode = 0U;
         for (uint8_t pstyle = 0U; pstyle < 4U; ++pstyle) {
             tt.port_bar_style = pstyle;
-            jetkvm_screen_mac_face_render(s_fb, &tt);
+            assert_strip_matches(&tt);
             assert(count_non_bg(s_fb, s_fb[0], 0, 0, 240, 36) > 80);
+            for (uint8_t cm = 0U; cm <= 2U; ++cm) {
+                assert_port_bar_strip_matches(pstyle, 1, 1, 1, 0, cm, 12U);
+            }
         }
     }
 
-    printf("Native 240x240 face renderer host tests passed (20 layouts + 6 themes + 4 status strips)\n");
+    printf("Native 240x240 face renderer host tests passed (20 layouts + 6 themes + 4 status strips + multi-strip pixel guard)\n");
     return 0;
 }

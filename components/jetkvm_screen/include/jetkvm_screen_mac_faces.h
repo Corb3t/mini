@@ -256,8 +256,19 @@ void jetkvm_screen_port_bar_render_styled(uint16_t *fb_rgb565, int fb_height,
                                           int8_t usb_state, int16_t sessions,
                                           uint8_t link_issue, uint8_t contrast_mode,
                                           uint32_t age_sec);
+void jetkvm_screen_port_bar_render_styled_strip(uint16_t *dst_rgb565, int dst_stride_px,
+                                                int clip_x0, int clip_y0,
+                                                int clip_x1, int clip_y1,
+                                                uint8_t style, int8_t hdmi_state,
+                                                int8_t usb_state, int16_t sessions,
+                                                uint8_t link_issue, uint8_t contrast_mode,
+                                                uint32_t age_sec);
 void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
                                    const jetkvm_screen_mac_telemetry_t *t);
+void jetkvm_screen_mac_face_render_strip(uint16_t *dst_rgb565, int dst_stride_px,
+                                         int clip_x0, int clip_y0,
+                                         int clip_x1, int clip_y1,
+                                         const jetkvm_screen_mac_telemetry_t *t);
 void jetkvm_screen_themed_face_render(uint16_t *fb_rgb565,
                                       const jetkvm_screen_mac_telemetry_t *t,
                                       bool show_port_bar);
