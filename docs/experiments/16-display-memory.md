@@ -87,4 +87,28 @@
 
 ## 30-Minute LVGL Pool Soak Results
 
-*(Pending `CONFIG_JETKVM_STATS_LVGL_POOL_MIN` build, flash approval for `mac-mini-kvm`, and 30-minute soak execution.)*
+Measured on `mac-mini-kvm` (`192.168.1.111`, Tailscale `Running` at `100.123.147.117`) running `0.5.26-lvglstat` (`8d6285e`, `e9d6e5f` + `CONFIG_JETKVM_STATS_LVGL_POOL_MIN=y`, `6,152,880` B, SHA-256 `a55614263bd8d540ded567ec976bb803f7afb3df3bc94eab5b375eec3bc73569`) over `1,800 s` (`358` samples at `5 s` cadence, `0` poll errors, `com.corbet.jetkvm-desk-hub` active on `Mac-mini.local`, deck views cycled every `45 s`, browser viewer active during `t = 0..172 s` decoding `4,797` `1080p30` P-frames at mean `33.141 ms/frame`, and `3` physical `SW2`/`SW3` deck-editor open/close cycles performed by Corbet during `t = 45..130 s`).
+
+### Summary Table (`358` Samples)
+
+| Metric | Capacity (B) | Lowest Free / Min (B) | Max (B) | Mean (B) | Median (B) | Spread / SD (B) |
+|---|---:|---:|---:|---:|---:|---:|
+| **`lvglArenaMinimum`** | `261,204` | **`24,308`** | `24,520` | `24,314.02` | `24,308` | `212` range |
+| `lvglArenaFree` | `261,204` | `30,612` | `31,288` | `31,234.49` | `31,252` | `54.14` SD (`676` range) |
+| `lvglArenaPeakUsed` | `261,204` | `236,684` | **`236,896`** | `236,889.98` | `236,896` | `212` range |
+| `controlArenaMinimum` | `1,310,720` | **`860,444`** | `961,292` | `862,416.91` | `860,444` | `100,848` range |
+| `minFreePsram` | `33,554,432` | **`4,781,368`** | `4,844,392` | `4,782,676.85` | `4,781,368` | `63,024` range |
+| `minFreeInternal` | `655,360` | **`119,251`** | `123,983` | `119,308.22` | `119,251` | `4,732` range |
+
+### Raw `lvglArenaMinimum` Transitions
+
+| Elapsed Time | Active View | Viewer Connected | `lvglArenaFree` (B) | `lvglArenaMinimum` (B) | `lvglAllocatedBlocks` | Event |
+|---:|---|---|---:|---:|---:|---|
+| `0 s` | `overview` | `true` | `31,288` | `24,520` | `2,366` | Baseline after boot with viewer + Desk Hub active |
+| `50 s` | `twin_dials` | `true` | `31,216` | `24,312` | `2,366` | Physical SW2/SW3 deck editor cycle (`-208` B new low water) |
+| `96 s` | `network` | `true` | `31,220` | `24,308` | `2,366` | Subsequent deck editor cycle (`-4` B new low water, held to `1,800 s`) |
+
+### Locked Decision Rule Outcome for Part 3
+
+- **Measured `lvglArenaMinimum` = `24,308` B (`23.74 KiB`) < `65,536` B (`64 KiB`).**
+- **Decision:** Convert both the `240 x 240` native face renderer (`s_mac_face_pixels`, `115,200` B) and the `240 x 36` port bar renderer (`s_port_bar_pixels`, `17,280` B) to strip rendering directly into LVGL's existing partial-mode flush buffer (`LV_EVENT_DRAW_MAIN`), freeing `132,480` B (`129.4 KiB`) from the LVGL pool without converting faces to LVGL widgets or an 8-bit palette.
