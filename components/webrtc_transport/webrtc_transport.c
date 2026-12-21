@@ -1841,7 +1841,9 @@ static esp_err_t open_peer(transport_ctx_t *ctx, uint32_t session_id,
      * mode is valid. */
     /* A screenshot of an API token holds up to 2 MiB of PSRAM for a moment;
      * a refusal here keeps the person out for 30 s. */
-    webrtc_transport_http_close_idle_tls(WEBRTC_IDLE_TLS_CLOSE_WAIT_MS);
+    if (webrtc_transport_http_tls_active()) {
+        webrtc_transport_http_close_idle_tls(WEBRTC_IDLE_TLS_CLOSE_WAIT_MS);
+    }
     (void)jetkvm_video_screenshot_pause(WEBRTC_SCREENSHOT_PAUSE_MS);
     esp_err_t reservation_ret = jetkvm_memory_policy_try_reserve_peer(
         "webrtc-peer", &peer_memory, &peer_memory_reservation);

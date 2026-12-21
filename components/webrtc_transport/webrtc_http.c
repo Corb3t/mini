@@ -10,6 +10,7 @@
 #include "webrtc_transport_private.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -803,7 +804,7 @@ static void configure_http(httpd_config_t *config)
     /* A browser page load runs six asset connections in parallel next to
      * the signaling WebSocket; six slots made every load purge one, and the
      * long-lived WebSocket lost the LRU tie. */
-    config->max_open_sockets = 8;
+    config->max_open_sockets = 12;
     config->lru_purge_enable = true;
     config->recv_wait_timeout = 5;
     config->send_wait_timeout = 5;
@@ -892,6 +893,11 @@ void webrtc_transport_set_https_listener(void (*listener)(uint16_t port))
 {
     s_https_listener = listener;
 }
+static atomic_bool s_tls_active;
+bool webrtc_transport_http_tls_active(void)
+{
+    return atomic_load(&s_tls_active);
+}
 #if CONFIG_WEBRTC_TRANSPORT_HTTPS
 /* The HTTPS port is a second listen socket of s_server: its task accepts the
  * connections of both ports, and they share its eight session slots. A
@@ -921,6 +927,7 @@ static void tls_listener_work(void *argument)
     tls_listener_work_t *work = argument;
     if (!work->tls || !strcmp(work->tls->mode, "disabled")) {
         work->err = httpd_ssl_unlisten(s_server);
+        if (work->err == ESP_OK) atomic_store(&s_tls_active, false);
     } else {
         httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
         /* The HTTPS port has the open hook of the HTTP port, and calls it
@@ -944,7 +951,10 @@ static void tls_listener_work(void *argument)
 #endif
         config.groups = s_tls_groups;
         work->err = httpd_ssl_listen(s_server, &config);
-        if (work->err == ESP_OK) work->port = config.port_secure;
+        if (work->err == ESP_OK) {
+            work->port = config.port_secure;
+            atomic_store(&s_tls_active, true);
+        }
     }
     xSemaphoreGive(work->done);
 }
@@ -1023,6 +1033,7 @@ void webrtc_transport_http_stop(void)
 #endif
     if (s_server_lock) xSemaphoreTake(s_server_lock, portMAX_DELAY);
     while (stop_listener(&s_server) != ESP_OK) vTaskDelay(1);
+    atomic_store(&s_tls_active, false);
     if (s_server_lock) xSemaphoreGive(s_server_lock);
     web_app_deinit();
 }

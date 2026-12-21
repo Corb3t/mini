@@ -33,6 +33,7 @@ esp_err_t webrtc_transport_http_start(void);
 void webrtc_transport_on_rtcp(const uint8_t *data, size_t size);
 void webrtc_transport_http_stop(void);
 void webrtc_transport_http_close_idle_tls(uint32_t timeout_ms);
+bool webrtc_transport_http_tls_active(void);
 
 esp_err_t webrtc_transport_session_create(uint32_t access_epoch, bool sender_playout_delay,
                                           uint32_t *session_id,

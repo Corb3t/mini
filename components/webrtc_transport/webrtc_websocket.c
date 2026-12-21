@@ -617,3 +617,12 @@ void webrtc_websocket_forget(httpd_handle_t server)
     for (size_t i = 0; i < 2; ++i)
         if (s_listeners[i].server == server) memset(&s_listeners[i], 0, sizeof(s_listeners[i]));
 }
+
+void webrtc_websocket_notify(void)
+{
+    for (size_t i = 0; i < 2; ++i) {
+        if (atomic_load(&s_listeners[i].running)) {
+            schedule_poll(&s_listeners[i]);
+        }
+    }
+}

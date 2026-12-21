@@ -15,6 +15,7 @@
 #include "jetkvm_memory_policy.h"
 #include "signaling_budget.h"
 #include "webrtc_transport_private.h"
+#include "webrtc_websocket.h"
 
 static const char *TAG = "webrtc_sessions";
 
@@ -292,6 +293,9 @@ bool outbound_push(transport_ctx_t *ctx, webrtc_signal_type_t type,
     ctx->stats.signaling_messages_tx++;
     portEXIT_CRITICAL(&ctx->lock);
     free_event_data(ctx, evicted);
+    if (role == WEBRTC_TRANSPORT_SESSION_LOCAL_CONTROLLED) {
+        webrtc_websocket_notify();
+    }
     return true;
 }
 
