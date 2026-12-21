@@ -475,6 +475,15 @@ static bool after_action_v(tool_run_t *run, bool force_full,
                     (unsigned)shot->width, (unsigned)shot->height);
     }
     add_screen_elements(run);
+    if (!force_full && shot->dirty_scheduled_full &&
+        shot->dirty_baseline != 0U) {
+        return done(run,
+                    "%s Scheduled full frame (%ux%u). Baseline: %u (pass "
+                    "baseline: %u for only the changed region).",
+                    text, (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_baseline,
+                    (unsigned)shot->dirty_baseline);
+    }
     if (shot->dirty_baseline != 0U) {
         return done(run,
                     "%s Baseline: %u (pass baseline: %u for only the changed "
@@ -1772,6 +1781,17 @@ static bool tool_screenshot(tool_run_t *run)
                     (unsigned)shot->dirty_baseline);
     }
     add_screen_elements(run);
+    if (shot->dirty_scheduled_full && shot->dirty_baseline != 0U) {
+        return done(run, "The screen is %ux%u and this image is %ux%u "
+                         "(scheduled full frame). Give coordinates as pixels "
+                         "in this image. Baseline: %u (pass baseline: %u for "
+                         "only the changed region).",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_baseline,
+                    (unsigned)shot->dirty_baseline);
+    }
     if (shot->dirty_baseline != 0U) {
         return done(run, "The screen is %ux%u and this image is %ux%u. Give "
                          "coordinates as pixels in this image. "
@@ -2295,7 +2315,12 @@ static const tool_t TOOLS[] = {
               "scroll, press_key, type_text, wait) and its arguments.",
               NULL, true },
             { "screenshot", "string",
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+              "Trailing screenshot mode: none, region or full. Default: region "
+              "when baseline is set, otherwise full.",
+#else
               "Trailing screenshot mode: none, region or full. Default: full.",
+#endif
               BATCH_SCREENSHOT_MODES, false },
             { "region", "object",
               "Optional {x, y, width, height} in screenshot pixels when "

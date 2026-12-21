@@ -200,6 +200,7 @@ typedef struct jetkvm_video_screenshot {
     uint16_t dirty_x;
     uint16_t dirty_y;
 #if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    bool dirty_scheduled_full;
     uint32_t dirty_baseline;
 #endif
 #endif
