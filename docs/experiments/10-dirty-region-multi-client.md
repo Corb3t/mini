@@ -279,3 +279,40 @@ On `mac-mini-kvm` running `exp/10-capped-explicit-baseline` with **Tailscale ON*
 #### Decision Rule (Locked Before Coding)
 
 Any single failure in the `4 x 10` cap/refresh suites, any single stale or missing region in the Experiment 10 safety matrix, or any glitch/failure in Tailscale-ON `combined_load --list=short` fails the build. Do not tune parameters after seeing data.
+
+### Hardware Measurement Results (`exp/10-capped-explicit-baseline` @ `00e2a86`, `0.5.26-exp10cap`, Tailscale ON)
+
+- **Resting Image Baseline (`fix/signaling-socket-contention` @ `e9d6e5f`):** `fix-signaling-wifi/jetkvm-mini.bin` (`0.5.26-sigfix`, `6,156,592` B, SHA-256 `03fec0d845100bd57d4acedde07cf1559c9e3f60e39bdeaa548a2534da5c676d`, ELF SHA-256 `f9aaf271...`). Verified **Tailscale ON** (`backendState = "Running"`, `online = true`, `100.123.147.117`) and an active browser WebRTC viewer connecting and decoding `1080p30` video (`connectToVideoMs = 5,231 ms` initial, `3,981 ms` post-test restore, `controlArenaMinimum = 1,065,208` B).
+- **Capped Explicit-Baseline Firmware Image:** `exp10-capped-on-wifi/jetkvm-mini.bin` (`0.5.26-exp10cap`, `6,168,864` B, SHA-256 `8ae401a4f41c40d1b0d5df5b9fc12502777c018359817b04a61acacab38605de`, ELF SHA-256 `d385c46b...`). All tests below ran with **Tailscale ON** (`backendState = "Running"`, `online = true`) and an active `1080p30` WebRTC viewer connected.
+
+#### 1. Slot Cap and Forced Refresh Suites (`4 x 10` Trials)
+
+| Suite | Trials Passed | Key Raw Measurements & Observed Behavior | Verdict |
+| :--- | :--- | :--- | :--- |
+| **1. Same-token slot cap (`2 / 4`)** | **`10 / 10` PASS** | Token `A` opened 3 chains (`c1, c2, c3`) while Tokens `B` and `C` held live baselines. On `10 / 10` trials, `c3` evicted `A`'s own oldest chain `c1` (returning a non-scheduled `1200x670` full frame on `c1`), while `c2`, `c3`, `B`, and `C` all returned `992,16 208x64` delta crops. | **PASS** |
+| **2. Noisy client (`M` @ `500 ms` no-baseline)** | **`10 / 10` PASS** | Token `M` fired **`68` full-frame `screenshot({})` calls** (`0` errors, per-trial counts `[6, 7, 7, 7, 5, 6, 9, 5, 6, 7]`, mean `6.5`, spread `4`) concurrently with Tokens `A`, `B`, and `C`. All **`60 / 60` eligible delta steps** (`3` tokens x `2` delta steps/trial x `10` trials) returned exact `208x64` crops or `0,0 0x0 unchanged` deltas (`0` evictions by `M`). | **PASS** |
+| **3. Refresh by count (`10` deltas -> `11`th call)** | **`10 / 10` PASS** | Across `10 / 10` chains, calls `1..10` returned `10` consecutive deltas, call `11` returned a `1200x670` JPEG with `"The screen is 1920x1080 and this image is 1200x670 (scheduled full frame). Give coordinates as pixels in this image. Baseline: <N>..."`, and call `12` resumed returning deltas. | **PASS** |
+| **4. Refresh by age (`61 s` -> scheduled full)** | **`10 / 10` PASS** | Across `3` parallel waves (`4 + 4 + 2 = 10` chains), delta requests at `[61700, 62306, 62632, 62822, 62365, 62145, 62036, 61960, 61442, 61349] ms` (mean `62,075.7 ms`, spread `1,473 ms`) all returned `1200x670` scheduled full frames with rotated `Baseline` IDs (Wave 2 also confirmed scheduled refreshes reset `full_time_us`). A `< 60 s` control at `55,084 ms` continued returning an `unchanged` delta (`true`). | **PASS** |
+
+#### 2. Full Experiment 10 Safety Matrix Re-Verification (Tailscale ON + Active Viewer)
+
+- **Suite 1 (`10x` `A -> Change -> B -> A(baseline)`):** **`10 / 10` PASS** (`992,16 208x64` on all `10`).
+  - Step 1 full (`ms`): mean `304.95`, spread `1,371.53`, raw `[198.16, 1515.99, 159.97, 174.09, 174.30, 178.21, 166.18, 161.43, 144.46, 176.76]`.
+  - Step 3 `B` (`ms`): mean `144.61`, spread `87.75`, raw `[194.13, 128.90, 149.97, 123.84, 171.79, 115.91, 168.02, 106.38, 164.46, 122.68]`.
+  - Step 4 `A` delta (`ms`): mean `129.87`, spread `61.37`, raw `[127.29, 164.91, 133.52, 125.10, 128.10, 103.54, 129.60, 125.24, 131.34, 130.06]`.
+- **Suite 2 (`10x` `B -> Change -> A -> B(baseline)`):** **`10 / 10` PASS** (`992,16 208x64` on all `10`).
+  - Step 1 full (`ms`): mean `165.41`, spread `20.96`, raw `[170.93, 155.99, 153.44, 169.14, 170.15, 174.40, 166.57, 164.58, 166.49, 162.40]`.
+  - Step 3 `A` (`ms`): mean `149.52`, spread `84.82`, raw `[167.23, 129.11, 176.02, 135.36, 168.26, 127.05, 186.28, 101.46, 166.63, 137.77]`.
+  - Step 4 `B` delta (`ms`): mean `126.51`, spread `45.42`, raw `[110.35, 149.15, 127.05, 129.14, 134.03, 129.71, 117.59, 136.85, 103.73, 127.51]`.
+- **Suite 3 (`10x` `A -> Change -> B -> A(baseline)` + Token `C` `zoom`):** **`10 / 10` PASS** (`992,16 208x64` on all `10`).
+  - Step 1 full (`ms`): mean `168.04`, spread `21.69`, raw `[185.17, 169.58, 164.87, 163.48, 164.25, 164.45, 167.36, 168.21, 165.98, 167.01]`.
+  - Step 3 `B` (`ms`): mean `283.71`, spread `1,487.30`, raw `[155.51, 113.32, 1599.47, 144.58, 159.34, 114.41, 156.07, 117.98, 164.23, 112.17]`.
+  - Step 4 `A` delta (`ms`): mean `116.41`, spread `28.37`, raw `[112.97, 114.79, 115.76, 130.17, 113.50, 135.38, 110.97, 107.01, 112.43, 111.14]`.
+- **All lifecycle & isolation invariants:** Cross-token binding (**PASS**), shared-token 2-process isolation + forked-subagent single-use rotation (**PASS**), context compaction / unknown baseline (**PASS**), same-token reconnect (**PASS**), same-name revoke + recreate (**PASS**), and Mini `reboot({"force": true})` with pre-reboot `baseline` replay (**PASS**).
+
+#### 3. `controlArena` Cost & Tailscale-ON `combined_load --list=short`
+
+- **Static `s_dirty` allocation size:** `sizeof(screenshot_dirty_slot_t) = 14,432` B (`+8` B/slot for `int64_t full_time_us` and `uint8_t delta_count`), `4` slots + `28,816` B shared working grids = **`86,544` B (`84.52 KiB`, `16.51%` of `512 KiB` `controlRuntimeHeadroom`, `6.60%` of `1,280 KiB` `controlArena`)**.
+- **Measured runtime low-water mark (Tailscale ON + active WebRTC viewer + all 4 slots populated):** `controlArenaMinimum = 987,964` B (`964.81 KiB` free, vs `1,065,208` B on `0.5.26-sigfix`, net low-water delta `-77,244` B), `controlAllocationFailures = 0`, `admissionDenials = 0`.
+- **Tailscale-ON `combined_load --list=short` (with `s_dirty` primed in `controlArena`):** Completed in **`3m23s`** with **`PASS`**, **`USABILITY: no glitch`**, and **`2,044 KiB/s`** median upload throughput.
+- **Resting Image Restored:** `mac-mini-kvm` was restored to `fix-signaling-wifi/jetkvm-mini.bin` (`0.5.26-sigfix` @ `e9d6e5f`) with Tailscale ON and live browser WebRTC video confirmed (`connectToVideoMs = 3,981 ms`).
