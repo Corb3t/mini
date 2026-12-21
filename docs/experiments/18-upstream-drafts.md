@@ -2,6 +2,10 @@
 
 Drafts only. Neither draft has been posted to `jetkvm/mini` or `jetkvm/os-services`.
 
+Verification references:
+- Draft 1 stock display behavior checked against `jetkvm/mini` commit `8341fc9` (`components/jetkvm_screen/README.md`, `jetkvm_screen.c`, `ui/screens.h`). Desk Card widget LVGL pool cost measured on `prune/display-memory` (`LVGL 9.3.0` 64-bit host TLSF probe: `36` LVGL widgets = `8,928` B live / `7,808` B peak delta, plus `192` B static PSRAM `s_desk_card` and `124` B static pointer handles = `9,244` B upper bound, `0` B image buffer).
+- Draft 2 protocol facts checked against `jetkvm/os-services` `PROTOCOL.md` at commit `ab9a0e20423089d15fd58dda7f2f472ab07291bd` (`ab9a0e2`).
+
 ---
 
 ## Draft 1: `jetkvm/mini` (Token-authenticated display status card RPC)
@@ -10,13 +14,14 @@ Drafts only. Neither draft has been posted to `jetkvm/mini` or `jetkvm/os-servic
 
 **Body:**
 
-The JetKVM Mini already has a 240x240 display and token-authenticated JSON-RPC over HTTP. Today, the display only shows local device status (HDMI, USB, viewer count, network). A small token-authenticated RPC for a structured status card would let host scripts or homelab collectors show target-machine telemetry on the screen without touching firmware or pushing bitmaps.
+The JetKVM Mini already has a 240x240 display and token-authenticated JSON-RPC over HTTP. Today, the display shows either a live HDMI input preview (in screen mode) or local device pages: the home screen (cloud state and active session count, IPv4 address, Wi-Fi SSID or Ethernet IPv6/MAC address, and USB/HDMI status) plus on-device menu, status, about, hotspot QR, and regulatory pages. There is no way for a client to show structured telemetry from the target computer.
 
 Proposed shape:
 
-- Method: `setDisplayCard` (Control or View-scoped token, or a dedicated display capability) with a small JSON payload: `title` (short string), `value` (primary metric string), up to four `rows` (`label`, `value`), `severity` (`ok`, `info`, `warn`, `error`, mapped to theme colors on the Mini), and `ttlSec` (after which the card marks itself stale or falls back to the default screen).
+- Method: `setDisplayCard`, requiring a `Control` token or a dedicated display permission (`View` is read-only and cannot write to the physical screen). Payload fields: `title` (short string), `value` (primary metric string), up to four `rows` (`label`, `value`), `severity` (`ok`, `info`, `warn`, `error`, mapped to theme colors on the Mini), and `ttlSec` (after which the card marks itself stale or returns to the default screen).
 - Rendering stays on the Mini. The client sends small structured values (typically under 512 bytes), never raw images or fonts.
-- Memory footprint is bounded. In local testing on an ESP32-P4 Wi-Fi Mini, storing one fixed-size card struct costs 192 bytes of static PSRAM and renders directly into LVGL's existing partial-mode flush buffer without allocating a separate full-screen framebuffer.
+- Client cards carry a visible marker on the screen so they cannot pose as device messages.
+- Memory footprint is fixed and needs no image buffer. In local testing on an ESP32-P4 Wi-Fi Mini, the card uses 192 bytes of static PSRAM for the card struct, 124 bytes of static widget handles, and 8,928 bytes in the LVGL pool for the card view's 36 LVGL widgets (9,244 bytes total, measured on 64-bit LVGL 9.3.0 as an upper bound).
 - On JetKVM hardware without a physical screen, the same RPC state can surface as a compact status card in the web UI so the interface stays consistent across models.
 
 This is intentionally narrow: one card, fixed field limits, no arbitrary layout language, and no background polling from the Mini.
@@ -31,22 +36,16 @@ Before anyone writes a PR, would the maintainers want a minimal `setDisplayCard`
 
 **Body:**
 
-`PROTOCOL.md` currently defines service IDs `0` through `6` (`session`, `clipboard`, `audio`, `input`, `file`, `video`, `console`). I would like to propose service ID `7` (`status`) so the host daemon can publish small structured status records about the target computer directly to the KVM.
+`PROTOCOL.md` defines services 0 to 6: `session`, `video`, `clipboard`, `terminal`, `file`, `update` and `accessibility`. I would like to propose service 7, `status`, so the sender can publish small structured records about the target computer.
 
-Proposed flow:
+Gating. Following the pattern of `video_snapshot` and `clipboard_primary`, the KVM adds an optional `status_enabled` member to `session.config`. The sender registers service 7 only when it is true. A KVM that omits it never receives status traffic, and senders already ignore unknown members.
 
-- Under `Service registration`, the sender registers service `7` with a capabilities message advertising its supported record fields and minimum update interval.
-- The sender then publishes compact structured records (for example a title, up to four labeled key-value pairs, a severity level, and a TTL) well within the 64 KiB non-video message limit defined in `Envelope`.
-- The KVM owns presentation. A Mini can draw the record on its 240x240 LCD, a screenless KVM can display it in its web UI, and a headless deployment can forward it over MQTT.
+Messages. `status.capabilities` registers the service. `status.record` carries one record: a title, up to four labeled values, a severity and a TTL in seconds. Records stay far below the 64 KiB limit for non-video payloads.
 
-Why this is safe for existing KVMs:
+Presentation stays with the KVM. A KVM with a screen can draw the record. One without a screen can show it in its web UI or forward it over MQTT.
 
-- Under `Errors and session end`, a receiver skips any message whose service ID or message kind it does not recognize.
-- Under `Service registration`, every service other than `session` stays off until registered, so older receivers never receive unsolicited status traffic.
-- Under `session.config`, senders ignore unknown configuration members, keeping negotiation forward-compatible.
+Why it helps. Status arrives over the existing USB link with no network path, no IP discovery and no token setup on the target. Health stays visible even when the target's network is down.
 
-Why this is useful:
+Defense in depth. Under Errors and session end, a receiver still skips unknown services, so a misbehaving sender cannot break an older KVM.
 
-- Status travels over the existing USB link with no network path, no IP discovery, and no API token management on the target host. That makes host health visible even when the target's network stack is down or isolated.
-
-Before anyone writes code or a schema PR, would you want service ID `7` (`status`) added to `PROTOCOL.md`?
+Would you want service 7 in `PROTOCOL.md` before anyone writes code or a schema PR?
