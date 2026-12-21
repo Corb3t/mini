@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "webrtc_transport.h"
+
 #include "esp_err.h"
 
 typedef enum {
@@ -78,3 +80,4 @@ bool webrtc_transport_keyboard_change_pending(void);
 void webrtc_transport_datagram_arrived(void);
 
 void webrtc_transport_revoke_local(void);
+bool webrtc_stats_get_video_encode(webrtc_transport_video_encode_t *out);

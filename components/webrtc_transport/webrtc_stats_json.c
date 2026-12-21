@@ -257,6 +257,16 @@ static void add_wifi(cJSON *root)
     cJSON_AddNumberToObject(wifi, "linkRefreshFailures", wifi_stats.link_refresh_failures);
 }
 
+bool webrtc_stats_get_video_encode(webrtc_transport_video_encode_t *out)
+{
+    if (s_video_encode == NULL || out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    s_video_encode(out);
+    return true;
+}
+
 static void add_video_encode(cJSON *root)
 {
     cJSON *object = s_video_encode != NULL ? cJSON_CreateObject() : NULL;

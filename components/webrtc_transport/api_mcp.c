@@ -4,8 +4,10 @@
  */
 
 #include "api_server.h"
+#include "sdkconfig.h"
 #include "webrtc_activity.h"
 #include "webrtc_audit_rpc.h"
+#include "webrtc_transport_private.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1169,7 +1171,11 @@ static bool tool_device_status(tool_run_t *run)
     cJSON *mem = cJSON_AddObjectToObject(root, "memory");
     if (mem != NULL) {
         jetkvm_memory_policy_snapshot_t snap = { 0 };
+#if CONFIG_JETKVM_STATS_LVGL_POOL_MIN
+        jetkvm_memory_policy_get_snapshot(&snap);
+#else
         jetkvm_memory_policy_get_snapshot_cached(&snap);
+#endif
         bool floors_ok =
             snap.internal_free >= JETKVM_MEMORY_INTERNAL_HARD_FLOOR_BYTES &&
             snap.dma_free >= JETKVM_MEMORY_DMA_HARD_FLOOR_BYTES &&
@@ -1186,8 +1192,37 @@ static bool tool_device_status(tool_run_t *run)
                                 (double)snap.control_arena_free);
         cJSON_AddNumberToObject(mem, "lvglArenaFree",
                                 (double)snap.lvgl_arena_free);
+#if CONFIG_JETKVM_STATS_LVGL_POOL_MIN
+        cJSON_AddNumberToObject(mem, "controlArenaMinimum",
+                                (double)snap.control_arena_minimum);
+        cJSON_AddNumberToObject(mem, "controlArenaCapacity",
+                                (double)JETKVM_MEMORY_CONTROL_ARENA_BYTES);
+        cJSON_AddNumberToObject(mem, "lvglArenaMinimum",
+                                (double)snap.lvgl_arena_minimum);
+        cJSON_AddNumberToObject(mem, "lvglArenaCapacity",
+                                (double)snap.lvgl_arena_capacity);
+        cJSON_AddNumberToObject(mem, "lvglArenaPeakUsed",
+                                (double)snap.lvgl_arena_peak_used);
+        cJSON_AddNumberToObject(mem, "lvglAllocatedBlocks",
+                                (double)snap.lvgl_allocated_blocks);
+#endif
         cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
     }
+#if CONFIG_JETKVM_STATS_LVGL_POOL_MIN
+    webrtc_transport_video_encode_t enc = { 0 };
+    if (webrtc_stats_get_video_encode(&enc)) {
+        cJSON *ve = cJSON_AddObjectToObject(root, "videoEncode");
+        if (ve != NULL) {
+            cJSON_AddNumberToObject(ve, "pFrames", (double)enc.p_frames);
+            cJSON_AddNumberToObject(ve, "pEncodeUs", (double)enc.p_encode_us);
+            cJSON_AddNumberToObject(ve, "pEncodeMaxUs", (double)enc.p_encode_max_us);
+            cJSON_AddNumberToObject(ve, "idrFrames", (double)enc.idr_frames);
+            cJSON_AddNumberToObject(ve, "idrEncodeUs", (double)enc.idr_encode_us);
+            cJSON_AddNumberToObject(ve, "idrEncodeMaxUs", (double)enc.idr_encode_max_us);
+            cJSON_AddNumberToObject(ve, "qpX100Sum", (double)enc.qp_x100_sum);
+        }
+    }
+#endif
 
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);

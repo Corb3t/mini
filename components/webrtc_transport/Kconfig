@@ -126,4 +126,8 @@ config WEBRTC_TRANSPORT_RECONNECT_DELAY_MS
     range 100 10000
     default 1000
 
+config JETKVM_STATS_LVGL_POOL_MIN
+    bool "Expose LVGL and arena minimum counters in device_status"
+    default y
+
 endmenu
