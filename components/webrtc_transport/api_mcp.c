@@ -52,7 +52,13 @@ static const char MCP_INSTRUCTIONS[] =
     "controls of the focused window, one per line with x,y and "
     "widthxheight in screenshot pixels. * marks the focused window, and "
     "indentation shows nesting. For exact text, use copy_text, paste_text "
-    "and terminal; they need OS Services on the connected computer.";
+    "and terminal; they need OS Services on the connected computer."
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    " Every screenshot result reports a Baseline number; pass that baseline "
+    "argument on the next screenshot or input call to receive only the "
+    "changed region, or omit baseline for a full screen."
+#endif
+    ;
 
 static const char *const MCP_PROTOCOL_VERSIONS[] = {
     "2025-06-18", "2025-03-26", "2024-11-05",
@@ -79,6 +85,9 @@ typedef struct {
     api_call_t *call;
     const cJSON *args;
     tool_result_t *result;
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    uint32_t baseline;
+#endif
 } tool_run_t;
 
 typedef bool (*tool_fn)(tool_run_t *run);
@@ -282,6 +291,41 @@ static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
 }
 
 #if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+static uint64_t dirty_token_key(const tool_run_t *run)
+{
+    uint64_t h = 14695981039346656037ULL;
+    if (run && run->call) {
+        for (const char *p = run->call->identity.id; *p; ++p) {
+            h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+        }
+    }
+    return h ? h : 1ULL;
+}
+
+static bool parse_baseline_arg(tool_run_t *run)
+{
+    run->baseline = 0U;
+    if (!run->args) {
+        return true;
+    }
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(run->args, "baseline");
+    if (!item || cJSON_IsNull(item)) {
+        return true;
+    }
+    if (!cJSON_IsNumber(item) || item->valuedouble < -2147483648.0 ||
+        item->valuedouble > 2147483647.0 ||
+        item->valuedouble != (double)(int64_t)item->valuedouble) {
+        return fail(run, "baseline must be an integer");
+    }
+    const int64_t v = (int64_t)item->valuedouble;
+    if (v >= 1 && v <= 999999999) {
+        run->baseline = (uint32_t)v;
+    }
+    return true;
+}
+#endif
+
 static uint32_t dirty_owner_tag(const tool_run_t *run)
 {
     uint32_t h = 2166136261U;
@@ -309,6 +353,10 @@ static const char *settled_screenshot_ex(tool_run_t *run,
         .dirty_region = true,
         .dirty_reset = force_full,
         .dirty_owner = dirty_owner_tag(run),
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+        .dirty_token_key = dirty_token_key(run),
+        .dirty_baseline = force_full ? 0U : (run ? run->baseline : 0U),
+#endif
 #else
         0
 #endif
@@ -350,6 +398,10 @@ static const char *settled_screenshot_ex(tool_run_t *run,
         .dirty_region = true,
         .dirty_reset = force_full,
         .dirty_owner = dirty_owner_tag(run),
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+        .dirty_token_key = dirty_token_key(run),
+        .dirty_baseline = force_full ? 0U : (run ? run->baseline : 0U),
+#endif
 #endif
     };
     const int64_t deadline = esp_timer_get_time() + MCP_SETTLE_TIMEOUT_US;
@@ -384,7 +436,54 @@ static bool after_action_v(tool_run_t *run, bool force_full,
     if (reason) {
         return done(run, "%s No screenshot: %s.", text, reason);
     }
-#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
+    if (!force_full && shot->dirty_unchanged) {
+        if (shot->dirty_baseline != 0U) {
+            return done(run,
+                        "%s Changed region: 0,0 0x0 (unchanged in %ux%u). "
+                        "Baseline: %u (pass baseline: %u for only the changed "
+                        "region).",
+                        text, (unsigned)shot->width, (unsigned)shot->height,
+                        (unsigned)shot->dirty_baseline,
+                        (unsigned)shot->dirty_baseline);
+        }
+        return done(run, "%s Changed region: 0,0 0x0 (unchanged in %ux%u).",
+                    text, (unsigned)shot->width, (unsigned)shot->height);
+    }
+    if (!force_full && shot->dirty_cropped) {
+        const uint16_t area[4] = {
+            shot->dirty_x, shot->dirty_y,
+            shot->jpeg_width, shot->jpeg_height,
+        };
+        add_elements(run, shot->width, shot->height, area);
+        if (shot->dirty_baseline != 0U) {
+            return done(run,
+                        "%s Changed region: %u,%u %ux%u in %ux%u. Baseline: "
+                        "%u (pass baseline: %u for only the changed region).",
+                        text, (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                        (unsigned)shot->jpeg_width,
+                        (unsigned)shot->jpeg_height,
+                        (unsigned)shot->width, (unsigned)shot->height,
+                        (unsigned)shot->dirty_baseline,
+                        (unsigned)shot->dirty_baseline);
+        }
+        return done(run, "%s Changed region: %u,%u %ux%u in %ux%u.",
+                    text, (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                    (unsigned)shot->jpeg_width,
+                    (unsigned)shot->jpeg_height,
+                    (unsigned)shot->width, (unsigned)shot->height);
+    }
+    add_screen_elements(run);
+    if (shot->dirty_baseline != 0U) {
+        return done(run,
+                    "%s Baseline: %u (pass baseline: %u for only the changed "
+                    "region).",
+                    text, (unsigned)shot->dirty_baseline,
+                    (unsigned)shot->dirty_baseline);
+    }
+    return done(run, "%s", text);
+#elif CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
     if (!force_full) {
         const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
         if (shot->dirty_unchanged) {
@@ -405,9 +504,12 @@ static bool after_action_v(tool_run_t *run, bool force_full,
                         (unsigned)shot->width, (unsigned)shot->height);
         }
     }
-#endif
     add_screen_elements(run);
     return done(run, "%s", text);
+#else
+    add_screen_elements(run);
+    return done(run, "%s", text);
+#endif
 }
 
 static bool after_action(tool_run_t *run, const char *format, ...)
@@ -1005,7 +1107,12 @@ static bool tool_batch_input(tool_run_t *run)
                     MCP_MAX_BATCH_STEPS);
     }
     const size_t step_total = (size_t)raw_count;
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    const char *shot_mode = arg_text(
+        run, "screenshot", run->baseline != 0U ? "region" : "full");
+#else
     const char *shot_mode = arg_text(run, "screenshot", "full");
+#endif
     const bool mode_none = strcmp(shot_mode, "none") == 0;
     const bool mode_region = strcmp(shot_mode, "region") == 0;
     const bool mode_full = strcmp(shot_mode, "full") == 0;
@@ -1598,7 +1705,21 @@ static bool tool_terminal(tool_run_t *run)
 
 static bool tool_screenshot(tool_run_t *run)
 {
-#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    const cJSON *full_item = run->args ?
+        cJSON_GetObjectItemCaseSensitive(run->args, "full") : NULL;
+    if (full_item && !cJSON_IsBool(full_item)) {
+        return fail(run, "full must be true or false");
+    }
+    const bool force_full = cJSON_IsTrue(full_item);
+    const jetkvm_video_screenshot_request_t whole = {
+        .dirty_region = true,
+        .dirty_reset = force_full,
+        .dirty_owner = dirty_owner_tag(run),
+        .dirty_token_key = dirty_token_key(run),
+        .dirty_baseline = force_full ? 0U : run->baseline,
+    };
+#elif CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
     const cJSON *full_item = run->args ?
         cJSON_GetObjectItemCaseSensitive(run->args, "full") : NULL;
     if (full_item && !cJSON_IsBool(full_item)) {
@@ -1618,7 +1739,55 @@ static bool tool_screenshot(tool_run_t *run)
     }
     view_activity(run, "Took a screenshot");
     const jetkvm_video_screenshot_t *shot = &run->result->screenshot;
-#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    if (shot->dirty_unchanged) {
+        return done(run, "The screen is %ux%u (%ux%u screenshot). "
+                         "Changed region: 0,0 0x0 (unchanged). "
+                         "Baseline: %u (pass baseline: %u for only the "
+                         "changed region).",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_baseline,
+                    (unsigned)shot->dirty_baseline);
+    }
+    if (shot->dirty_cropped) {
+        const uint16_t area[4] = {
+            shot->dirty_x, shot->dirty_y,
+            shot->jpeg_width, shot->jpeg_height,
+        };
+        add_elements(run, shot->width, shot->height, area);
+        return done(run, "The screen is %ux%u (%ux%u screenshot). "
+                         "Changed region: %u,%u %ux%u. Add %u,%u to pixels in "
+                         "this image for screenshot coordinates. "
+                         "Baseline: %u (pass baseline: %u for only the "
+                         "changed region).",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                    (unsigned)shot->jpeg_width, (unsigned)shot->jpeg_height,
+                    (unsigned)shot->dirty_x, (unsigned)shot->dirty_y,
+                    (unsigned)shot->dirty_baseline,
+                    (unsigned)shot->dirty_baseline);
+    }
+    add_screen_elements(run);
+    if (shot->dirty_baseline != 0U) {
+        return done(run, "The screen is %ux%u and this image is %ux%u. Give "
+                         "coordinates as pixels in this image. "
+                         "Baseline: %u (pass baseline: %u for only the "
+                         "changed region).",
+                    (unsigned)shot->source_width,
+                    (unsigned)shot->source_height,
+                    (unsigned)shot->width, (unsigned)shot->height,
+                    (unsigned)shot->dirty_baseline,
+                    (unsigned)shot->dirty_baseline);
+    }
+    return done(run, "The screen is %ux%u and this image is %ux%u. Give "
+                     "coordinates as pixels in this image.",
+                (unsigned)shot->source_width, (unsigned)shot->source_height,
+                (unsigned)shot->width, (unsigned)shot->height);
+#elif CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
     if (shot->dirty_unchanged) {
         return done(run, "The screen is %ux%u (%ux%u screenshot). "
                          "Changed region: 0,0 0x0 (unchanged).",
@@ -1642,12 +1811,18 @@ static bool tool_screenshot(tool_run_t *run)
                     (unsigned)shot->jpeg_width, (unsigned)shot->jpeg_height,
                     (unsigned)shot->dirty_x, (unsigned)shot->dirty_y);
     }
-#endif
     add_screen_elements(run);
     return done(run, "The screen is %ux%u and this image is %ux%u. Give "
                      "coordinates as pixels in this image.",
                 (unsigned)shot->source_width, (unsigned)shot->source_height,
                 (unsigned)shot->width, (unsigned)shot->height);
+#else
+    add_screen_elements(run);
+    return done(run, "The screen is %ux%u and this image is %ux%u. Give "
+                     "coordinates as pixels in this image.",
+                (unsigned)shot->source_width, (unsigned)shot->source_height,
+                (unsigned)shot->width, (unsigned)shot->height);
+#endif
 }
 
 static bool tool_zoom(tool_run_t *run)
@@ -1777,6 +1952,12 @@ typedef struct {
 
 #define X_PROPERTY { "x", "integer", "X in screenshot pixels.", NULL, true }
 #define Y_PROPERTY { "y", "integer", "Y in screenshot pixels.", NULL, true }
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+#define BASELINE_PROPERTY \
+    { "baseline", "integer", \
+      "Baseline number from a prior screenshot result to receive only the " \
+      "changed region, or omit for a full frame.", NULL, false }
+#endif
 
 static const char *const BUTTONS[] = { "left", "right", "middle", NULL };
 static const char *const DIRECTIONS[] = { "up", "down", "left", "right", NULL };
@@ -1921,7 +2102,11 @@ static const tool_t TOOLS[] = {
         .run = tool_screenshot,
         .description = "Take a screenshot of the connected computer. "
             "Coordinates for all other tools are pixels in this image.",
-#if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+        .properties = {
+            BASELINE_PROPERTY,
+        },
+#elif CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
         .properties = {
             { "full", "boolean",
               "Return the whole screen instead of only the changed region.",
@@ -1989,6 +2174,9 @@ static const tool_t TOOLS[] = {
             { "count", "integer",
               "Number of clicks: 2 for a double click. Default: 1.", NULL,
               false },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
     {
@@ -1996,7 +2184,12 @@ static const tool_t TOOLS[] = {
         .run = tool_move,
         .description = "Move the pointer to a point without a click, for "
             "example to show a tooltip. Returns a new screenshot.",
-        .properties = { X_PROPERTY, Y_PROPERTY },
+        .properties = {
+            X_PROPERTY, Y_PROPERTY,
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
+        },
     },
     {
         .name = "drag", .role = JETKVM_API_ROLE_CONTROL, .input = true,
@@ -2010,6 +2203,9 @@ static const tool_t TOOLS[] = {
               true },
             { "to_x", "integer", "End X in screenshot pixels.", NULL, true },
             { "to_y", "integer", "End Y in screenshot pixels.", NULL, true },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
     {
@@ -2024,6 +2220,9 @@ static const tool_t TOOLS[] = {
             X_PROPERTY, Y_PROPERTY,
             { "direction", "string", "Scroll direction.", DIRECTIONS, true },
             { "amount", "integer", "Wheel steps. Default: 3.", NULL, false },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
     {
@@ -2036,6 +2235,9 @@ static const tool_t TOOLS[] = {
             "new screenshot.",
         .properties = {
             { "text", "string", "The text to type.", NULL, true },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
     {
@@ -2048,6 +2250,9 @@ static const tool_t TOOLS[] = {
             "clipboard content. Returns a new screenshot.",
         .properties = {
             { "text", "string", "The text to paste.", NULL, true },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
     {
@@ -2071,6 +2276,9 @@ static const tool_t TOOLS[] = {
               "meta. cmd and win are other names for meta.", NULL, true },
             { "repeat", "integer", "Number of presses. Default: 1.", NULL,
               false },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
 #if CONFIG_JETKVM_EXP_BATCHED_INPUT_MCP
@@ -2092,6 +2300,9 @@ static const tool_t TOOLS[] = {
             { "region", "object",
               "Optional {x, y, width, height} in screenshot pixels when "
               "screenshot is region.", NULL, false },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
 #endif
@@ -2102,6 +2313,9 @@ static const tool_t TOOLS[] = {
         .properties = {
             { "action", "string", "wake: wake from sleep through USB.",
               POWER_ACTIONS, true },
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            BASELINE_PROPERTY,
+#endif
         },
     },
     {
@@ -2365,7 +2579,15 @@ static void format_safe_tool_target(const char *tool_name, const cJSON *args,
         return;
     }
     if (strcmp(tool_name, "screenshot") == 0) {
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+        const cJSON *b = cJSON_IsObject(args) ?
+            cJSON_GetObjectItemCaseSensitive(args, "baseline") : NULL;
+        (void)snprintf(out, cap, "%s",
+                       (cJSON_IsNumber(b) && b->valuedouble >= 1.0) ?
+                           "delta" : "full");
+#else
         (void)snprintf(out, cap, "full");
+#endif
     } else if (strcmp(tool_name, "zoom") == 0 && cJSON_IsObject(args)) {
         const cJSON *x = cJSON_GetObjectItemCaseSensitive(args, "x");
         const cJSON *y = cJSON_GetObjectItemCaseSensitive(args, "y");
@@ -2411,7 +2633,14 @@ static void format_safe_tool_target(const char *tool_name, const cJSON *args,
         const cJSON *st = cJSON_GetObjectItemCaseSensitive(args, "steps");
         const cJSON *sh = cJSON_GetObjectItemCaseSensitive(args, "screenshot");
         int cnt = cJSON_IsArray(st) ? cJSON_GetArraySize(st) : 0;
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+        const cJSON *b = cJSON_GetObjectItemCaseSensitive(args, "baseline");
+        const char *def_mode =
+            (cJSON_IsNumber(b) && b->valuedouble >= 1.0) ? "region" : "full";
+        const char *mode = cJSON_IsString(sh) ? sh->valuestring : def_mode;
+#else
         const char *mode = cJSON_IsString(sh) ? sh->valuestring : "full";
+#endif
         (void)snprintf(out, cap, "steps=%d,shot=%.16s", cnt, mode);
 #endif
     } else if (strcmp(tool_name, "terminal") == 0 && cJSON_IsObject(args)) {
@@ -2481,6 +2710,12 @@ static void call_tool(api_call_t *call, httpd_req_t *req, const cJSON *id,
         api_note_audit_detail(call, tool->name, safe_target, "denied",
                               (uint16_t)(refused.status ? refused.status : 409),
                               "MCP tool blocked");
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    } else if (!parse_baseline_arg(&run)) {
+        result->is_error = true;
+        api_note_audit_detail(call, tool->name, safe_target, "error", 400U,
+                              "MCP tool bad baseline");
+#endif
     } else if (!tool->run(&run)) {
         result->is_error = true;
         api_note_audit_detail(call, tool->name, safe_target, "error", 500U,

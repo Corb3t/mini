@@ -154,6 +154,10 @@ typedef struct {
     bool dirty_region;
     bool dirty_reset;
     uint32_t dirty_owner;
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    uint64_t dirty_token_key;
+    uint32_t dirty_baseline;
+#endif
 #endif
 } jetkvm_video_screenshot_request_t;
 
@@ -195,6 +199,9 @@ typedef struct jetkvm_video_screenshot {
     bool dirty_unchanged;
     uint16_t dirty_x;
     uint16_t dirty_y;
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    uint32_t dirty_baseline;
+#endif
 #endif
 } jetkvm_video_screenshot_t;
 
