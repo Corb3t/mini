@@ -114,22 +114,18 @@ static inline void desk_unlock(void)
     (void)xSemaphoreGive(s_desk_mutex);
 }
 static EXT_RAM_BSS_ATTR jetkvm_screen_desk_card_t s_desk_card;
-static EXT_RAM_BSS_ATTR jetkvm_screen_desk_card_t s_desk_snapshot;
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_family_cards[JETKVM_FAMILY_CACHE_COUNT];
-static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_family_snapshots[JETKVM_FAMILY_CACHE_COUNT];
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_preview_snapshot;
-static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_mac_last_rendered;
+static uint64_t s_mac_last_rendered_hash;
 static uint16_t *s_mac_face_pixels;
 static uint16_t *s_port_bar_pixels;
 #else
 static inline void desk_lock(void) {}
 static inline void desk_unlock(void) {}
 static jetkvm_screen_desk_card_t s_desk_card;
-static jetkvm_screen_desk_card_t s_desk_snapshot;
 static jetkvm_screen_mac_telemetry_t s_family_cards[JETKVM_FAMILY_CACHE_COUNT];
-static jetkvm_screen_mac_telemetry_t s_family_snapshots[JETKVM_FAMILY_CACHE_COUNT];
 static jetkvm_screen_mac_telemetry_t s_preview_snapshot;
-static jetkvm_screen_mac_telemetry_t s_mac_last_rendered;
+static uint64_t s_mac_last_rendered_hash;
 static uint16_t s_mac_face_pixels[JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT];
 static uint16_t s_port_bar_pixels[JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT];
 #endif
@@ -1271,6 +1267,17 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
     }
 }
 
+static uint64_t hash_mac_telemetry(const jetkvm_screen_mac_telemetry_t *t)
+{
+    const uint8_t *p = (const uint8_t *)t;
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0U; i < sizeof(*t); ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 static bool screen_home_lit_and_visible(void);
 static void prepare_mac_render_state(jetkvm_screen_mac_telemetry_t *render_t,
                                      uint8_t target_layout,
@@ -1325,19 +1332,19 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
     push_tx_sample(parse_rate_kbps(tx_val));
 
     bool fam_dirty[JETKVM_FAMILY_CACHE_COUNT] = { false };
+    jetkvm_screen_desk_card_t desk_snap;
+    memset(&desk_snap, 0, sizeof(desk_snap));
     desk_lock();
     for (int fi = 0; fi < JETKVM_FAMILY_CACHE_COUNT; ++fi) {
         if (s_family_dirty[fi]) {
-            s_family_snapshots[fi] = s_family_cards[fi];
             s_family_dirty[fi] = false;
             fam_dirty[fi] = true;
         }
     }
     bool has_desk_card = s_desk_has_card;
-    bool was_desk_dirty = s_desk_dirty;
     int64_t desk_updated_sec = s_desk_updated_sec;
-    if (has_desk_card && was_desk_dirty) {
-        s_desk_snapshot = s_desk_card;
+    if (has_desk_card) {
+        desk_snap = s_desk_card;
         s_desk_dirty = false;
     }
     desk_unlock();
@@ -1684,16 +1691,16 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
 
     if (allow_panel_update && !fullbleed_now && s_view_desk_panel != NULL) {
         if (has_desk_card) {
-            uint32_t fg = tone_fg_hex(s_desk_snapshot.tone ? s_desk_snapshot.tone : 2U);
-            uint16_t ttl = s_desk_snapshot.ttl_sec > 0U ? s_desk_snapshot.ttl_sec : 30U;
+            uint32_t fg = tone_fg_hex(desk_snap.tone ? desk_snap.tone : 2U);
+            uint16_t ttl = desk_snap.ttl_sec > 0U ? desk_snap.ttl_sec : 30U;
             int64_t age = desk_now_sec() - desk_updated_sec;
             if (age < 0) {
                 age = 0;
             }
             bool expired = age > (int64_t)ttl;
             desk_expired = expired;
-            bool is_sim = strcmp(s_desk_snapshot.tag, "SIM") == 0;
-            bool alert_tone = s_desk_snapshot.tone >= 4U;
+            bool is_sim = strcmp(desk_snap.tag, "SIM") == 0;
+            bool alert_tone = desk_snap.tone >= 4U;
             char state_buf[24];
             uint32_t state_col = 0x4ade80U;
             if (is_sim) {
@@ -1718,7 +1725,7 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             lv_obj_set_style_text_color(s_desk_title_label, lv_color_hex(fg), LV_PART_MAIN);
             set_label_if_changed(
                 s_desk_title_label,
-                s_desk_snapshot.title[0] != '\0' ? s_desk_snapshot.title : "Desk Hub");
+                desk_snap.title[0] != '\0' ? desk_snap.title : "Desk Hub");
             lv_obj_set_style_text_color(
                 s_desk_state_label,
                 lv_color_hex(state_col),
@@ -1726,15 +1733,15 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             set_label_if_changed(s_desk_state_label, state_buf);
             set_label_if_changed(
                 s_desk_value_label,
-                s_desk_snapshot.value[0] != '\0' ? s_desk_snapshot.value : "--");
+                desk_snap.value[0] != '\0' ? desk_snap.value : "--");
 
-            uint8_t nbars = s_desk_snapshot.bar_count;
+            uint8_t nbars = desk_snap.bar_count;
             if (nbars > JETKVM_DESK_CARD_BARS_MAX) {
                 nbars = JETKVM_DESK_CARD_BARS_MAX;
             }
             for (size_t i = 0U; i < JETKVM_DESK_CARD_BARS_MAX; ++i) {
                 bool filled = i < nbars;
-                uint8_t pct = filled ? s_desk_snapshot.bars[i] : 0U;
+                uint8_t pct = filled ? desk_snap.bars[i] : 0U;
                 if (pct > 100U) {
                     pct = 100U;
                 }
@@ -1756,15 +1763,15 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                     LV_PART_MAIN);
             }
 
-            uint8_t nrows = s_desk_snapshot.row_count;
+            uint8_t nrows = desk_snap.row_count;
             if (nrows > JETKVM_DESK_CARD_ROWS_MAX) {
                 nrows = JETKVM_DESK_CARD_ROWS_MAX;
             }
             for (size_t i = 0U; i < JETKVM_DESK_CARD_ROWS_MAX; ++i) {
                 if (i < nrows) {
                     set_obj_visible(s_desk_rows[i], true);
-                    set_label_if_changed(s_desk_row_keys[i], s_desk_snapshot.row_keys[i]);
-                    set_label_if_changed(s_desk_row_vals[i], s_desk_snapshot.row_vals[i]);
+                    set_label_if_changed(s_desk_row_keys[i], desk_snap.row_keys[i]);
+                    set_label_if_changed(s_desk_row_vals[i], desk_snap.row_vals[i]);
                 } else {
                     set_obj_visible(s_desk_rows[i], false);
                 }
@@ -1867,13 +1874,13 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                 memset(&render_t, 0, sizeof(render_t));
                 prepare_mac_render_state(&render_t, s_active_native_layout,
                                          now_s, local_ag, s_mac_local_tick);
+                uint64_t render_hash = hash_mac_telemetry(&render_t);
                 if (!s_mac_has_rendered || s_pending_layout_switch ||
                     s_mac_render_deferred ||
-                    memcmp(&render_t, &s_mac_last_rendered,
-                           sizeof(render_t)) != 0) {
+                    render_hash != s_mac_last_rendered_hash) {
                     jetkvm_screen_mac_face_render(s_mac_face_pixels, &render_t);
                     lv_obj_invalidate(s_mac_face_img);
-                    s_mac_last_rendered = render_t;
+                    s_mac_last_rendered_hash = render_hash;
                     s_mac_has_rendered = true;
                     s_mac_render_deferred = false;
                     s_mac_last_raster_sec = now_s;
@@ -1949,14 +1956,13 @@ static void prepare_mac_render_state(jetkvm_screen_mac_telemetry_t *render_t,
         desk_lock();
         has_data = s_family_has_data[fi];
         mac_updated = s_family_updated_sec[fi];
-        if (s_family_dirty[fi]) {
-            s_family_snapshots[fi] = s_family_cards[fi];
-            s_family_dirty[fi] = false;
+        if (has_data) {
+            *render_t = s_family_cards[fi];
         }
+        s_family_dirty[fi] = false;
         desk_unlock();
     }
     if (fi >= 0 && has_data) {
-        *render_t = s_family_snapshots[fi];
     } else if (target_layout == JETKVM_MAC_FACE_NONE) {
         memset(render_t, 0, sizeof(*render_t));
         render_t->missing = false;
@@ -2102,10 +2108,11 @@ static void sync_mac_face_on_view_enter(void)
     memset(&render_t, 0, sizeof(render_t));
     prepare_mac_render_state(&render_t, s_active_native_layout, desk_now_sec(),
                              s_mac_last_active_agents, s_mac_local_tick);
+    uint64_t render_hash = hash_mac_telemetry(&render_t);
     if (!s_mac_has_rendered || s_mac_render_deferred ||
-        memcmp(&render_t, &s_mac_last_rendered, sizeof(render_t)) != 0) {
+        render_hash != s_mac_last_rendered_hash) {
         jetkvm_screen_mac_face_render(s_mac_face_pixels, &render_t);
-        s_mac_last_rendered = render_t;
+        s_mac_last_rendered_hash = render_hash;
         s_mac_has_rendered = true;
         s_mac_render_deferred = false;
         s_mac_last_raster_sec = desk_now_sec();

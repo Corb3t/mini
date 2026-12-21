@@ -12,6 +12,44 @@
 #include <string.h>
 #include <time.h>
 
+#define ACT_SLOT_FLAG_IN_FLIGHT     (1U << 0)
+#define ACT_SLOT_FLAG_IS_INPUT      (1U << 1)
+#define ACT_SLOT_FLAG_FROM_SD       (1U << 2)
+#define ACT_SLOT_FLAG_HAS_PREV_HASH (1U << 3)
+#define ACT_SLOT_FLAG_HAS_HASH      (1U << 4)
+
+typedef struct {
+    uint32_t seq;
+    uint32_t call_id;
+    uint64_t at_ms;
+    int64_t unix_sec;
+    uint32_t dur_ms;
+    uint32_t req_bytes;
+    uint32_t resp_bytes;
+    uint32_t dropped_before;
+    uint16_t status;
+    uint8_t flags;
+    uint8_t kind_id;
+    uint8_t actor_type_id;
+    uint8_t outcome_id;
+    uint8_t role_id;
+    uint8_t source_id;
+    uint8_t prev_hash[32];
+    uint8_t hash[32];
+    char token[33];
+    char agent[28];
+    char model[28];
+    char client[16];
+    char mcp_client[24];
+    char peer[40];
+    char tool[28];
+    char target[32];
+    char action[56];
+} activity_ring_slot_t;
+
+_Static_assert(sizeof(activity_ring_slot_t) <= 400U,
+               "activity ring slot must stay compact");
+
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #include "esp_timer.h"
@@ -28,7 +66,7 @@
 static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static StaticSemaphore_t s_mutex_buf;
 static SemaphoreHandle_t s_mutex;
-static webrtc_transport_activity_event_t *s_ring;
+static activity_ring_slot_t *s_ring;
 static char *s_audit_buf;
 static inline void act_lock(void)
 {
@@ -105,9 +143,209 @@ typedef struct {
 
 static EXT_RAM_BSS_ATTR token_slot_t s_tokens[WEBRTC_ACTIVITY_TOKEN_SLOTS];
 #ifndef ESP_PLATFORM
-static EXT_RAM_BSS_ATTR webrtc_transport_activity_event_t
+static EXT_RAM_BSS_ATTR activity_ring_slot_t
     s_ring[WEBRTC_ACTIVITY_RING_CAP];
 #endif
+
+static const char *const k_kind_tbl[] = {
+    "", "api", "mcp", "viewer", "control", "auth", "system"
+};
+static const char *const k_actor_type_tbl[] = {
+    "", "agent", "person", "viewer", "system"
+};
+static const char *const k_outcome_tbl[] = {
+    "", "ok", "denied", "busy", "error", "timeout", "canceled"
+};
+static const char *const k_role_tbl[] = {
+    "", "view", "control", "admin", "local"
+};
+static const char *const k_source_tbl[] = {
+    "", "lan", "tailscale", "local", "cloud", "usb"
+};
+
+static uint8_t act_enum_encode(const char *s,
+                               const char *const *tbl,
+                               size_t n)
+{
+    if (s == NULL || s[0] == '\0') {
+        return 0U;
+    }
+    for (size_t i = 1U; i < n; ++i) {
+        if (strcmp(s, tbl[i]) == 0) {
+            return (uint8_t)i;
+        }
+    }
+    return 0U;
+}
+
+static const char *act_enum_decode(uint8_t id,
+                                   const char *const *tbl,
+                                   size_t n)
+{
+    return (id < n) ? tbl[id] : "";
+}
+
+static int act_hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static bool act_hex_to_bin32(const char *hex, uint8_t out[32])
+{
+    if (hex == NULL || strlen(hex) != 64U) {
+        return false;
+    }
+    for (size_t i = 0U; i < 32U; ++i) {
+        int hi = act_hex_nibble(hex[i * 2U]);
+        int lo = act_hex_nibble(hex[i * 2U + 1U]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return true;
+}
+
+static void act_bin32_to_hex(const uint8_t in[32], char out[65])
+{
+    static const char hex_chars[] = "0123456789abcdef";
+    for (size_t i = 0U; i < 32U; ++i) {
+        out[i * 2U] = hex_chars[(in[i] >> 4) & 0x0FU];
+        out[i * 2U + 1U] = hex_chars[in[i] & 0x0FU];
+    }
+    out[64] = '\0';
+}
+
+static void act_copy_trunc(char *dst, size_t dst_cap, const char *src)
+{
+    if (dst_cap == 0U) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t n = strlen(src);
+    if (n >= dst_cap) {
+        n = dst_cap - 1U;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void slot_from_event(activity_ring_slot_t *dst,
+                            const webrtc_transport_activity_event_t *src)
+{
+    memset(dst, 0, sizeof(*dst));
+    dst->seq = src->seq;
+    dst->call_id = src->call_id;
+    dst->at_ms = src->at_ms;
+    dst->unix_sec = src->unix_sec;
+    dst->dur_ms = src->dur_ms;
+    dst->req_bytes = src->req_bytes;
+    dst->resp_bytes = src->resp_bytes;
+    dst->dropped_before = src->dropped_before;
+    dst->status = src->status;
+    uint8_t flags = 0U;
+    if (src->in_flight) {
+        flags |= ACT_SLOT_FLAG_IN_FLIGHT;
+    }
+    if (src->is_input) {
+        flags |= ACT_SLOT_FLAG_IS_INPUT;
+    }
+    if (src->from_sd) {
+        flags |= ACT_SLOT_FLAG_FROM_SD;
+    }
+    if (act_hex_to_bin32(src->prev_hash, dst->prev_hash)) {
+        flags |= ACT_SLOT_FLAG_HAS_PREV_HASH;
+    }
+    if (act_hex_to_bin32(src->hash, dst->hash)) {
+        flags |= ACT_SLOT_FLAG_HAS_HASH;
+    }
+    dst->flags = flags;
+    dst->kind_id = act_enum_encode(src->kind, k_kind_tbl,
+                                   sizeof(k_kind_tbl) / sizeof(k_kind_tbl[0]));
+    dst->actor_type_id = act_enum_encode(
+        src->actor_type, k_actor_type_tbl,
+        sizeof(k_actor_type_tbl) / sizeof(k_actor_type_tbl[0]));
+    dst->outcome_id = act_enum_encode(
+        src->outcome, k_outcome_tbl,
+        sizeof(k_outcome_tbl) / sizeof(k_outcome_tbl[0]));
+    dst->role_id = act_enum_encode(src->role, k_role_tbl,
+                                   sizeof(k_role_tbl) / sizeof(k_role_tbl[0]));
+    dst->source_id = act_enum_encode(
+        src->source, k_source_tbl,
+        sizeof(k_source_tbl) / sizeof(k_source_tbl[0]));
+    act_copy_trunc(dst->token, sizeof(dst->token), src->token);
+    act_copy_trunc(dst->agent, sizeof(dst->agent), src->agent);
+    act_copy_trunc(dst->model, sizeof(dst->model), src->model);
+    act_copy_trunc(dst->client, sizeof(dst->client), src->client);
+    act_copy_trunc(dst->mcp_client, sizeof(dst->mcp_client), src->mcp_client);
+    act_copy_trunc(dst->peer, sizeof(dst->peer), src->peer);
+    act_copy_trunc(dst->tool, sizeof(dst->tool), src->tool);
+    act_copy_trunc(dst->target, sizeof(dst->target), src->target);
+    act_copy_trunc(dst->action, sizeof(dst->action), src->action);
+}
+
+static void slot_to_event(const activity_ring_slot_t *src,
+                          webrtc_transport_activity_event_t *dst)
+{
+    memset(dst, 0, sizeof(*dst));
+    dst->seq = src->seq;
+    dst->call_id = src->call_id;
+    dst->at_ms = src->at_ms;
+    dst->unix_sec = src->unix_sec;
+    dst->in_flight = (src->flags & ACT_SLOT_FLAG_IN_FLIGHT) != 0U;
+    dst->is_input = (src->flags & ACT_SLOT_FLAG_IS_INPUT) != 0U;
+    dst->from_sd = (src->flags & ACT_SLOT_FLAG_FROM_SD) != 0U;
+    dst->status = src->status;
+    dst->dur_ms = src->dur_ms;
+    dst->req_bytes = src->req_bytes;
+    dst->resp_bytes = src->resp_bytes;
+    dst->dropped_before = src->dropped_before;
+    act_copy_trunc(dst->kind, sizeof(dst->kind),
+                   act_enum_decode(src->kind_id, k_kind_tbl,
+                                   sizeof(k_kind_tbl) / sizeof(k_kind_tbl[0])));
+    act_copy_trunc(
+        dst->actor_type, sizeof(dst->actor_type),
+        act_enum_decode(src->actor_type_id, k_actor_type_tbl,
+                        sizeof(k_actor_type_tbl) / sizeof(k_actor_type_tbl[0])));
+    act_copy_trunc(
+        dst->outcome, sizeof(dst->outcome),
+        act_enum_decode(src->outcome_id, k_outcome_tbl,
+                        sizeof(k_outcome_tbl) / sizeof(k_outcome_tbl[0])));
+    act_copy_trunc(dst->role, sizeof(dst->role),
+                   act_enum_decode(src->role_id, k_role_tbl,
+                                   sizeof(k_role_tbl) / sizeof(k_role_tbl[0])));
+    act_copy_trunc(
+        dst->source, sizeof(dst->source),
+        act_enum_decode(src->source_id, k_source_tbl,
+                        sizeof(k_source_tbl) / sizeof(k_source_tbl[0])));
+    act_copy_trunc(dst->token, sizeof(dst->token), src->token);
+    act_copy_trunc(dst->agent, sizeof(dst->agent), src->agent);
+    act_copy_trunc(dst->model, sizeof(dst->model), src->model);
+    act_copy_trunc(dst->client, sizeof(dst->client), src->client);
+    act_copy_trunc(dst->mcp_client, sizeof(dst->mcp_client), src->mcp_client);
+    act_copy_trunc(dst->peer, sizeof(dst->peer), src->peer);
+    act_copy_trunc(dst->tool, sizeof(dst->tool), src->tool);
+    act_copy_trunc(dst->target, sizeof(dst->target), src->target);
+    act_copy_trunc(dst->action, sizeof(dst->action), src->action);
+    if ((src->flags & ACT_SLOT_FLAG_HAS_PREV_HASH) != 0U) {
+        act_bin32_to_hex(src->prev_hash, dst->prev_hash);
+    }
+    if ((src->flags & ACT_SLOT_FLAG_HAS_HASH) != 0U) {
+        act_bin32_to_hex(src->hash, dst->hash);
+    }
+}
 static EXT_RAM_BSS_ATTR webrtc_transport_activity_actor_stats_t
     s_actors[WEBRTC_ACTIVITY_ACTOR_CAP];
 static EXT_RAM_BSS_ATTR webrtc_transport_net_sample_t
@@ -836,73 +1074,76 @@ static uint32_t insert_event_locked(const webrtc_activity_record_t *rec,
     if (cid == 0U) {
         cid = s_next_call_id++;
     }
-    webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
-    if (s_ring_count == WEBRTC_ACTIVITY_RING_CAP && slot->in_flight &&
+    activity_ring_slot_t *ring_slot = &s_ring[s_ring_head];
+    if (s_ring_count == WEBRTC_ACTIVITY_RING_CAP &&
+        (ring_slot->flags & ACT_SLOT_FLAG_IN_FLIGHT) != 0U &&
         s_in_flight_count > 0U) {
         --s_in_flight_count;
     }
-    memset(slot, 0, sizeof(*slot));
-    slot->seq = 0U;
-    slot->call_id = cid;
-    slot->at_ms = rec->now_ms;
-    slot->unix_sec = rec->unix_sec;
-    slot->is_input = rec->is_input;
-    slot->in_flight = finalize_now ? false : rec->in_flight;
-    if (slot->in_flight) {
+    webrtc_transport_activity_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.seq = 0U;
+    ev.call_id = cid;
+    ev.at_ms = rec->now_ms;
+    ev.unix_sec = rec->unix_sec;
+    ev.is_input = rec->is_input;
+    ev.in_flight = finalize_now ? false : rec->in_flight;
+    if (ev.in_flight) {
         ++s_in_flight_count;
     }
-    slot->from_sd = false;
-    slot->status = rec->status != 0U ? rec->status : 200U;
-    slot->dur_ms = rec->dur_ms;
-    slot->req_bytes = rec->req_bytes;
-    slot->resp_bytes = rec->resp_bytes;
+    ev.from_sd = false;
+    ev.status = rec->status != 0U ? rec->status : 200U;
+    ev.dur_ms = rec->dur_ms;
+    ev.req_bytes = rec->req_bytes;
+    ev.resp_bytes = rec->resp_bytes;
     sanitize_copy(rec->kind != NULL && rec->kind[0] != '\0' ?
                       rec->kind :
                       (rec->client != NULL && strcmp(rec->client, "mcp") == 0 ?
                            "mcp" :
                            "api"),
-                  slot->kind, sizeof(slot->kind));
+                  ev.kind, sizeof(ev.kind));
     sanitize_copy(rec->actor_type != NULL && rec->actor_type[0] != '\0' ?
                       rec->actor_type :
                       "agent",
-                  slot->actor_type, sizeof(slot->actor_type));
+                  ev.actor_type, sizeof(ev.actor_type));
     sanitize_copy(rec->outcome != NULL && rec->outcome[0] != '\0' ?
                       rec->outcome :
                       "ok",
-                  slot->outcome, sizeof(slot->outcome));
-    sanitize_copy(rec->token_name, slot->token, sizeof(slot->token));
-    memcpy(slot->agent, actor.agent, sizeof(slot->agent));
-    memcpy(slot->model, actor.model, sizeof(slot->model));
-    sanitize_copy(rec->client, slot->client, sizeof(slot->client));
-    memcpy(slot->mcp_client, actor.mcp_client, sizeof(slot->mcp_client));
-    sanitize_copy(rec->role, slot->role, sizeof(slot->role));
-    sanitize_copy(rec->source, slot->source, sizeof(slot->source));
-    sanitize_copy(rec->peer, slot->peer, sizeof(slot->peer));
-    sanitize_copy(rec->tool, slot->tool, sizeof(slot->tool));
-    sanitize_copy(rec->target, slot->target, sizeof(slot->target));
-    sanitize_copy(rec->action, slot->action, sizeof(slot->action));
+                  ev.outcome, sizeof(ev.outcome));
+    sanitize_copy(rec->token_name, ev.token, sizeof(ev.token));
+    memcpy(ev.agent, actor.agent, sizeof(ev.agent));
+    memcpy(ev.model, actor.model, sizeof(ev.model));
+    sanitize_copy(rec->client, ev.client, sizeof(ev.client));
+    memcpy(ev.mcp_client, actor.mcp_client, sizeof(ev.mcp_client));
+    sanitize_copy(rec->role, ev.role, sizeof(ev.role));
+    sanitize_copy(rec->source, ev.source, sizeof(ev.source));
+    sanitize_copy(rec->peer, ev.peer, sizeof(ev.peer));
+    sanitize_copy(rec->tool, ev.tool, sizeof(ev.tool));
+    sanitize_copy(rec->target, ev.target, sizeof(ev.target));
+    sanitize_copy(rec->action, ev.action, sizeof(ev.action));
 
+    if (finalize_now) {
+        update_stats_locked(&ev);
+        queue_audit_line_locked(&ev);
+    }
+    slot_from_event(ring_slot, &ev);
     s_ring_head = (s_ring_head + 1U) % WEBRTC_ACTIVITY_RING_CAP;
     if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
         ++s_ring_count;
     }
-    if (finalize_now) {
-        update_stats_locked(slot);
-        queue_audit_line_locked(slot);
-    }
-    if (!slot->from_sd &&
-        (slot->is_input ||
-         (strcmp(slot->actor_type, "person") == 0 &&
-          strcmp(slot->kind, "control") == 0) ||
-         (strcmp(slot->actor_type, "agent") == 0 &&
-          strcmp(slot->outcome, "ok") == 0 &&
-          !is_background_daemon_event(slot)))) {
+    if (!ev.from_sd &&
+        (ev.is_input ||
+         (strcmp(ev.actor_type, "person") == 0 &&
+          strcmp(ev.kind, "control") == 0) ||
+         (strcmp(ev.actor_type, "agent") == 0 &&
+          strcmp(ev.outcome, "ok") == 0 &&
+          !is_background_daemon_event(&ev)))) {
         webrtc_activity_note_kvm_interaction(rec->now_ms);
     }
     if (actor_out != NULL) {
         *actor_out = actor;
     }
-    return (finalize_now && slot->seq != 0U) ? slot->seq : cid;
+    return (finalize_now && ev.seq != 0U) ? ev.seq : cid;
 }
 
 uint32_t webrtc_activity_record(const webrtc_activity_record_t *rec,
@@ -948,49 +1189,51 @@ void webrtc_activity_finish_call(uint32_t seq,
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
         if (s_ring[idx].call_id == seq) {
-            webrtc_transport_activity_event_t *ev = &s_ring[idx];
-            if (ev->in_flight && s_in_flight_count > 0U) {
+            webrtc_transport_activity_event_t ev;
+            slot_to_event(&s_ring[idx], &ev);
+            if (ev.in_flight && s_in_flight_count > 0U) {
                 --s_in_flight_count;
             }
-            ev->in_flight = false;
+            ev.in_flight = false;
             if (now_ms > 0U) {
-                ev->at_ms = now_ms;
+                ev.at_ms = now_ms;
             }
             int64_t u = act_unix_sec();
             if (u > 0) {
-                ev->unix_sec = u;
+                ev.unix_sec = u;
             }
-            ev->dur_ms = dur_ms;
+            ev.dur_ms = dur_ms;
             if (req_bytes > 0U) {
-                ev->req_bytes = req_bytes;
+                ev.req_bytes = req_bytes;
             }
             if (resp_bytes > 0U) {
-                ev->resp_bytes = resp_bytes;
+                ev.resp_bytes = resp_bytes;
             }
             if (status != 0U) {
-                ev->status = status;
+                ev.status = status;
             }
             if (outcome != NULL && outcome[0] != '\0') {
-                sanitize_copy(outcome, ev->outcome, sizeof(ev->outcome));
+                sanitize_copy(outcome, ev.outcome, sizeof(ev.outcome));
             }
             if (tool_override != NULL && tool_override[0] != '\0') {
-                sanitize_copy(tool_override, ev->tool, sizeof(ev->tool));
+                sanitize_copy(tool_override, ev.tool, sizeof(ev.tool));
             }
             if (target_override != NULL && target_override[0] != '\0') {
-                sanitize_copy(target_override, ev->target, sizeof(ev->target));
+                sanitize_copy(target_override, ev.target, sizeof(ev.target));
             }
             if (action_override != NULL && action_override[0] != '\0') {
-                sanitize_copy(action_override, ev->action, sizeof(ev->action));
+                sanitize_copy(action_override, ev.action, sizeof(ev.action));
             }
-            if (ev->hash[0] == '\0') {
-                update_stats_locked(ev);
-                queue_audit_line_locked(ev);
+            if (ev.hash[0] == '\0') {
+                update_stats_locked(&ev);
+                queue_audit_line_locked(&ev);
             }
-            if (ev->is_input ||
-                (strcmp(ev->actor_type, "agent") == 0 &&
-                 strcmp(ev->outcome, "ok") == 0 &&
-                 !is_background_daemon_event(ev))) {
-                webrtc_activity_note_kvm_interaction(ev->at_ms);
+            slot_from_event(&s_ring[idx], &ev);
+            if (ev.is_input ||
+                (strcmp(ev.actor_type, "agent") == 0 &&
+                 strcmp(ev.outcome, "ok") == 0 &&
+                 !is_background_daemon_event(&ev))) {
+                webrtc_activity_note_kvm_interaction(ev.at_ms);
             }
             break;
         }
@@ -1008,21 +1251,24 @@ void webrtc_activity_end_call(uint32_t seq, uint64_t now_ms)
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
         if (s_ring[idx].call_id == seq) {
-            if (s_ring[idx].in_flight && s_in_flight_count > 0U) {
+            webrtc_transport_activity_event_t ev;
+            slot_to_event(&s_ring[idx], &ev);
+            if (ev.in_flight && s_in_flight_count > 0U) {
                 --s_in_flight_count;
             }
-            s_ring[idx].in_flight = false;
+            ev.in_flight = false;
             if (now_ms > 0U) {
-                s_ring[idx].at_ms = now_ms;
+                ev.at_ms = now_ms;
             }
             int64_t u = act_unix_sec();
             if (u > 0) {
-                s_ring[idx].unix_sec = u;
+                ev.unix_sec = u;
             }
-            if (s_ring[idx].hash[0] == '\0') {
-                update_stats_locked(&s_ring[idx]);
-                queue_audit_line_locked(&s_ring[idx]);
+            if (ev.hash[0] == '\0') {
+                update_stats_locked(&ev);
+                queue_audit_line_locked(&ev);
             }
+            slot_from_event(&s_ring[idx], &ev);
             break;
         }
     }
@@ -1625,7 +1871,8 @@ void webrtc_activity_get_snapshot_at(uint64_t now_ms,
     for (size_t i = 0U; i < s_ring_count; ++i) {
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
-        webrtc_transport_activity_event_t ev = s_ring[idx];
+        webrtc_transport_activity_event_t ev;
+        slot_to_event(&s_ring[idx], &ev);
         if (ev.from_sd) {
             ev.age_ms = WEBRTC_ACTIVITY_ACTIVE_WINDOW_MS + 1U;
             ev.active = false;
@@ -1715,7 +1962,9 @@ void webrtc_activity_get_summary_at(uint64_t now_ms,
     for (size_t i = 0U; i < s_ring_count; ++i) {
         size_t idx = (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - 1U - i) %
                      WEBRTC_ACTIVITY_RING_CAP;
-        const webrtc_transport_activity_event_t *ev = &s_ring[idx];
+        webrtc_transport_activity_event_t ev_buf;
+        slot_to_event(&s_ring[idx], &ev_buf);
+        const webrtc_transport_activity_event_t *ev = &ev_buf;
         if (strcmp(ev->actor_type, "agent") != 0 ||
             is_background_daemon_event(ev)) {
             continue;
@@ -2193,7 +2442,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
     }
 
     size_t early_count = s_ring_count;
-    webrtc_transport_activity_event_t *early_ring = NULL;
+    activity_ring_slot_t *early_ring = NULL;
     if (early_count > 0U) {
         early_ring = ACT_TEMP_ALLOC(early_count * sizeof(*early_ring));
         if (early_ring == NULL) {
@@ -2205,10 +2454,10 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
             WEBRTC_ACTIVITY_RING_CAP;
         size_t kept = 0U;
         for (size_t i = 0U; i < early_count; ++i) {
-            webrtc_transport_activity_event_t ev =
+            activity_ring_slot_t sl =
                 s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
-            if (!ev.from_sd) {
-                early_ring[kept++] = ev;
+            if ((sl.flags & ACT_SLOT_FLAG_FROM_SD) == 0U) {
+                early_ring[kept++] = sl;
             }
         }
         early_count = kept;
@@ -2238,7 +2487,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
             } else if (ev.seq == 0U && max_v2_seq == 0U) {
                 ev.seq = s_next_seq++;
             }
-            s_ring[s_ring_head] = ev;
+            slot_from_event(&s_ring[s_ring_head], &ev);
             s_ring_head = (s_ring_head + 1U) % WEBRTC_ACTIVITY_RING_CAP;
             if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
                 ++s_ring_count;
@@ -2257,19 +2506,20 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
 
     if (early_count > 0U && early_ring != NULL) {
         for (size_t i = 0U; i < early_count; ++i) {
-            early_ring[i].seq = 0U;
-            early_ring[i].prev_hash[0] = '\0';
-            early_ring[i].hash[0] = '\0';
-            webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
-            *slot = early_ring[i];
+            webrtc_transport_activity_event_t ev;
+            slot_to_event(&early_ring[i], &ev);
+            ev.seq = 0U;
+            ev.prev_hash[0] = '\0';
+            ev.hash[0] = '\0';
+            if (ev.in_flight) {
+                ++s_in_flight_count;
+            } else {
+                queue_audit_line_locked(&ev);
+            }
+            slot_from_event(&s_ring[s_ring_head], &ev);
             s_ring_head = (s_ring_head + 1U) % WEBRTC_ACTIVITY_RING_CAP;
             if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
                 ++s_ring_count;
-            }
-            if (slot->in_flight) {
-                ++s_in_flight_count;
-            } else {
-                queue_audit_line_locked(slot);
             }
         }
     }
@@ -2283,7 +2533,7 @@ size_t webrtc_activity_hydrate_jsonl(const char *jsonl, size_t len)
 static void reanchor_live_ram_genesis_locked(void)
 {
     size_t count = s_ring_count;
-    webrtc_transport_activity_event_t *live = NULL;
+    activity_ring_slot_t *live = NULL;
     size_t kept = 0U;
     if (count > 0U) {
         live = ACT_TEMP_ALLOC(count * sizeof(*live));
@@ -2292,10 +2542,10 @@ static void reanchor_live_ram_genesis_locked(void)
                 (s_ring_head + WEBRTC_ACTIVITY_RING_CAP - count) %
                 WEBRTC_ACTIVITY_RING_CAP;
             for (size_t i = 0U; i < count; ++i) {
-                webrtc_transport_activity_event_t ev =
+                activity_ring_slot_t sl =
                     s_ring[(start + i) % WEBRTC_ACTIVITY_RING_CAP];
-                if (!ev.from_sd) {
-                    live[kept++] = ev;
+                if ((sl.flags & ACT_SLOT_FLAG_FROM_SD) == 0U) {
+                    live[kept++] = sl;
                 }
             }
         }
@@ -2309,19 +2559,20 @@ static void reanchor_live_ram_genesis_locked(void)
     s_dropped_since_last_line = 0U;
     if (live != NULL) {
         for (size_t i = 0U; i < kept; ++i) {
-            live[i].seq = 0U;
-            live[i].prev_hash[0] = '\0';
-            live[i].hash[0] = '\0';
-            webrtc_transport_activity_event_t *slot = &s_ring[s_ring_head];
-            *slot = live[i];
+            webrtc_transport_activity_event_t ev;
+            slot_to_event(&live[i], &ev);
+            ev.seq = 0U;
+            ev.prev_hash[0] = '\0';
+            ev.hash[0] = '\0';
+            if (ev.in_flight) {
+                ++s_in_flight_count;
+            } else {
+                queue_audit_line_locked(&ev);
+            }
+            slot_from_event(&s_ring[s_ring_head], &ev);
             s_ring_head = (s_ring_head + 1U) % WEBRTC_ACTIVITY_RING_CAP;
             if (s_ring_count < WEBRTC_ACTIVITY_RING_CAP) {
                 ++s_ring_count;
-            }
-            if (slot->in_flight) {
-                ++s_in_flight_count;
-            } else {
-                queue_audit_line_locked(slot);
             }
         }
         ACT_TEMP_FREE(live);
