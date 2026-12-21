@@ -18,6 +18,9 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_private/esp_cache_private.h"
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+#include "esp_random.h"
+#endif
 #include "esp_timer.h"
 
 #include "dma_cache_fastpath.h"
@@ -82,6 +85,43 @@ static struct {
 static ppa_client_handle_t s_ppa;
 static jpeg_encoder_handle_t s_jpeg;
 #if CONFIG_JETKVM_EXP_DIRTY_REGION_MCP
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+#define VIDEO_SCREENSHOT_BASELINE_SLOTS 4U
+#define VIDEO_SCREENSHOT_BASELINE_MIN 100000U
+#define VIDEO_SCREENSHOT_BASELINE_MAX 999999999U
+
+typedef struct {
+    uint64_t token_key;
+    uint32_t baseline_id;
+    uint32_t last_seq;
+    uint16_t width;
+    uint16_t height;
+    uint8_t grid[VIDEO_SCREENSHOT_GRID_BYTES];
+} screenshot_dirty_slot_t;
+
+typedef struct {
+    uint32_t seq;
+    uint32_t next_baseline;
+    screenshot_dirty_slot_t slots[VIDEO_SCREENSHOT_BASELINE_SLOTS];
+    bool probe_valid;
+    uint32_t probe_owner;
+    uint16_t probe_width;
+    uint16_t probe_height;
+    uint8_t probe[VIDEO_SCREENSHOT_GRID_BYTES];
+    uint8_t current[VIDEO_SCREENSHOT_GRID_BYTES];
+} screenshot_dirty_state_t;
+
+static uint32_t next_baseline_id(screenshot_dirty_state_t *st)
+{
+    if (st->next_baseline < VIDEO_SCREENSHOT_BASELINE_MIN ||
+        st->next_baseline >= VIDEO_SCREENSHOT_BASELINE_MAX) {
+        st->next_baseline = VIDEO_SCREENSHOT_BASELINE_MIN;
+    } else {
+        st->next_baseline++;
+    }
+    return st->next_baseline;
+}
+#else
 typedef struct {
     bool valid;
     uint32_t owner;
@@ -101,6 +141,7 @@ typedef struct {
     uint8_t probe[VIDEO_SCREENSHOT_GRID_BYTES];
     uint8_t current[VIDEO_SCREENSHOT_GRID_BYTES];
 } screenshot_dirty_state_t;
+#endif
 
 static screenshot_dirty_state_t *s_dirty;
 #endif
@@ -450,11 +491,22 @@ static jetkvm_video_screenshot_result_t screenshot_finish(
             s_dirty = jetkvm_memory_policy_control_alloc(sizeof(*s_dirty));
             if (s_dirty != NULL) {
                 memset(s_dirty, 0, sizeof(*s_dirty));
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+                s_dirty->next_baseline = VIDEO_SCREENSHOT_BASELINE_MIN +
+                    (esp_random() % 800000000U);
+#endif
             }
         }
         if (s_dirty != NULL) {
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            const uint64_t token_key = request->dirty_token_key ?
+                request->dirty_token_key : 1ULL;
+            const uint32_t owner = (uint32_t)(token_key ^ (token_key >> 32)) ?
+                (uint32_t)(token_key ^ (token_key >> 32)) : 1U;
+#else
             const uint32_t owner = request->dirty_owner ?
                 request->dirty_owner : 1U;
+#endif
             uint32_t cols = 0U;
             uint32_t rows = 0U;
             video_screenshot_tile_fingerprint(
@@ -491,6 +543,103 @@ static jetkvm_video_screenshot_result_t screenshot_finish(
             if (__atomic_load_n(&s_pauses, __ATOMIC_ACQUIRE) != 0U) {
                 return JETKVM_VIDEO_SCREENSHOT_SESSION_START;
             }
+#if CONFIG_JETKVM_EXP_EXPLICIT_BASELINE_MCP
+            screenshot_dirty_slot_t *slot = NULL;
+            if (!request->dirty_reset && request->dirty_baseline != 0U) {
+                for (size_t i = 0U; i < VIDEO_SCREENSHOT_BASELINE_SLOTS; i++) {
+                    if (s_dirty->slots[i].baseline_id ==
+                            request->dirty_baseline &&
+                        s_dirty->slots[i].token_key == token_key &&
+                        s_dirty->slots[i].width == plan->width &&
+                        s_dirty->slots[i].height == plan->height) {
+                        slot = &s_dirty->slots[i];
+                        break;
+                    }
+                }
+            }
+            if (slot == NULL) {
+                screenshot_dirty_slot_t *victim = &s_dirty->slots[0];
+                for (size_t i = 0U; i < VIDEO_SCREENSHOT_BASELINE_SLOTS; i++) {
+                    if (s_dirty->slots[i].baseline_id == 0U) {
+                        victim = &s_dirty->slots[i];
+                        break;
+                    }
+                    if (s_dirty->slots[i].last_seq < victim->last_seq) {
+                        victim = &s_dirty->slots[i];
+                    }
+                }
+                video_screenshot_pad(picture, plan->width, plan->height,
+                                     plan->encode_width, plan->encode_height);
+                jetkvm_video_screenshot_result_t res =
+                    screenshot_encode(plan, picture, screenshot, quality);
+                if (res == JETKVM_VIDEO_SCREENSHOT_OK) {
+                    const uint32_t next_id = next_baseline_id(s_dirty);
+                    memcpy(victim->grid, s_dirty->current, grid_bytes);
+                    victim->token_key = token_key;
+                    victim->baseline_id = next_id;
+                    victim->width = plan->width;
+                    victim->height = plan->height;
+                    victim->last_seq = ++s_dirty->seq;
+                    screenshot->dirty_baseline = next_id;
+                }
+                return res;
+            }
+            video_screenshot_dirty_box_t box;
+            video_screenshot_dirty_box(
+                slot->grid, s_dirty->current, cols, rows,
+                plan->width, plan->height,
+                plan->encode_width, plan->encode_height,
+                VIDEO_SCREENSHOT_TILE_DIFF_THRESHOLD, &box);
+            if (!box.changed) {
+                const uint32_t next_id = next_baseline_id(s_dirty);
+                slot->baseline_id = next_id;
+                slot->last_seq = ++s_dirty->seq;
+                screenshot->dirty_unchanged = true;
+                screenshot->dirty_baseline = next_id;
+                screenshot->jpeg_width = 0U;
+                screenshot->jpeg_height = 0U;
+                return JETKVM_VIDEO_SCREENSHOT_OK;
+            }
+            if (box.x == 0U && box.y == 0U &&
+                box.encode_width == plan->encode_width &&
+                box.encode_height == plan->encode_height) {
+                video_screenshot_pad(picture, plan->width, plan->height,
+                                     plan->encode_width, plan->encode_height);
+                jetkvm_video_screenshot_result_t res =
+                    screenshot_encode(plan, picture, screenshot, quality);
+                if (res == JETKVM_VIDEO_SCREENSHOT_OK) {
+                    const uint32_t next_id = next_baseline_id(s_dirty);
+                    memcpy(slot->grid, s_dirty->current, grid_bytes);
+                    slot->baseline_id = next_id;
+                    slot->last_seq = ++s_dirty->seq;
+                    screenshot->dirty_baseline = next_id;
+                }
+                return res;
+            }
+            video_screenshot_pack_crop(picture, plan->encode_width, &box);
+            video_screenshot_pad(picture, box.width, box.height,
+                                 box.encode_width, box.encode_height);
+            video_screenshot_plan_t crop_plan = *plan;
+            crop_plan.width = box.width;
+            crop_plan.height = box.height;
+            crop_plan.encode_width = box.encode_width;
+            crop_plan.encode_height = box.encode_height;
+            jetkvm_video_screenshot_result_t res =
+                screenshot_encode(&crop_plan, picture, screenshot, quality);
+            if (res == JETKVM_VIDEO_SCREENSHOT_OK) {
+                const uint32_t next_id = next_baseline_id(s_dirty);
+                memcpy(slot->grid, s_dirty->current, grid_bytes);
+                slot->baseline_id = next_id;
+                slot->last_seq = ++s_dirty->seq;
+                screenshot->dirty_cropped = true;
+                screenshot->dirty_x = box.x;
+                screenshot->dirty_y = box.y;
+                screenshot->jpeg_width = box.width;
+                screenshot->jpeg_height = box.height;
+                screenshot->dirty_baseline = next_id;
+            }
+            return res;
+#else
             screenshot_dirty_slot_t *slot = NULL;
             for (size_t i = 0U; i < 2U; i++) {
                 if (s_dirty->slots[i].valid &&
@@ -570,6 +719,7 @@ static jetkvm_video_screenshot_result_t screenshot_finish(
                 screenshot->jpeg_height = box.height;
             }
             return res;
+#endif
         }
     }
 #endif

@@ -138,4 +138,9 @@ config JETKVM_EXP_ENCODER_SETTLE
     bool "Settle detection from H.264 encoder P-frame floor"
     default n
 
+config JETKVM_EXP_EXPLICIT_BASELINE_MCP
+    bool "Explicit per-call baseline capability token for dirty-region MCP"
+    depends on JETKVM_EXP_DIRTY_REGION_MCP
+    default n
+
 endmenu
