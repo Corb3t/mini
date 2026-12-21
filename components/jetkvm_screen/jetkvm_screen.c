@@ -1800,10 +1800,6 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
         cJSON *s = cJSON_CreateString("network");
         if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
     }
-    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_METICULOUS) != 0U) {
-        cJSON *s = cJSON_CreateString("meticulous");
-        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
-    }
     return cJSON_AddBoolToObject(opts, "autoSwitch", snap->auto_switch) != NULL &&
            cJSON_AddStringToObject(opts, "portBar",
                                    jetkvm_deck_port_bar_mode_name(snap->port_bar_mode)) != NULL &&

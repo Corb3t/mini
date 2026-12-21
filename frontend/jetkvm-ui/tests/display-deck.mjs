@@ -34,30 +34,28 @@ const BASE_DECK = normalizeDisplayDeck({
   },
 });
 
-test("aliases normalize to canonical view slugs and labels across 30 views", () => {
-  assert.equal(DECK_VIEW_CATALOG.length, 30);
+test("aliases normalize to canonical view slugs and labels across 24 views", () => {
+  assert.equal(DECK_VIEW_CATALOG.length, 24);
   const normalized = normalizeDisplayDeck({
     ...BASE_DECK,
-    activeView: "espresso",
-    views: ["mac_pulse", "home_net", "espresso", "desk_hub"],
+    activeView: "home_net",
+    views: ["mac_pulse", "home_net", "desk_hub"],
   });
   assert.deepEqual(normalized.views, [
     "pulse",
     "home_net_overview",
-    "meticulous_machine",
     "desk_card",
   ]);
-  assert.equal(normalized.activeView, "meticulous_machine");
-  assert.equal(normalized.activeSlot, 2);
-  assert.equal(normalized.activeTheme, "meticulous");
-  assert.deepEqual(normalized.enabledFamilies, ["mac", "network", "meticulous"]);
+  assert.equal(normalized.activeView, "home_net_overview");
+  assert.equal(normalized.activeSlot, 1);
+  assert.equal(normalized.activeTheme, "classic");
+  assert.deepEqual(normalized.enabledFamilies, ["mac", "network"]);
   assert.equal(deckViewLabel("mac_twin_dials"), "Twin Dials");
-  assert.equal(deckViewLabel("shot_graph"), "Shot Graph");
+  assert.equal(deckViewLabel("home_net_bands"), "Wi-Fi Bands");
 });
 
 test("per-view themes, default theme inheritance, and compatibility matrix", () => {
-  assert.ok(compatibleThemesForView("meticulous_machine").includes("meticulous"));
-  assert.ok(!compatibleThemesForView("pulse").includes("meticulous"));
+  assert.ok(compatibleThemesForView("pulse").includes("classic"));
 
   const themed = deckSetViewTheme(BASE_DECK, "unraid_array_bay", "blueprint");
   assert.equal(themed.activeTheme, "blueprint");
@@ -71,7 +69,7 @@ test("per-view themes, default theme inheritance, and compatibility matrix", () 
 
   const withDefault = deckSetDefaultTheme(BASE_DECK, "vice_coast");
   assert.equal(effectiveThemeForView(withDefault, "overview"), "vice_coast");
-  assert.equal(effectiveThemeForView(withDefault, "meticulous_dial"), "vice_coast");
+  assert.equal(effectiveThemeForView(withDefault, "bambu_build_plate"), "vice_coast");
 });
 
 test("moving, showing, and hiding views preserve active selection and min-1 guard", () => {
@@ -125,7 +123,7 @@ test("selecting active view and updating options keep family metadata intact", (
 
   const groups = hiddenViewsByFamily(BASE_DECK);
   assert.equal(groups[0].family, "unraid");
-  assert.ok(groups.some(g => g.family === "meticulous"));
+  assert.ok(groups.some(g => g.family === "bambu"));
   assert.ok(groups.some(g => g.family === "network"));
 });
 

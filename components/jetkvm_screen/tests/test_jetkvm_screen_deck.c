@@ -57,14 +57,14 @@ static void test_nvs_crc_and_validation(void)
     v2.customized = 1U;
     v2.count = 3U;
     v2.active_slot = 1U;
-    v2.order[0] = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
+    v2.order[0] = JETKVM_DECK_VIEW_HOME_NET_BANDS;
     v2.order[1] = JETKVM_DECK_VIEW_MAC_PULSE;
     v2.order[2] = JETKVM_DECK_VIEW_HOME_NET_OVERVIEW;
-    v2.enabled_mask = (1UL << JETKVM_DECK_VIEW_METICULOUS_MACHINE) |
+    v2.enabled_mask = (1UL << JETKVM_DECK_VIEW_HOME_NET_BANDS) |
                       (1UL << JETKVM_DECK_VIEW_MAC_PULSE) |
                       (1UL << JETKVM_DECK_VIEW_HOME_NET_OVERVIEW);
     v2.themes[JETKVM_DECK_VIEW_MAC_PULSE] = JETKVM_DECK_THEME_CYBERPUNK;
-    v2.themes[JETKVM_DECK_VIEW_METICULOUS_MACHINE] = JETKVM_DECK_THEME_METICULOUS;
+    v2.themes[JETKVM_DECK_VIEW_HOME_NET_BANDS] = JETKVM_DECK_THEME_BLUEPRINT;
     v2.port_bar_style = JETKVM_DECK_PORT_STYLE_SMART_ALERT;
     v2.trace_range_mode = JETKVM_DECK_TRACE_RANGE_30S;
     v2.default_theme = JETKVM_DECK_THEME_SWIFTUI;
@@ -262,10 +262,10 @@ static void test_two_button_state_machine(void)
 
     assert(jetkvm_screen_deck_tap_top(28100ULL));
     assert(jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_ALL_VIEWS);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 2; ++i) {
         assert(jetkvm_screen_deck_tap_bottom(28200ULL + (uint64_t)i * 20ULL));
     }
-    assert(jetkvm_screen_deck_ui_cursor() == 6U);
+    assert(jetkvm_screen_deck_ui_cursor() == 5U);
     assert(jetkvm_screen_deck_hold_bottom(28400ULL));
     assert(jetkvm_screen_deck_ui_mode() == JETKVM_DECK_UI_CONFIRM_RESET);
     assert(jetkvm_screen_deck_ui_cursor() == 0U);
@@ -293,16 +293,16 @@ static void test_reorder_wraparound_and_all_30_views(void)
     upd.views[0] = JETKVM_DECK_VIEW_OVERVIEW;
     upd.views[1] = JETKVM_DECK_VIEW_MAC_PULSE;
     upd.views[2] = JETKVM_DECK_VIEW_HOME_NET_OVERVIEW;
-    upd.views[3] = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
+    upd.views[3] = JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE;
     upd.has_active_view = true;
-    upd.active_view = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
+    upd.active_view = JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE;
 
     jetkvm_screen_deck_snapshot_t snap;
     assert(jetkvm_screen_deck_apply_update(&upd, NULL, &snap) == NULL);
     assert(snap.active_slot == 3U);
-    assert(snap.active_theme == JETKVM_DECK_THEME_METICULOUS);
+    assert(snap.active_theme == JETKVM_DECK_THEME_CLASSIC);
     assert((snap.family_mask & JETKVM_DECK_FAMILY_BIT_NETWORK) != 0U);
-    assert((snap.family_mask & JETKVM_DECK_FAMILY_BIT_METICULOUS) != 0U);
+    assert((snap.family_mask & JETKVM_DECK_FAMILY_BIT_BAMBU) != 0U);
 
     assert(jetkvm_screen_deck_hold_bottom(1000ULL));
     assert(jetkvm_screen_deck_tap_bottom(1100ULL));
@@ -313,7 +313,7 @@ static void test_reorder_wraparound_and_all_30_views(void)
     assert(!jetkvm_screen_deck_ui_open());
     jetkvm_screen_deck_get_snapshot(&snap);
     assert(snap.active_slot == 0U);
-    assert(snap.order[0] == JETKVM_DECK_VIEW_METICULOUS_MACHINE);
+    assert(snap.order[0] == JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE);
     assert(snap.order[1] == JETKVM_DECK_VIEW_OVERVIEW);
     assert(snap.order[2] == JETKVM_DECK_VIEW_MAC_PULSE);
     assert(snap.order[3] == JETKVM_DECK_VIEW_HOME_NET_OVERVIEW);
@@ -443,27 +443,27 @@ static void test_activity_auto_switch_and_events(void)
     custom.has_views = true;
     custom.count = 2U;
     custom.views[0] = JETKVM_DECK_VIEW_MAC_MOSAIC;
-    custom.views[1] = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
+    custom.views[1] = JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE;
     custom.has_active_view = true;
     custom.active_view = JETKVM_DECK_VIEW_MAC_MOSAIC;
     assert(jetkvm_screen_deck_apply_update(&custom, NULL, &snap) == NULL);
 
     assert(!jetkvm_screen_deck_trigger_event(
-        JETKVM_DECK_EVENT_METIC_READY, JETKVM_DECK_VIEW_METICULOUS_MACHINE, "Ready", 5000ULL, 10000ULL));
+        JETKVM_DECK_EVENT_BAMBU_DONE, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE, "Print Done", 5000ULL, 10000ULL));
 
     jetkvm_screen_deck_tick(39000ULL);
     assert(!jetkvm_screen_deck_overlay_visible());
     assert(jetkvm_screen_deck_trigger_event(
-        JETKVM_DECK_EVENT_METIC_READY, JETKVM_DECK_VIEW_METICULOUS_MACHINE, "Ready", 40000ULL, 10000ULL));
-    assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_METICULOUS_MACHINE);
+        JETKVM_DECK_EVENT_BAMBU_DONE, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE, "Print Done", 40000ULL, 10000ULL));
+    assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE);
     assert(!jetkvm_screen_deck_overlay_visible());
     jetkvm_screen_deck_tick(40050ULL);
     assert(jetkvm_screen_deck_overlay_visible());
 
     assert(jetkvm_screen_deck_trigger_event(
-        JETKVM_DECK_EVENT_METIC_BREW, JETKVM_DECK_VIEW_METICULOUS_MACHINE, "Brewing", 42000ULL, 10000ULL));
+        JETKVM_DECK_EVENT_BAMBU_ALERT, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE, "Paused", 42000ULL, 10000ULL));
     assert(!jetkvm_screen_deck_trigger_event(
-        JETKVM_DECK_EVENT_METIC_READY, JETKVM_DECK_VIEW_METICULOUS_MACHINE, "Ready", 45000ULL, 10000ULL));
+        JETKVM_DECK_EVENT_BAMBU_DONE, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE, "Print Done", 45000ULL, 10000ULL));
 
     jetkvm_screen_deck_tick(53000ULL);
     assert(jetkvm_screen_deck_active_view() == JETKVM_DECK_VIEW_MAC_MOSAIC);
@@ -474,7 +474,7 @@ static void test_activity_auto_switch_and_events(void)
     jetkvm_screen_deck_update_t act_only;
     memset(&act_only, 0, sizeof(act_only));
     act_only.has_active_view = true;
-    act_only.active_view = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
+    act_only.active_view = JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE;
     assert(jetkvm_screen_deck_apply_update(&act_only, NULL, &snap) == NULL);
     assert(snap.revision == rev_pre);
 
@@ -483,11 +483,11 @@ static void test_activity_auto_switch_and_events(void)
     p_snap.preview_view = JETKVM_DECK_VIEW_MAC_MOSAIC;
     p_snap.preview_theme = JETKVM_DECK_THEME_CYBERPUNK;
     assert(jetkvm_deck_effective_theme(&p_snap, JETKVM_DECK_VIEW_MAC_MOSAIC) == JETKVM_DECK_THEME_CYBERPUNK);
-    assert(jetkvm_deck_effective_theme(&p_snap, JETKVM_DECK_VIEW_METICULOUS_MACHINE) == JETKVM_DECK_THEME_METICULOUS);
+    assert(jetkvm_deck_effective_theme(&p_snap, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE) == JETKVM_DECK_THEME_CLASSIC);
 
     assert(jetkvm_screen_deck_hold_bottom(80000ULL));
     assert(!jetkvm_screen_deck_trigger_event(
-        JETKVM_DECK_EVENT_METIC_BREW, JETKVM_DECK_VIEW_METICULOUS_MACHINE, "Brewing", 81000ULL, 10000ULL));
+        JETKVM_DECK_EVENT_BAMBU_ALERT, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE, "Paused", 81000ULL, 10000ULL));
     jetkvm_screen_deck_close();
 }
 

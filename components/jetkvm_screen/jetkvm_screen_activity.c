@@ -88,7 +88,7 @@ static lv_obj_t *s_desk_row_keys[JETKVM_DESK_CARD_ROWS_MAX];
 static lv_obj_t *s_desk_row_vals[JETKVM_DESK_CARD_ROWS_MAX];
 static lv_obj_t *s_desk_rows[JETKVM_DESK_CARD_ROWS_MAX];
 
-#define JETKVM_FAMILY_CACHE_COUNT 5
+#define JETKVM_FAMILY_CACHE_COUNT 4
 
 #ifdef ESP_PLATFORM
 static portMUX_TYPE s_desk_init_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -177,9 +177,6 @@ static bool s_preview_latched;
 static uint8_t s_preview_latched_view = JETKVM_DECK_VIEW_INVALID;
 static uint8_t s_active_native_layout;
 static bool s_themed_native_active;
-static uint8_t s_last_metic_state = JETKVM_METIC_STATE_OFFLINE;
-static bool s_last_metic_ready;
-static bool s_last_metic_done;
 static bool s_last_bambu_done;
 static bool s_last_bambu_held;
 static bool s_last_unraid_problem;
@@ -220,9 +217,6 @@ static int native_family_idx(uint8_t layout)
     }
     if (jetkvm_is_network_face(layout)) {
         return 3;
-    }
-    if (jetkvm_is_meticulous_face(layout)) {
-        return 4;
     }
     return -1;
 }
@@ -295,25 +289,7 @@ void jetkvm_screen_set_mac_telemetry(const jetkvm_screen_mac_telemetry_t *teleme
     desk_unlock();
 
     uint64_t now_ms = jetkvm_screen_deck_clock_ms();
-    if (fi == 4 && !telemetry->missing) {
-        const jetkvm_meticulous_telemetry_t *m = &telemetry->meticulous;
-        if (m->state == JETKVM_METIC_STATE_READY && m->ready_confirmed && !s_last_metic_ready) {
-            (void)jetkvm_screen_deck_trigger_event(
-                JETKVM_DECK_EVENT_METIC_READY, JETKVM_DECK_VIEW_METICULOUS_MACHINE,
-                "Espresso Ready", now_ms, 15000ULL);
-        } else if (m->state == JETKVM_METIC_STATE_BREWING && s_last_metic_state != JETKVM_METIC_STATE_BREWING) {
-            (void)jetkvm_screen_deck_trigger_event(
-                JETKVM_DECK_EVENT_METIC_BREW, JETKVM_DECK_VIEW_METICULOUS_GRAPH,
-                "Brewing Shot", now_ms, 45000ULL);
-        } else if (m->state == JETKVM_METIC_STATE_COMPLETE && m->shot_confirmed && !s_last_metic_done) {
-            (void)jetkvm_screen_deck_trigger_event(
-                JETKVM_DECK_EVENT_METIC_DONE, JETKVM_DECK_VIEW_METICULOUS_SCALE,
-                "Brew Complete", now_ms, 20000ULL);
-        }
-        s_last_metic_state = m->state;
-        s_last_metic_ready = (m->state == JETKVM_METIC_STATE_READY && m->ready_confirmed);
-        s_last_metic_done = (m->state == JETKVM_METIC_STATE_COMPLETE && m->shot_confirmed);
-    } else if (fi == 1 && !telemetry->missing) {
+    if (fi == 1 && !telemetry->missing) {
         if (telemetry->bambu.done && !s_last_bambu_done) {
             (void)jetkvm_screen_deck_trigger_event(
                 JETKVM_DECK_EVENT_BAMBU_DONE, JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE,

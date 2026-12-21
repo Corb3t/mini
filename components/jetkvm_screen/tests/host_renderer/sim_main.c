@@ -159,46 +159,6 @@ static void seed_all_families(const char *scenario)
         net.net.hist_up_tenths[i] = (uint16_t)(720 + i * 24);
     }
     jetkvm_screen_set_mac_telemetry(&net);
-
-    jetkvm_screen_mac_telemetry_t met = {0};
-    met.layout = JETKVM_METIC_FACE_MACHINE;
-    met.activate = false;
-    met.use_local_mcp = true;
-    met.ttl_sec = 60U;
-    met.missing = offline;
-    met.age_sec = stale ? 120U : 0U;
-    met.present_mask = JETKVM_TELEM_PRESENCE_TRACKED | JETKVM_TELEM_METIC_STATE |
-                       JETKVM_TELEM_METIC_TEMPS | JETKVM_TELEM_METIC_SHOT | JETKVM_TELEM_METIC_PROFILE;
-    met.meticulous.state = offline ? JETKVM_METIC_STATE_OFFLINE
-                           : warn ? JETKVM_METIC_STATE_ERROR
-                           : heating ? JETKVM_METIC_STATE_HEATING
-                           : ready ? JETKVM_METIC_STATE_READY
-                           : done ? JETKVM_METIC_STATE_COMPLETE
-                                  : JETKVM_METIC_STATE_BREWING;
-    met.meticulous.ready_confirmed = ready;
-    met.meticulous.target_reached = done;
-    met.meticulous.shot_confirmed = done;
-    met.meticulous.cover_id = 0U;
-    met.meticulous.water_temp_tenths = heating ? 784U : 932U;
-    met.meticulous.target_temp_tenths = 930U;
-    met.meticulous.heat_eta_sec = heating ? 74U : 0U;
-    met.meticulous.dose_tenths = 180U;
-    met.meticulous.target_yield_tenths = 360U;
-    met.meticulous.weight_tenths = done ? 364U : (heating || ready ? 0U : 246U);
-    met.meticulous.pressure_tenths = (heating || ready || done) ? 0U : 86U;
-    met.meticulous.flow_tenths = (heating || ready || done) ? 0U : 21U;
-    met.meticulous.elapsed_tenths = done ? 284U : (heating || ready ? 0U : 192U);
-    met.meticulous.ratio_tenths = 20U;
-    snprintf(met.meticulous.profile, sizeof(met.meticulous.profile), "Lever Classic");
-    snprintf(met.meticulous.stage, sizeof(met.meticulous.stage), "%s", warn ? "Error" : "Decline");
-    snprintf(met.meticulous.error_msg, sizeof(met.meticulous.error_msg), "%s", warn ? "No water" : "");
-    met.meticulous.hist_count = 24U;
-    for (int i = 0; i < 24; ++i) {
-        met.meticulous.hist_pressure[i] = (uint8_t)(22 + (i < 10 ? i * 7 : (23 - i) * 5));
-        met.meticulous.hist_flow[i] = (uint8_t)(10 + (i % 6) * 4);
-        met.meticulous.hist_weight_tenths[i] = (uint16_t)(i * 16);
-    }
-    jetkvm_screen_set_mac_telemetry(&met);
 }
 
 static void write_frame_ppm(const char *path)
@@ -257,15 +217,12 @@ int main(void)
 
     jetkvm_screen_deck_update_t init_upd = {0};
     init_upd.has_views = true;
-    init_upd.count = 8U;
+    init_upd.count = 5U;
     init_upd.views[0] = JETKVM_DECK_VIEW_MAC_PULSE;
-    init_upd.views[1] = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
-    init_upd.views[2] = JETKVM_DECK_VIEW_METICULOUS_GRAPH;
-    init_upd.views[3] = JETKVM_DECK_VIEW_METICULOUS_COVER;
-    init_upd.views[4] = JETKVM_DECK_VIEW_HOME_NET_OVERVIEW;
-    init_upd.views[5] = JETKVM_DECK_VIEW_UNRAID_ARRAY_BAY;
-    init_upd.views[6] = JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE;
-    init_upd.views[7] = JETKVM_DECK_VIEW_OVERVIEW;
+    init_upd.views[1] = JETKVM_DECK_VIEW_HOME_NET_OVERVIEW;
+    init_upd.views[2] = JETKVM_DECK_VIEW_UNRAID_ARRAY_BAY;
+    init_upd.views[3] = JETKVM_DECK_VIEW_BAMBU_BUILD_PLATE;
+    init_upd.views[4] = JETKVM_DECK_VIEW_OVERVIEW;
     init_upd.has_active_view = true;
     init_upd.active_view = JETKVM_DECK_VIEW_MAC_PULSE;
     (void)jetkvm_screen_deck_apply_update(&init_upd, NULL, NULL);

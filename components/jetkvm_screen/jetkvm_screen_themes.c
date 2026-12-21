@@ -130,23 +130,6 @@ static void downsample_u16(const uint16_t *src, int n, uint8_t range_mode,
     *len_out = out_n;
 }
 
-static const char *metic_state_short(uint8_t st, bool ready_confirmed, bool shot_confirmed)
-{
-    switch (st) {
-    case JETKVM_METIC_STATE_OFFLINE: return "Offline";
-    case JETKVM_METIC_STATE_IDLE: return "Idle";
-    case JETKVM_METIC_STATE_HEATING: return "Heating";
-    case JETKVM_METIC_STATE_READY: return ready_confirmed ? "Ready" : "Heating";
-    case JETKVM_METIC_STATE_PREINFUSION: return "Preinfuse";
-    case JETKVM_METIC_STATE_BREWING: return "Brewing";
-    case JETKVM_METIC_STATE_FINISHING: return "Retract";
-    case JETKVM_METIC_STATE_COMPLETE: return shot_confirmed ? "Done" : "Finishing";
-    case JETKVM_METIC_STATE_PURGING: return "Purging";
-    case JETKVM_METIC_STATE_ERROR: return "Error";
-    default: return "Idle";
-    }
-}
-
 static void build_theme_model(const jetkvm_screen_mac_telemetry_t *t, theme_model_t *m)
 {
     memset(m, 0, sizeof(*m));
@@ -217,91 +200,6 @@ static void build_theme_model(const jetkvm_screen_mac_telemetry_t *t, theme_mode
         (void)snprintf(m->rows[3].value, sizeof(m->rows[3].value), "%s",
                        nd->cloud_up ? "Linked" : "Local");
         m->rows[3].icon = JETKVM_FD_ICON_WIFI;
-        return;
-    }
-
-    if (jetkvm_is_meticulous_face(t->layout)) {
-        const jetkvm_meticulous_telemetry_t *b = &t->meticulous;
-        m->kind = THEME_KIND_BREW;
-        m->icon = JETKVM_FD_ICON_ESPRESSO;
-        m->brew_state = b->state;
-        m->brew_weight = b->weight_tenths;
-        (void)snprintf(m->title, sizeof(m->title), "%s",
-                       b->profile[0] ? b->profile : "Meticulous");
-        (void)snprintf(m->state, sizeof(m->state), "%s",
-                       metic_state_short(b->state, b->ready_confirmed, b->shot_confirmed));
-        m->warn = (b->state == JETKVM_METIC_STATE_ERROR || b->state == JETKVM_METIC_STATE_OFFLINE);
-        if (t->missing || b->state == JETKVM_METIC_STATE_OFFLINE) {
-            (void)snprintf(m->hero.name, sizeof(m->hero.name), "Status");
-            (void)snprintf(m->hero.value, sizeof(m->hero.value), "--");
-            m->hero.icon = JETKVM_FD_ICON_OFFLINE;
-            (void)snprintf(m->rows[0].name, sizeof(m->rows[0].name), "Temp");
-            (void)snprintf(m->rows[0].value, sizeof(m->rows[0].value), "--");
-            m->rows[0].icon = JETKVM_FD_ICON_CHAMBER;
-            (void)snprintf(m->rows[1].name, sizeof(m->rows[1].name), "Press");
-            (void)snprintf(m->rows[1].value, sizeof(m->rows[1].value), "--");
-            m->rows[1].icon = JETKVM_FD_ICON_NOZZLE;
-            (void)snprintf(m->rows[2].name, sizeof(m->rows[2].name), "Flow");
-            (void)snprintf(m->rows[2].value, sizeof(m->rows[2].value), "--");
-            m->rows[2].icon = JETKVM_FD_ICON_DOWN;
-            (void)snprintf(m->rows[3].name, sizeof(m->rows[3].name), "Time");
-            (void)snprintf(m->rows[3].value, sizeof(m->rows[3].value), "--");
-            m->rows[3].icon = JETKVM_FD_ICON_CLOCK;
-            return;
-        }
-
-        bool brewing = (b->state == JETKVM_METIC_STATE_PREINFUSION ||
-                        b->state == JETKVM_METIC_STATE_BREWING ||
-                        b->state == JETKVM_METIC_STATE_FINISHING ||
-                        b->state == JETKVM_METIC_STATE_COMPLETE);
-        if (brewing || pri == 1U) {
-            (void)snprintf(m->hero.name, sizeof(m->hero.name), "Yield");
-            (void)snprintf(m->hero.value, sizeof(m->hero.value), "%u.%u",
-                           (unsigned)(b->weight_tenths / 10U), (unsigned)(b->weight_tenths % 10U));
-            (void)snprintf(m->hero.unit, sizeof(m->hero.unit), "g");
-            m->hero.icon = JETKVM_FD_ICON_ESPRESSO;
-            float goal = b->target_yield_tenths > 0 ? (float)b->target_yield_tenths : 360.0f;
-            m->hero.ratio = clamp01((float)b->weight_tenths / goal);
-            m->hero.has_ratio = true;
-            downsample_u16(b->hist_weight_tenths, b->hist_count, t->trace_range_mode,
-                           goal, m->hero.series, &m->hero.series_len);
-            m->hero.has_series = m->hero.series_len > 1;
-        } else {
-            (void)snprintf(m->hero.name, sizeof(m->hero.name), "Water");
-            (void)snprintf(m->hero.value, sizeof(m->hero.value), "%u.%u",
-                           (unsigned)(b->water_temp_tenths / 10U), (unsigned)(b->water_temp_tenths % 10U));
-            (void)snprintf(m->hero.unit, sizeof(m->hero.unit), "C");
-            m->hero.icon = JETKVM_FD_ICON_CHAMBER;
-            float tgt = b->target_temp_tenths > 0 ? (float)b->target_temp_tenths : 930.0f;
-            m->hero.ratio = clamp01((float)b->water_temp_tenths / tgt);
-            m->hero.has_ratio = true;
-        }
-
-        (void)snprintf(m->rows[0].name, sizeof(m->rows[0].name), "Temp");
-        (void)snprintf(m->rows[0].value, sizeof(m->rows[0].value), "%u.%uC",
-                       (unsigned)(b->water_temp_tenths / 10U), (unsigned)(b->water_temp_tenths % 10U));
-        m->rows[0].icon = JETKVM_FD_ICON_CHAMBER;
-        m->rows[0].ratio = clamp01((float)b->water_temp_tenths / 1000.0f);
-        m->rows[0].has_ratio = true;
-
-        (void)snprintf(m->rows[1].name, sizeof(m->rows[1].name), "Press");
-        (void)snprintf(m->rows[1].value, sizeof(m->rows[1].value), "%u.%u b",
-                       (unsigned)(b->pressure_tenths / 10U), (unsigned)(b->pressure_tenths % 10U));
-        m->rows[1].icon = JETKVM_FD_ICON_NOZZLE;
-        m->rows[1].ratio = clamp01((float)b->pressure_tenths / 100.0f);
-        m->rows[1].has_ratio = true;
-
-        (void)snprintf(m->rows[2].name, sizeof(m->rows[2].name), "Flow");
-        (void)snprintf(m->rows[2].value, sizeof(m->rows[2].value), "%u.%u ml",
-                       (unsigned)(b->flow_tenths / 10U), (unsigned)(b->flow_tenths % 10U));
-        m->rows[2].icon = JETKVM_FD_ICON_DOWN;
-        m->rows[2].ratio = clamp01((float)b->flow_tenths / 60.0f);
-        m->rows[2].has_ratio = true;
-
-        (void)snprintf(m->rows[3].name, sizeof(m->rows[3].name), "Time");
-        (void)snprintf(m->rows[3].value, sizeof(m->rows[3].value), "%u.%us",
-                       (unsigned)(b->elapsed_tenths / 10U), (unsigned)(b->elapsed_tenths % 10U));
-        m->rows[3].icon = JETKVM_FD_ICON_CLOCK;
         return;
     }
 
@@ -1066,21 +964,7 @@ static void render_pixel_grove(uint16_t *fb, const theme_model_t *m, int ox, int
     jetkvm_fd_fill_rrect(fb, (float)ax, (float)(base + 3), (float)aw, 2.0f, 0.0f, 0x44998bU, 1.0f);
 
     int sx = ax + aw / 2;
-    if (m->kind == THEME_KIND_BREW) {
-        jetkvm_fd_fill_rrect(fb, (float)ax, (float)(base - 6), (float)aw, 12.0f, 0.0f, 0xb96662U, 1.0f);
-        jetkvm_fd_fill_rrect(fb, (float)(sx - 16), (float)(base - 44), 30.0f, 42.0f, 0.0f, 0x121124U, 1.0f);
-        jetkvm_fd_fill_rrect(fb, (float)(sx - 14), (float)(base - 42), 26.0f, 36.0f, 0.0f, 0x282840U, 1.0f);
-        jetkvm_fd_fill_rrect(fb, (float)(sx - 12), (float)(base - 46), 12.0f, 14.0f, 0.0f, 0x454667U, 1.0f);
-        jetkvm_fd_fill_rrect(fb, (float)(sx - 8), (float)(base - 32), 4.0f, 6.0f, 0.0f, 0xabb2ceU, 1.0f);
-        jetkvm_fd_fill_rrect(fb, (float)(sx - 13), (float)(base - 26), 14.0f, 9.0f, 0.0f, 0x55558eU, 1.0f);
-        jetkvm_fd_fill_rrect(fb, (float)(sx - 10), (float)(base - 12), 8.0f, 8.0f, 0.0f, white, 1.0f);
-        uint32_t led = m->brew_state == JETKVM_METIC_STATE_HEATING ? amber :
-                       m->brew_state == JETKVM_METIC_STATE_BREWING ? cyan : green;
-        jetkvm_fd_fill_rrect(fb, (float)(sx + 4), (float)(base - 38), 6.0f, 6.0f, 0.0f, led, 1.0f);
-        if (m->brew_state == JETKVM_METIC_STATE_BREWING && m->brew_weight > 0) {
-            jetkvm_fd_fill_rrect(fb, (float)(sx - 7), (float)(base - 17), 2.0f, 6.0f, 0.0f, amber, 1.0f);
-        }
-    } else if (m->kind == THEME_KIND_LAB) {
+    if (m->kind == THEME_KIND_LAB) {
         jetkvm_fd_fill_rrect(fb, (float)(sx - 18), (float)(base - 42), 36.0f, 42.0f, 0.0f, ink, 1.0f);
         for (int i = 0; i < 4; ++i) {
             int ry = base - 38 + i * 9;
