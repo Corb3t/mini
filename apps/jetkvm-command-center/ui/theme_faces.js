@@ -24,13 +24,7 @@ export const MINI_DECK_CATALOG = [
   { slug: 'unraid_topology', label: 'Topology', family: 'unraid' },
   { slug: 'unraid_strip_chart', label: 'Strip Chart', family: 'unraid' },
   { slug: 'home_net_overview', label: 'Home Net', family: 'network' },
-  { slug: 'home_net_bands', label: 'Wi-Fi Bands', family: 'network' },
-  { slug: 'meticulous_machine', label: 'Espresso', family: 'meticulous' },
-  { slug: 'meticulous_dial', label: 'Brew Dial', family: 'meticulous' },
-  { slug: 'meticulous_cover', label: 'Profile Art', family: 'meticulous' },
-  { slug: 'meticulous_graph', label: 'Shot Graph', family: 'meticulous' },
-  { slug: 'meticulous_scale', label: 'Cup Scale', family: 'meticulous' },
-  { slug: 'meticulous_glance', label: 'At a Glance', family: 'meticulous' }
+  { slug: 'home_net_bands', label: 'Wi-Fi Bands', family: 'network' }
 ]
 
 export const MINI_FAMILY_LABELS = {
@@ -38,8 +32,7 @@ export const MINI_FAMILY_LABELS = {
   mac: 'Mac mini',
   bambu: 'Bambu X2D',
   unraid: 'Unraid',
-  network: 'Home Network',
-  meticulous: 'Meticulous Espresso'
+  network: 'Home Network'
 }
 
 export const MINI_THEME_LABELS = {
@@ -50,8 +43,7 @@ export const MINI_THEME_LABELS = {
   cyberpunk: 'Cyberpunk',
   vice_coast: 'Vice Coast',
   blueprint: 'Blueprint',
-  pixel_grove: 'Pixel Grove',
-  meticulous: 'Meticulous'
+  pixel_grove: 'Pixel Grove'
 }
 
 export const MINI_PORT_STYLES = {
@@ -68,8 +60,7 @@ const THEME_PALETTES = {
   cyberpunk: { bg: '#0c0b17', fg: '#f6f6ff', accent: '#faff12', sub: '#55fff3' },
   vice_coast: { bg: '#150e2b', fg: '#fff6e7', accent: '#71f7ec', sub: '#ff9bd6' },
   blueprint: { bg: '#073574', fg: '#f6fcff', accent: '#73ecff', sub: '#c1edff' },
-  pixel_grove: { bg: '#121629', fg: '#fff7d6', accent: '#b9fa80', sub: '#75e4f2' },
-  meticulous: { bg: '#f5f4ef', fg: '#181819', accent: '#12644b', sub: '#d84429' }
+  pixel_grove: { bg: '#121629', fg: '#fff7d6', accent: '#b9fa80', sub: '#75e4f2' }
 }
 
 const MINI_SLUG_ALIASES = {
@@ -80,9 +71,7 @@ const MINI_SLUG_ALIASES = {
   mac_traffic: 'traffic',
   mac_agent_watch: 'agent_watch',
   mac_mosaic: 'mosaic',
-  home_net: 'home_net_overview',
-  espresso: 'meticulous_machine',
-  meticulous: 'meticulous_machine'
+  home_net: 'home_net_overview'
 }
 
 export function canonicalMiniDeckSlug(slug) {
@@ -96,10 +85,6 @@ export function miniViewMeta(slug) {
 }
 
 export function compatibleMiniThemes(slug) {
-  const meta = miniViewMeta(slug)
-  if (meta.family === 'meticulous') {
-    return ['meticulous', 'swiftui', 'material', 'cyberpunk', 'vice_coast', 'blueprint', 'pixel_grove']
-  }
   return ['classic', 'swiftui', 'material', 'cyberpunk', 'vice_coast', 'blueprint', 'pixel_grove']
 }
 
@@ -109,9 +94,6 @@ export function effectiveMiniTheme(deck, slug) {
   const explicit = deck?.themes?.[canon] || deck?.themes?.[slug]
   if (explicit && explicit !== 'default' && compat.includes(explicit)) return explicit
   const def = deck?.defaultTheme || 'classic'
-  if (miniViewMeta(canon).family === 'meticulous') {
-    return def !== 'classic' && compat.includes(def) ? def : 'meticulous'
-  }
   return compat.includes(def) ? def : 'classic'
 }
 
@@ -122,8 +104,7 @@ export function MiniDeckPreview({ deck, isLive }) {
   const pal = THEME_PALETTES[theme] || THEME_PALETTES.classic
   const showBar = (deck?.options?.portBar || 'always') !== 'hidden'
   const barStyle = MINI_PORT_STYLES[deck?.options?.portBarStyle || 'port_labels'] || 'Port Labels'
-  const isCover = slug === 'meticulous_cover' || slug === 'meticulous_glance'
-  const heroVal = meta.family === 'meticulous' ? '93.2°C' : meta.family === 'network' ? '428 Mb/s' : '42%'
+  const heroVal = meta.family === 'network' ? '428 Mb/s' : '42%'
 
   return html`<div class="mini-deck-preview" style="display:flex;gap:12px;align-items:center;padding:8px 0;">
     <div style=${`position:relative;width:120px;height:120px;border-radius:10px;overflow:hidden;border:1px solid rgba(148,163,184,0.35);background:${pal.bg};color:${pal.fg};font-family:system-ui,-apple-system,sans-serif;flex-shrink:0;`}>
@@ -136,8 +117,7 @@ export function MiniDeckPreview({ deck, isLive }) {
           <span>${meta.label}</span>
           <span>${MINI_THEME_LABELS[theme]}</span>
         </div>
-        ${isCover && html`<img src="assets/covers/lever.webp" alt="Meticulous profile cover" style="width:48px;height:48px;border-radius:4px;object-fit:cover;align-self:center;border:1px solid rgba(255,255,255,0.2);" />`}
-        ${!isCover && html`<div style="font-size:22px;font-weight:700;line-height:1.1;margin-top:4px;">${heroVal}</div>`}
+        <div style="font-size:22px;font-weight:700;line-height:1.1;margin-top:4px;">${heroVal}</div>
         <div style=${`height:5px;border-radius:3px;background:${pal.sub};opacity:0.35;margin-top:2px;`}>
           <div style=${`height:100%;width:64%;border-radius:3px;background:${pal.accent};`}></div>
         </div>

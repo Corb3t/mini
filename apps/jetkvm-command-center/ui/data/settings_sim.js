@@ -267,9 +267,9 @@ function seedDevice(d) {
       activeTheme: 'classic',
       defaultTheme: 'classic',
       views: d.screen === 'mac'
-        ? ['pulse', 'twin_dials', 'channels', 'traffic', 'agent_watch', 'mosaic', 'meticulous_machine', 'home_net_overview', 'overview']
-        : ['unraid_array_bay', 'unraid_container_wall', 'home_net_overview', 'meticulous_machine', 'overview'],
-      enabledFamilies: d.screen === 'mac' ? ['mac', 'network', 'meticulous'] : ['unraid', 'network', 'meticulous'],
+        ? ['pulse', 'twin_dials', 'channels', 'traffic', 'agent_watch', 'mosaic', 'home_net_overview', 'overview']
+        : ['unraid_array_bay', 'unraid_container_wall', 'home_net_overview', 'overview'],
+      enabledFamilies: d.screen === 'mac' ? ['mac', 'network'] : ['unraid', 'network'],
       themes: {},
       viewOpts: {},
       options: {
@@ -662,7 +662,7 @@ export function applySimulatedRpc(d, method, params = {}, patchDevice) {
         return { error: { code: -32009, message: 'Deck revision changed on device' } }
       }
       if (p.reset) {
-        const defViews = ['overview', 'pulse', 'array_bay', 'home_net_overview', 'meticulous_machine']
+        const defViews = ['overview', 'pulse', 'array_bay', 'home_net_overview']
         st.getDisplayDeck = {
           ...cur,
           revision: (cur.revision || 0) + 1,
@@ -674,7 +674,7 @@ export function applySimulatedRpc(d, method, params = {}, patchDevice) {
           defaultTheme: 'classic',
           themes: {},
           viewOpts: {},
-          enabledFamilies: ['mac', 'unraid', 'network', 'meticulous'],
+          enabledFamilies: ['mac', 'unraid', 'network'],
           options: {
             autoSwitch: true,
             portBar: 'always',
@@ -697,7 +697,7 @@ export function applySimulatedRpc(d, method, params = {}, patchDevice) {
       const nextViewOpts = p.viewOpts ? { ...(cur.viewOpts || {}), ...p.viewOpts } : (cur.viewOpts || {})
       const effTheme = nextThemes[nextActive] && nextThemes[nextActive] !== 'default'
         ? nextThemes[nextActive]
-        : (nextActive.startsWith('meticulous_') && nextDef === 'classic' ? 'meticulous' : nextDef)
+        : nextDef
       st.getDisplayDeck = {
         ...cur,
         revision: (cur.revision || 0) + 1,
