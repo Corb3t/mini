@@ -24,7 +24,7 @@
 #define DECK_TOAST_DURATION_MS 1600ULL
 #define DECK_QUICK_TOTAL 5U
 #define DECK_OPTIONS_TOTAL 14U
-#define DECK_CATEGORIES_TOTAL 7U
+#define DECK_CATEGORIES_TOTAL 6U
 #define DECK_VISIBLE_ROWS 4U
 #define DECK_STRIP_CLEAR 34
 #define DECK_EDGE_PAD 8
@@ -63,12 +63,6 @@ static const deck_view_meta_t s_views[JETKVM_DECK_VIEW_COUNT] = {
     [JETKVM_DECK_VIEW_UNRAID_STRIP_CHART] = {"unraid_strip_chart", NULL, "Strip Chart", JETKVM_UNRAID_FACE_STRIP_CHART, JETKVM_DECK_FAMILY_UNRAID},
     [JETKVM_DECK_VIEW_HOME_NET_OVERVIEW] = {"home_net_overview", "home_net", "Home Net", JETKVM_NET_FACE_OVERVIEW, JETKVM_DECK_FAMILY_NETWORK},
     [JETKVM_DECK_VIEW_HOME_NET_BANDS] = {"home_net_bands", "wifi_bands", "Wi-Fi Bands", JETKVM_NET_FACE_BANDS, JETKVM_DECK_FAMILY_NETWORK},
-    [JETKVM_DECK_VIEW_METICULOUS_MACHINE] = {"meticulous_machine", "espresso", "Espresso", JETKVM_METIC_FACE_MACHINE, JETKVM_DECK_FAMILY_METICULOUS},
-    [JETKVM_DECK_VIEW_METICULOUS_DIAL] = {"meticulous_dial", "brew_dial", "Brew Dial", JETKVM_METIC_FACE_DIAL, JETKVM_DECK_FAMILY_METICULOUS},
-    [JETKVM_DECK_VIEW_METICULOUS_COVER] = {"meticulous_cover", "profile_art", "Profile Art", JETKVM_METIC_FACE_COVER, JETKVM_DECK_FAMILY_METICULOUS},
-    [JETKVM_DECK_VIEW_METICULOUS_GRAPH] = {"meticulous_graph", "shot_graph", "Shot Graph", JETKVM_METIC_FACE_GRAPH, JETKVM_DECK_FAMILY_METICULOUS},
-    [JETKVM_DECK_VIEW_METICULOUS_SCALE] = {"meticulous_scale", "cup_scale", "Cup Scale", JETKVM_METIC_FACE_SCALE, JETKVM_DECK_FAMILY_METICULOUS},
-    [JETKVM_DECK_VIEW_METICULOUS_GLANCE] = {"meticulous_glance", "at_a_glance", "At a Glance", JETKVM_METIC_FACE_GLANCE, JETKVM_DECK_FAMILY_METICULOUS},
 };
 
 typedef struct {
@@ -85,7 +79,6 @@ static const deck_theme_meta_t s_themes[JETKVM_DECK_THEME_COUNT] = {
     [JETKVM_DECK_THEME_VICE_COAST] = {"vice_coast", "Vice Coast"},
     [JETKVM_DECK_THEME_BLUEPRINT] = {"blueprint", "Blueprint"},
     [JETKVM_DECK_THEME_PIXEL_GROVE] = {"pixel_grove", "Pixel Grove"},
-    [JETKVM_DECK_THEME_METICULOUS] = {"meticulous", "Meticulous"},
 };
 
 #ifdef ESP_PLATFORM
@@ -475,8 +468,6 @@ const char *jetkvm_deck_family_name(jetkvm_deck_family_t family)
         return "Unraid";
     case JETKVM_DECK_FAMILY_NETWORK:
         return "Home Net";
-    case JETKVM_DECK_FAMILY_METICULOUS:
-        return "Meticulous";
     default:
         return "JetKVM";
     }
@@ -493,8 +484,6 @@ static uint8_t family_bit(jetkvm_deck_family_t fam)
         return JETKVM_DECK_FAMILY_BIT_UNRAID;
     case JETKVM_DECK_FAMILY_NETWORK:
         return JETKVM_DECK_FAMILY_BIT_NETWORK;
-    case JETKVM_DECK_FAMILY_METICULOUS:
-        return JETKVM_DECK_FAMILY_BIT_METICULOUS;
     default:
         return 0U;
     }
@@ -518,10 +507,6 @@ static void family_view_range(jetkvm_deck_family_t fam, uint8_t *first_out, uint
     case JETKVM_DECK_FAMILY_NETWORK:
         *first_out = JETKVM_DECK_VIEW_HOME_NET_OVERVIEW;
         *last_out = JETKVM_DECK_VIEW_HOME_NET_BANDS;
-        break;
-    case JETKVM_DECK_FAMILY_METICULOUS:
-        *first_out = JETKVM_DECK_VIEW_METICULOUS_MACHINE;
-        *last_out = JETKVM_DECK_VIEW_METICULOUS_GLANCE;
         break;
     default:
         *first_out = JETKVM_DECK_VIEW_OVERVIEW;
@@ -568,21 +553,6 @@ uint8_t jetkvm_deck_compatible_themes(uint8_t view_id, uint8_t *out, uint8_t max
         return 0U;
     }
     uint8_t n = 0U;
-    if (jetkvm_deck_view_family(view_id) == JETKVM_DECK_FAMILY_METICULOUS) {
-        const uint8_t list[] = {
-            JETKVM_DECK_THEME_METICULOUS,
-            JETKVM_DECK_THEME_SWIFTUI,
-            JETKVM_DECK_THEME_MATERIAL,
-            JETKVM_DECK_THEME_CYBERPUNK,
-            JETKVM_DECK_THEME_VICE_COAST,
-            JETKVM_DECK_THEME_BLUEPRINT,
-            JETKVM_DECK_THEME_PIXEL_GROVE,
-        };
-        for (size_t i = 0U; i < sizeof(list) && n < max_out; ++i) {
-            out[n++] = list[i];
-        }
-        return n;
-    }
     const uint8_t list[] = {
         JETKVM_DECK_THEME_CLASSIC,
         JETKVM_DECK_THEME_SWIFTUI,
@@ -623,22 +593,13 @@ static uint8_t resolve_theme_locked(uint8_t view_id)
     }
     uint8_t t = s_deck.themes[view_id];
     if (t == JETKVM_DECK_THEME_DEFAULT) {
-        if (jetkvm_deck_view_family(view_id) == JETKVM_DECK_FAMILY_METICULOUS) {
-            t = (s_deck.default_theme >= JETKVM_DECK_THEME_SWIFTUI &&
-                 s_deck.default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
-                    ? s_deck.default_theme
-                    : JETKVM_DECK_THEME_METICULOUS;
-        } else {
-            t = (s_deck.default_theme >= JETKVM_DECK_THEME_CLASSIC &&
-                 s_deck.default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
-                    ? s_deck.default_theme
-                    : JETKVM_DECK_THEME_CLASSIC;
-        }
+        t = (s_deck.default_theme >= JETKVM_DECK_THEME_CLASSIC &&
+             s_deck.default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
+                ? s_deck.default_theme
+                : JETKVM_DECK_THEME_CLASSIC;
     }
     if (!jetkvm_deck_theme_compatible(view_id, t)) {
-        return jetkvm_deck_view_family(view_id) == JETKVM_DECK_FAMILY_METICULOUS
-                   ? JETKVM_DECK_THEME_METICULOUS
-                   : JETKVM_DECK_THEME_CLASSIC;
+        return JETKVM_DECK_THEME_CLASSIC;
     }
     return t;
 }
@@ -653,23 +614,14 @@ uint8_t jetkvm_deck_effective_theme(const jetkvm_screen_deck_snapshot_t *snap, u
     }
     uint8_t t = snap->themes[view_id];
     if (t == JETKVM_DECK_THEME_DEFAULT) {
-        if (jetkvm_deck_view_family(view_id) == JETKVM_DECK_FAMILY_METICULOUS) {
-            t = (snap->default_theme >= JETKVM_DECK_THEME_SWIFTUI &&
-                 snap->default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
-                    ? snap->default_theme
-                    : JETKVM_DECK_THEME_METICULOUS;
-        } else {
-            t = (snap->default_theme >= JETKVM_DECK_THEME_CLASSIC &&
-                 snap->default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
-                    ? snap->default_theme
-                    : JETKVM_DECK_THEME_CLASSIC;
-        }
+        t = (snap->default_theme >= JETKVM_DECK_THEME_CLASSIC &&
+             snap->default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
+                ? snap->default_theme
+                : JETKVM_DECK_THEME_CLASSIC;
     }
     return jetkvm_deck_theme_compatible(view_id, t)
                ? t
-               : (jetkvm_deck_view_family(view_id) == JETKVM_DECK_FAMILY_METICULOUS
-                      ? JETKVM_DECK_THEME_METICULOUS
-                      : JETKVM_DECK_THEME_CLASSIC);
+               : JETKVM_DECK_THEME_CLASSIC;
 }
 
 const char *jetkvm_deck_port_bar_mode_name(uint8_t mode)
@@ -1170,6 +1122,40 @@ void jetkvm_screen_deck_nvs_load(bool restore_settings)
             esp_err_t err_v1 = nvs_get_blob(handle, "deck_v1", &saved_v1, &sz_v1);
             nvs_close(handle);
 
+            if (err_v2 == ESP_OK && sz_v2 == sizeof(saved_v2) &&
+                saved_v2.magic == JETKVM_DECK_MAGIC_V2 &&
+                saved_v2.version == JETKVM_DECK_VERSION_V2 &&
+                saved_v2.crc32 == jetkvm_deck_crc32(
+                    &saved_v2, offsetof(jetkvm_screen_deck_nvs_v2_t, crc32))) {
+                bool pruned = false;
+                uint8_t nc = 0U;
+                uint32_t nmask = 0U;
+                for (uint8_t i = 0U; i < saved_v2.count && i < JETKVM_DECK_MAX_VIEWS; ++i) {
+                    uint8_t v = saved_v2.order[i];
+                    if (v < JETKVM_DECK_VIEW_COUNT && (nmask & (1UL << v)) == 0U) {
+                        saved_v2.order[nc++] = v;
+                        nmask |= (1UL << v);
+                    } else {
+                        pruned = true;
+                    }
+                }
+                for (uint8_t v = 0U; v < JETKVM_DECK_MAX_VIEWS; ++v) {
+                    if (saved_v2.themes[v] >= JETKVM_DECK_THEME_COUNT) {
+                        saved_v2.themes[v] = JETKVM_DECK_THEME_DEFAULT;
+                        pruned = true;
+                    }
+                }
+                if (saved_v2.default_theme >= JETKVM_DECK_THEME_COUNT) {
+                    saved_v2.default_theme = JETKVM_DECK_THEME_CLASSIC;
+                    pruned = true;
+                }
+                if (pruned && nc > 0U) {
+                    saved_v2.count = nc;
+                    saved_v2.enabled_mask = nmask;
+                    if (saved_v2.active_slot >= nc) saved_v2.active_slot = 0U;
+                    jetkvm_deck_nvs_v2_seal(&saved_v2);
+                }
+            }
             bool v2_ok = err_v2 == ESP_OK && sz_v2 == sizeof(saved_v2) &&
                          jetkvm_deck_nvs_v2_validate(&saved_v2);
             bool v1_ok = err_v1 == ESP_OK && sz_v1 == sizeof(saved_v1) &&
@@ -1299,9 +1285,6 @@ static jetkvm_deck_family_t preferred_live_family_locked(void)
     }
     if ((s_live_family_mask & JETKVM_DECK_FAMILY_BIT_BAMBU) != 0U) {
         return JETKVM_DECK_FAMILY_BAMBU;
-    }
-    if ((s_live_family_mask & JETKVM_DECK_FAMILY_BIT_METICULOUS) != 0U) {
-        return JETKVM_DECK_FAMILY_METICULOUS;
     }
     if ((s_live_family_mask & JETKVM_DECK_FAMILY_BIT_NETWORK) != 0U) {
         return JETKVM_DECK_FAMILY_NETWORK;
@@ -1827,15 +1810,14 @@ bool jetkvm_screen_deck_on_remote_desk_card(bool activate,
 
 static jetkvm_deck_family_t category_to_family(uint8_t cat_idx)
 {
-    static const jetkvm_deck_family_t map[6] = {
+    static const jetkvm_deck_family_t map[5] = {
         JETKVM_DECK_FAMILY_NONE,
         JETKVM_DECK_FAMILY_MAC,
         JETKVM_DECK_FAMILY_BAMBU,
         JETKVM_DECK_FAMILY_UNRAID,
         JETKVM_DECK_FAMILY_NETWORK,
-        JETKVM_DECK_FAMILY_METICULOUS,
     };
-    return cat_idx < 6U ? map[cat_idx] : JETKVM_DECK_FAMILY_NONE;
+    return cat_idx < 5U ? map[cat_idx] : JETKVM_DECK_FAMILY_NONE;
 }
 
 static uint8_t category_view_count(uint8_t cat_idx)
@@ -2059,15 +2041,10 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
         deck_ensure_init_locked();
         if (target_v < JETKVM_DECK_VIEW_COUNT &&
             jetkvm_deck_theme_compatible(target_v, applied_theme)) {
-            uint8_t inherited = (jetkvm_deck_view_family(target_v) == JETKVM_DECK_FAMILY_METICULOUS)
-                                    ? ((s_deck.default_theme >= JETKVM_DECK_THEME_SWIFTUI &&
-                                        s_deck.default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
-                                           ? s_deck.default_theme
-                                           : JETKVM_DECK_THEME_METICULOUS)
-                                    : ((s_deck.default_theme >= JETKVM_DECK_THEME_CLASSIC &&
-                                        s_deck.default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
-                                           ? s_deck.default_theme
-                                           : JETKVM_DECK_THEME_CLASSIC);
+            uint8_t inherited = (s_deck.default_theme >= JETKVM_DECK_THEME_CLASSIC &&
+                                 s_deck.default_theme <= JETKVM_DECK_THEME_PIXEL_GROVE)
+                                    ? s_deck.default_theme
+                                    : JETKVM_DECK_THEME_CLASSIC;
             if (!(s_deck.themes[target_v] == JETKVM_DECK_THEME_DEFAULT && applied_theme == inherited)) {
                 s_deck.themes[target_v] = (applied_theme == inherited) ? JETKVM_DECK_THEME_DEFAULT : applied_theme;
                 s_deck.customized = 1U;
@@ -2205,7 +2182,7 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
     }
 
     if (mode == JETKVM_DECK_UI_ALL_VIEWS) {
-        if (s_ui_cursor >= 6U) {
+        if (s_ui_cursor >= 5U) {
             deck_ui_mode_store(JETKVM_DECK_UI_CONFIRM_RESET);
             s_ui_cursor = 0U;
             deck_ui_refresh();
@@ -2221,7 +2198,7 @@ bool jetkvm_screen_deck_hold_bottom(uint64_t now_ms)
     if (mode == JETKVM_DECK_UI_CONFIRM_RESET) {
         if (s_ui_cursor == 0U) {
             deck_ui_mode_store(JETKVM_DECK_UI_ALL_VIEWS);
-            s_ui_cursor = 6U;
+            s_ui_cursor = 5U;
             deck_ui_refresh();
             return true;
         }
@@ -3009,7 +2986,7 @@ static void deck_ui_refresh(void)
         for (size_t r = 0U; r < DECK_VISIBLE_ROWS; ++r) {
             unsigned idx = start + (unsigned)r;
             bool focused = idx == (unsigned)s_ui_cursor;
-            if (idx >= 6U) {
+            if (idx >= 5U) {
                 lv_label_set_text(s_row_left[r], "Reset defaults");
                 lv_label_set_text(s_row_right[r], "Open");
                 style_row(r, focused, false, 0xfbbf24U);

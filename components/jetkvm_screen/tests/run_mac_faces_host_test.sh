@@ -17,8 +17,6 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-variable
   "$comp/jetkvm_screen_mac_faces.c" \
   "$comp/jetkvm_screen_homelab_faces.c" \
   "$comp/jetkvm_screen_themes.c" \
-  "$comp/jetkvm_screen_meticulous.c" \
-  "$comp/assets/meticulous_covers.c" \
   "$comp/ui/fonts/ui_font_font_book16.c" \
   "$comp/ui/fonts/ui_font_font_book18.c" \
   "$comp/ui/fonts/ui_font_font_book20.c" \

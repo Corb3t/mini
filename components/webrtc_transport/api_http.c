@@ -1960,21 +1960,6 @@ static void maybe_record_display_card_audit(
     api_wake_audit_flusher(false);
 }
 
-static uint8_t parse_metic_state_str(const char *s)
-{
-    if (s == NULL) return JETKVM_METIC_STATE_OFFLINE;
-    if (strcmp(s, "idle") == 0) return JETKVM_METIC_STATE_IDLE;
-    if (strcmp(s, "heating") == 0) return JETKVM_METIC_STATE_HEATING;
-    if (strcmp(s, "ready") == 0) return JETKVM_METIC_STATE_READY;
-    if (strcmp(s, "preinfusion") == 0) return JETKVM_METIC_STATE_PREINFUSION;
-    if (strcmp(s, "brewing") == 0) return JETKVM_METIC_STATE_BREWING;
-    if (strcmp(s, "finishing") == 0) return JETKVM_METIC_STATE_FINISHING;
-    if (strcmp(s, "complete") == 0) return JETKVM_METIC_STATE_COMPLETE;
-    if (strcmp(s, "purging") == 0) return JETKVM_METIC_STATE_PURGING;
-    if (strcmp(s, "error") == 0) return JETKVM_METIC_STATE_ERROR;
-    return JETKVM_METIC_STATE_OFFLINE;
-}
-
 static void parse_network_telemetry(const cJSON *src, jetkvm_network_telemetry_t *net,
                                     uint16_t *present_mask)
 {
@@ -2045,96 +2030,6 @@ static void parse_network_telemetry(const cJSON *src, jetkvm_network_telemetry_t
     }
 }
 
-static void parse_meticulous_telemetry(const cJSON *src, jetkvm_meticulous_telemetry_t *m,
-                                       uint16_t *present_mask)
-{
-    const cJSON *st = cJSON_GetObjectItemCaseSensitive(src, "state");
-    if (cJSON_IsString(st) && st->valuestring != NULL) {
-        m->state = parse_metic_state_str(st->valuestring);
-        *present_mask |= JETKVM_TELEM_METIC_STATE;
-    }
-    const cJSON *cov = cJSON_GetObjectItemCaseSensitive(src, "cover_id");
-    if (cJSON_IsString(cov) && cov->valuestring != NULL) {
-        if (strcmp(cov->valuestring, "bloom") == 0) m->cover_id = 1U;
-        else if (strcmp(cov->valuestring, "crema") == 0) m->cover_id = 2U;
-        else m->cover_id = 0U;
-    } else if (cJSON_IsNumber(cov) && cov->valueint >= 0 && cov->valueint <= 2) {
-        m->cover_id = (uint8_t)cov->valueint;
-    }
-    const cJSON *rc = cJSON_GetObjectItemCaseSensitive(src, "ready_confirmed");
-    m->ready_confirmed = cJSON_IsBool(rc) && cJSON_IsTrue(rc);
-    const cJSON *tr = cJSON_GetObjectItemCaseSensitive(src, "target_reached");
-    m->target_reached = cJSON_IsBool(tr) && cJSON_IsTrue(tr);
-    const cJSON *sc = cJSON_GetObjectItemCaseSensitive(src, "shot_confirmed");
-    m->shot_confirmed = cJSON_IsBool(sc) && cJSON_IsTrue(sc);
-    const cJSON *sim = cJSON_GetObjectItemCaseSensitive(src, "simulating");
-    m->simulating = cJSON_IsBool(sim) && cJSON_IsTrue(sim);
-
-    const cJSON *wt = cJSON_GetObjectItemCaseSensitive(src, "water_temp_c");
-    if (cJSON_IsNumber(wt)) {
-        m->water_temp_tenths = clamp_tenths_u16(wt->valuedouble);
-        *present_mask |= JETKVM_TELEM_METIC_TEMPS;
-    }
-    const cJSON *tt = cJSON_GetObjectItemCaseSensitive(src, "target_temp_c");
-    if (cJSON_IsNumber(tt)) m->target_temp_tenths = clamp_tenths_u16(tt->valuedouble);
-    const cJSON *eta = cJSON_GetObjectItemCaseSensitive(src, "heat_eta_sec");
-    if (cJSON_IsNumber(eta) && eta->valueint >= 0) {
-        m->heat_eta_sec = (uint16_t)(eta->valueint > 65535 ? 65535 : eta->valueint);
-    }
-    const cJSON *dose = cJSON_GetObjectItemCaseSensitive(src, "dose_g");
-    if (cJSON_IsNumber(dose)) m->dose_tenths = clamp_tenths_u16(dose->valuedouble);
-    const cJSON *ty = cJSON_GetObjectItemCaseSensitive(src, "target_yield_g");
-    if (cJSON_IsNumber(ty)) m->target_yield_tenths = clamp_tenths_u16(ty->valuedouble);
-    const cJSON *w = cJSON_GetObjectItemCaseSensitive(src, "weight_g");
-    if (cJSON_IsNumber(w)) {
-        m->weight_tenths = clamp_tenths_u16(w->valuedouble);
-        *present_mask |= JETKVM_TELEM_METIC_SHOT;
-    }
-    const cJSON *p = cJSON_GetObjectItemCaseSensitive(src, "pressure_bar");
-    if (cJSON_IsNumber(p)) {
-        m->pressure_tenths = clamp_tenths_u16(p->valuedouble);
-        *present_mask |= JETKVM_TELEM_METIC_SHOT;
-    }
-    const cJSON *f = cJSON_GetObjectItemCaseSensitive(src, "flow_ml_s");
-    if (cJSON_IsNumber(f)) m->flow_tenths = clamp_tenths_u16(f->valuedouble);
-    const cJSON *el = cJSON_GetObjectItemCaseSensitive(src, "elapsed_sec");
-    if (cJSON_IsNumber(el)) m->elapsed_tenths = clamp_tenths_u16(el->valuedouble);
-    const cJSON *rat = cJSON_GetObjectItemCaseSensitive(src, "ratio");
-    if (cJSON_IsNumber(rat)) m->ratio_tenths = clamp_tenths_u16(rat->valuedouble);
-
-    copy_json_str(src, "profile", m->profile, sizeof(m->profile));
-    if (m->profile[0] != '\0') *present_mask |= JETKVM_TELEM_METIC_PROFILE;
-    copy_json_str(src, "stage", m->stage, sizeof(m->stage));
-    copy_json_str(src, "error", m->error_msg, sizeof(m->error_msg));
-
-    const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
-    if (cJSON_IsObject(hist)) {
-        const cJSON *hp = cJSON_GetObjectItemCaseSensitive(hist, "pressure");
-        const cJSON *hf = cJSON_GetObjectItemCaseSensitive(hist, "flow");
-        const cJSON *hw = cJSON_GetObjectItemCaseSensitive(hist, "weight");
-        size_t n = json_array_count_bounded(hp, JETKVM_MAC_HIST_LEN);
-        if (n == 0U) n = json_array_count_bounded(hw, JETKVM_MAC_HIST_LEN);
-        m->hist_count = (uint8_t)n;
-        const cJSON *it = cJSON_IsArray(hp) ? hp->child : NULL;
-        for (size_t i = 0U; i < n; ++i) {
-            if (it != NULL && cJSON_IsNumber(it)) {
-                uint16_t v = clamp_tenths_u16(it->valuedouble);
-                m->hist_pressure[i] = (uint8_t)(v > 120U ? 120U : v);
-            }
-            if (it != NULL) it = it->next;
-        }
-        it = cJSON_IsArray(hf) ? hf->child : NULL;
-        for (size_t i = 0U; i < n; ++i) {
-            if (it != NULL && cJSON_IsNumber(it)) {
-                uint16_t v = clamp_tenths_u16(it->valuedouble);
-                m->hist_flow[i] = (uint8_t)(v > 120U ? 120U : v);
-            }
-            if (it != NULL) it = it->next;
-        }
-        fill_tenths_series(hw, m->hist_weight_tenths, n, 0U);
-    }
-}
-
 static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
 {
     size_t pos = 0U;
@@ -2143,15 +2038,14 @@ static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
         return;
     }
     buf[pos++] = '[';
-    const struct { uint8_t bit; const char *name; } entries[5] = {
+    const struct { uint8_t bit; const char *name; } entries[4] = {
         { JETKVM_DECK_FAMILY_BIT_UNRAID, "\"unraid\"" },
         { JETKVM_DECK_FAMILY_BIT_MAC, "\"mac\"" },
         { JETKVM_DECK_FAMILY_BIT_BAMBU, "\"bambu\"" },
         { JETKVM_DECK_FAMILY_BIT_NETWORK, "\"network\"" },
-        { JETKVM_DECK_FAMILY_BIT_METICULOUS, "\"meticulous\"" },
     };
     bool first = true;
-    for (size_t i = 0U; i < 5U; ++i) {
+    for (size_t i = 0U; i < 4U; ++i) {
         if ((fmask & entries[i].bit) == 0U) {
             continue;
         }
@@ -2496,8 +2390,6 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
             parse_unraid_telemetry(src, &mt->unraid, &mt->present_mask);
         } else if (jetkvm_is_network_face(mac_layout)) {
             parse_network_telemetry(src, &mt->net, &mt->present_mask);
-        } else if (jetkvm_is_meticulous_face(mac_layout)) {
-            parse_meticulous_telemetry(src, &mt->meticulous, &mt->present_mask);
         } else {
             const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(src, "cpu");
             if (cJSON_IsNumber(cpu_it)) {
@@ -3010,9 +2902,8 @@ static void api_task(void *arg)
     api_call_t *call = jetkvm_memory_policy_control_alloc(sizeof(*call));
     if (call) {
         memset(call, 0, sizeof(*call));
-        call->reply = heap_caps_aligned_alloc(
-            64U, JETKVM_MEMORY_RPC_SCRATCH_BYTES,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        call->reply = jetkvm_memory_policy_control_alloc(
+            JETKVM_MEMORY_RPC_SCRATCH_BYTES);
     }
     for (;;) {
         api_job_t *job = NULL;
@@ -3036,7 +2927,7 @@ static void api_task(void *arg)
     ESP_LOGI(TAG, "API task ends: stack low mark %u bytes",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     if (call) {
-        heap_caps_free(call->reply);
+        jetkvm_memory_policy_control_free(call->reply);
     }
     jetkvm_memory_policy_control_free(call);
     vTaskDeleteWithCaps(NULL);

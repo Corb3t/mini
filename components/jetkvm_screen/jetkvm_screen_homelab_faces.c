@@ -1183,3 +1183,117 @@ void jetkvm_screen_homelab_face_render(uint16_t *fb_rgb565,
         break;
     }
 }
+
+static void draw_net_footer_3col(uint16_t *fb, int ox, int oy, int w, int h,
+                                 const char *t0, const char *v0, uint32_t c0,
+                                 const char *t1, const char *v1, uint32_t c1,
+                                 const char *t2, const char *v2, uint32_t c2)
+{
+    const char *titles[3] = {t0, t1, t2};
+    const char *vals[3] = {v0, v1, v2};
+    const uint32_t cols[3] = {c0, c1, c2};
+    int ty = oy + h - 22;
+    int vy = oy + h - 3;
+    for (int i = 0; i < 3; ++i) {
+        int cx = ox + (w * (2 * i + 1)) / 6;
+        jetkvm_fd_text(fb, &ui_font_font_book16, cx, ty, titles[i], 0xb4b6b5U, 1, -1);
+        jetkvm_fd_text(fb, &ui_font_font_book16, cx, vy, vals[i], cols[i], 1, -1);
+    }
+}
+
+void jetkvm_screen_network_face_render(uint16_t *fb_rgb565,
+                                       const jetkvm_screen_mac_telemetry_t *t,
+                                       bool show_port_bar)
+{
+    if (fb_rgb565 == NULL || t == NULL) {
+        return;
+    }
+    const uint32_t bg = 0x07131aU, teal = 0x54f3ceU, sky = 0x63dbffU;
+    const uint32_t gold = 0xffcf63U, red = 0xff6b7aU, white = 0xf6f9fcU, muted = 0x8ea4b5U;
+    int ox = 12;
+    int oy = show_port_bar ? 40 : 12;
+    int w = 216;
+    int h = show_port_bar ? 192 : 216;
+
+    jetkvm_fd_clear(fb_rgb565, bg);
+    const jetkvm_network_telemetry_t *n = &t->net;
+    if (t->missing || !n->online) {
+        jetkvm_fd_icon(fb_rgb565, JETKVM_FD_ICON_OFFLINE, 102.0f, (float)(oy + h / 2 - 40), 36.0f, red, 2.3f);
+        jetkvm_fd_text(fb_rgb565, &ui_font_font_bold20, 120, oy + h / 2 + 16, "Home Network", white, 1, 0);
+        jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, 120, oy + h / 2 + 40, "Offline / No telemetry", red, 1, 0);
+        return;
+    }
+
+    uint32_t st_col = n->degraded ? gold : teal;
+    jetkvm_fd_icon(fb_rgb565, JETKVM_FD_ICON_ROUTER, (float)ox, (float)(oy + 2), 18.0f, st_col, 2.2f);
+    char fit[24];
+    jetkvm_fd_fit_text(&ui_font_font_book16, n->gateway[0] ? n->gateway : "Home Net", 0, w - 92, fit, sizeof(fit));
+    jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, ox + 24, oy + 17, fit, white, 0, 0);
+    jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, ox + w - 2, oy + 17,
+                   n->degraded ? "Degraded" : "Healthy", st_col, 2, 0);
+
+    if (t->layout == JETKVM_NET_FACE_BANDS) {
+        char buf[40];
+        (void)snprintf(buf, sizeof(buf), "%u", (unsigned)n->clients_total);
+        jetkvm_fd_text(fb_rgb565, &ui_font_display_bold34, ox + 2, oy + 62, buf, white, 0, -2);
+        jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, ox + 64, oy + 58, "Wi-Fi clients", muted, 0, 0);
+
+        const char *bnames[3] = {"2.4 GHz", "5 GHz", "6 GHz"};
+        const uint16_t bvals[3] = {n->clients_2g, n->clients_5g, n->clients_6g};
+        const uint32_t bcols[3] = {gold, sky, teal};
+        uint16_t bmax = 1U;
+        for (int i = 0; i < 3; ++i) {
+            if (bvals[i] > bmax) bmax = bvals[i];
+        }
+        for (int i = 0; i < 3; ++i) {
+            int ry = oy + 78 + i * 32;
+            jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, ox + 2, ry + 14, bnames[i], bcols[i], 0, 0);
+            jetkvm_fd_meter(fb_rgb565, (float)(ox + 72), (float)(ry + 4), 104.0f, 10.0f,
+                            (int)((uint32_t)bvals[i] * 100U / bmax), bcols[i], 0x162b38U, 12, 2.0f);
+            (void)snprintf(buf, sizeof(buf), "%u", (unsigned)bvals[i]);
+            jetkvm_fd_text(fb_rgb565, &ui_font_font_bold20, ox + w - 2, ry + 15, buf, white, 2, 0);
+        }
+        (void)snprintf(buf, sizeof(buf), "APs %u/%u   Health %u%%",
+                       (unsigned)n->aps_online, (unsigned)n->aps_total, (unsigned)n->health_pct);
+        jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, ox + w / 2, oy + h - 4, buf, muted, 1, 0);
+        return;
+    }
+
+    char dstr[20], ustr[20], pstr[20];
+    (void)snprintf(dstr, sizeof(dstr), "%u.%u", (unsigned)(n->down_mbps_tenths / 10U), (unsigned)(n->down_mbps_tenths % 10U));
+    (void)snprintf(ustr, sizeof(ustr), "%u.%u", (unsigned)(n->up_mbps_tenths / 10U), (unsigned)(n->up_mbps_tenths % 10U));
+    jetkvm_fd_icon(fb_rgb565, JETKVM_FD_ICON_DOWN, (float)ox, (float)(oy + 32), 18.0f, teal, 2.4f);
+    jetkvm_fd_text(fb_rgb565, &ui_font_font_bold30, ox + 22, oy + 52, dstr, teal, 0, -1);
+    jetkvm_fd_icon(fb_rgb565, JETKVM_FD_ICON_UP, (float)(ox + 114), (float)(oy + 32), 18.0f, sky, 2.4f);
+    jetkvm_fd_text(fb_rgb565, &ui_font_font_bold30, ox + 136, oy + 52, ustr, sky, 0, -1);
+    jetkvm_fd_text(fb_rgb565, &ui_font_font_book16, ox + w - 2, oy + 68, "Mbps", muted, 2, 0);
+
+    int gy = oy + 76;
+    int gh = h >= 210 ? 56 : 44;
+    if (n->hist_count > 1U) {
+        float hd[JETKVM_MAC_HIST_LEN], hu[JETKVM_MAC_HIST_LEN];
+        int cnt = n->hist_count > JETKVM_MAC_HIST_LEN ? JETKVM_MAC_HIST_LEN : (int)n->hist_count;
+        float mx = 100.0f;
+        for (int i = 0; i < cnt; ++i) {
+            if ((float)n->hist_down_tenths[i] > mx) mx = (float)n->hist_down_tenths[i];
+            if ((float)n->hist_up_tenths[i] > mx) mx = (float)n->hist_up_tenths[i];
+        }
+        for (int i = 0; i < cnt; ++i) {
+            hd[i] = (float)n->hist_down_tenths[i] / mx;
+            hu[i] = (float)n->hist_up_tenths[i] / mx;
+        }
+        jetkvm_fd_trace(fb_rgb565, hd, cnt, (float)ox, (float)gy, (float)w, (float)gh, 1.0f, teal, 2.0f, true, false, true);
+        jetkvm_fd_trace(fb_rgb565, hu, cnt, (float)ox, (float)gy, (float)w, (float)gh, 1.0f, sky, 1.8f, false, false, false);
+    }
+
+    int fy = gy + gh + 10;
+    jetkvm_fd_line(fb_rgb565, (float)ox, (float)fy, (float)(ox + w), (float)fy, 1.0f, 0x1d3545U, 1.0f);
+    (void)snprintf(pstr, sizeof(pstr), "%u.%u ms", (unsigned)(n->latency_tenths / 10U), (unsigned)(n->latency_tenths % 10U));
+    char lstr[16], cstr[16];
+    (void)snprintf(lstr, sizeof(lstr), "%u.%02u%%", (unsigned)(n->loss_hundredths / 100U), (unsigned)(n->loss_hundredths % 100U));
+    (void)snprintf(cstr, sizeof(cstr), "%u / %uAP", (unsigned)n->clients_total, (unsigned)n->aps_online);
+    draw_net_footer_3col(fb_rgb565, ox, oy, w, h,
+                         "Ping", pstr, n->latency_tenths > 600U ? gold : white,
+                         "Loss", lstr, n->loss_hundredths > 100U ? red : teal,
+                         "Wi-Fi", cstr, sky);
+}

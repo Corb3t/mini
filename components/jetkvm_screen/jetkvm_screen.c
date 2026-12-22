@@ -1711,6 +1711,7 @@ static void screen_task(void *argument)
                              __ATOMIC_RELEASE);
             __atomic_store_n(&s_preview_active, false, __ATOMIC_RELEASE);
         }
+        int64_t t_refr0 = esp_timer_get_time();
         screen_apply_pending_redraw();
         jetkvm_screen_state_t state;
         if (xQueueReceive(s_state_queue, &state, 0) == pdTRUE) {
@@ -1724,6 +1725,9 @@ static void screen_task(void *argument)
         bool buttons_busy = !resetting && jetkvm_screen_buttons_poll(false);
         if (!resetting) ui_tick();
         next_delay_ms = lv_timer_handler();
+        int64_t t_refr1 = esp_timer_get_time();
+        jetkvm_screen_activity_finish_refr_pass(
+            t_refr1 > t_refr0 ? (uint32_t)(t_refr1 - t_refr0) : 0U);
         if (buttons_busy) {
             /* Debounce and hold progress need the loop at its shortest cadence. */
             next_delay_ms = SCREEN_LOOP_MIN_DELAY_MS;
@@ -1798,10 +1802,6 @@ static bool deck_fill_cjson(cJSON *obj, const jetkvm_screen_deck_snapshot_t *sna
     }
     if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_NETWORK) != 0U) {
         cJSON *s = cJSON_CreateString("network");
-        if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
-    }
-    if ((snap->family_mask & JETKVM_DECK_FAMILY_BIT_METICULOUS) != 0U) {
-        cJSON *s = cJSON_CreateString("meticulous");
         if (s == NULL || !cJSON_AddItemToArray(fams, s)) { cJSON_Delete(s); return false; }
     }
     return cJSON_AddBoolToObject(opts, "autoSwitch", snap->auto_switch) != NULL &&
