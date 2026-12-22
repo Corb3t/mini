@@ -160,3 +160,66 @@ Corbet granted a one-time exception to the earlier fail rule so clean `0.5.26-ke
 4. **30-Minute Viewer Soak:** If `3` valid walks pass, turn Tailscale on and confirm `Running`. Then hold one browser viewer open for `30` minutes (`1,800 s`) with Desk Hub posting normally. Log at `1 Hz`: encoder fps, browser fps, `accessUnitsNoSlot`, `rtpRetransmits`, Wi-Fi signal (`rssiDbm`), Wi-Fi disconnects and their reason (plus viewer CPU % and browser/element frame drop counters). Report whether fps drops line up with frames dropped for lack of a send slot (`accessUnitsNoSlot`).
 5. **Pull Request Gate:** Open the unmerged pull request from `prune/keep-face-buffer` into `main` in `Corb3t/mini` only if `3` valid walks pass and the `30`-minute soak has no unexplained gap over `5` seconds.
 6. **Password Restore Gate:** When testing ends for any reason, ask Corbet to turn the password back on in `http://192.168.1.111/` and wait. Verify `GET /device` returns `HTTP 401`, and report the image on `mac-mini-kvm` and the Tailscale state.
+
+### Locked Retest Results (Clean `0.5.26-keepbuf`, `5ghz` Pinned)
+
+> **Band comparability note:** Earlier runs in Parts 2 and 3 ran with `wifiBand = "auto"`, and the failed clean walk above ran on `2.4 GHz` channel `1` (`-68..-71` dBm). For the locked retest below, Corbet approved pinning `mac-mini-kvm` to `5ghz` (channel `100`, `11ac`, `-65..-69` dBm). Frame-rate results from before and after the `5ghz` band change are not directly comparable.
+
+#### 1. `CHECK NOW` (`10 / 10` Fresh Browser Loads Within `10 s`)
+
+- **First check (on `auto`, channel `100`, `-65` dBm, `disconnects: 9 -> 9`):** `10 / 10` PASS, mean `727.3` ms, spread `198.4` ms (`min 682.6` ms, `max 881.0` ms), raw `[881.0, 746.3, 709.9, 687.0, 711.6, 682.6, 697.1, 703.1, 727.9, 726.6]` ms.
+- **Pre-pin confirmation (on `auto`, channel `100`, `-65` dBm, `disconnects: 9 -> 9`):** `10 / 10` PASS, mean `890.1` ms, spread `1,416.2` ms (`min 699.1` ms, `max 2,115.3` ms), raw `[727.5, 755.0, 739.0, 708.5, 714.3, 704.3, 2115.3, 852.8, 885.6, 699.1]` ms.
+
+#### 2. `setWifiBand("5ghz")` Pin on `mac-mini-kvm`
+
+- `band = "5ghz"`, `channel = 100` (`11ac`), `signal = -65` dBm (`>= -70` dBm threshold), `IP = 192.168.1.111`, `apply_failed = false`, `applying = false`, `connected = true`, `disconnectsAfterPin = 10` (`1` expected reassociation during band switch).
+
+#### 3. 10-Minute Idle Wi-Fi Preflight (`600 s`, No Test Running)
+
+- **Result:** **`PASS`** (`600 / 600` 1 Hz polls, `0` poll errors, **`0` disconnects**, `disconnects: 10 -> 10`).
+- **Link:** `band = "5ghz"`, `channel = 100` (`5 GHz`), `rssiDbm = -65` dBm (`mean -65`, `min -65`, `max -65`, `spread 0`).
+
+#### 4. Three Valid `tools/combined_load --list=short` Walks on Clean `0.5.26-keepbuf` (`363fe02e...`)
+
+| Attempt | Verdict | Duration (s) | Wi-Fi Disconnects | Channel / RSSI | Median Upload (KiB/s) | Usability / Slowest Change |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | **VALID PASS (1/3)** | `217.1` | `10 -> 10` (`0`) | `100` / `-65` dBm | `1,986` | `1` upload-rate glitch (`3 s` at `0:35`), slowest `mqtt on 11.4 s` |
+| 2 | **VALID PASS (2/3)** | `225.9` | `10 -> 10` (`0`) | `100` / `-65` dBm | `2,046` | `no glitch`, slowest `upload off 13.9 s` |
+| 3 | **VALID PASS (3/3)** | `218.5` | `10 -> 10` (`0`) | `100` / `-65` dBm | `2,044` | `no glitch`, slowest `mqtt on 11.5 s` |
+
+- **Invalid runs:** `0`. **Build failures:** `0`. **Per-task memory note:** Clean `0.5.26-keepbuf` has no per-task heap ownership counts (`CONFIG_JETKVM_MEMORY_OWNERS` off); per-task FreeRTOS runtime/CPU and pool watermarks were checked on the earlier instrumented `0.5.26-keepbuf-rt` runs in Part 2 above.
+- Tailscale was re-enabled after Attempt 3 and confirmed `Running` (`100.123.147.117`).
+
+#### 5. 30-Minute (`1,800 s`, `1 Hz`) Browser Viewer Soak on Clean `0.5.26-keepbuf` (Tailscale ON, Desk Hub Posting Normally)
+
+- **Desk Hub activity:** `jetkvm-desk-hub` token `lastUsedAt` advanced from `2026-12-22T04:35:22Z` to `2026-12-22T05:16:32Z` (active throughout).
+- **Stream stability:** `1920x1080` @ `30` fps nominal, `maxNoDecodeGapSec = 1.094 s` (no gap over `5 s`), `freezeCountDelta = 0`, `freezeDurationDeltaSec = 0.0 s`, **`wifiDisconnectsDelta = 0`**, `wifiLinkRefreshFailuresDelta = 0`, `psramMinimum = 4,308,856` B, `internalDmaHeapMinimum = 87,543` B.
+
+| Metric (`n = 1,800` 1 Hz samples) | Mean | Spread | Min | p5 | Median | p95 | Max | Samples `< 29.5` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Encoder FPS (`1 s`) | `29.983` | `3.167` | `27.833` | `29.175` | `30.000` | `30.663` | `31.000` | `123` |
+| Encoder FPS (`10 s` rolling) | `29.984` | `0.409` | `29.688` | `29.894` | `29.997` | `30.022` | `30.097` | **`0`** |
+| Encoder FPS (`60 s` rolling) | `29.984` | `0.098` | `29.918` | `29.949` | `29.984` | `30.002` | `30.016` | **`0`** |
+| Browser decoded FPS (`1 s`) | `29.984` | `4.241` | `27.829` | `29.867` | `29.999` | `30.113` | `32.070` | `31` |
+| WebRTC reported FPS (`1 s`) | `29.983` | `4.000` | `28.000` | `30.000` | `30.000` | `30.000` | `32.000` | `31` |
+| Browser decoded FPS (`10 s` rolling) | `29.984` | `0.505` | `29.690` | `29.895` | `29.999` | `30.011` | `30.195` | **`0`** |
+| Browser decoded FPS (`60 s` rolling) | `29.984` | `0.103` | `29.930` | `29.949` | `29.984` | `30.001` | `30.033` | **`0`** |
+| Wi-Fi signal (`rssiDbm`) | `-67.329` | `4` | `-69` | `-69` | `-69` | `-65` | `-65` | n/a |
+| Viewer CPU (`%`, headless Chromium) | `33.588` | `55.78` | `0.0` | `18.0` | `35.11` | `43.22` | `55.78` | n/a |
+
+- **5-minute segment means (no drift over 30 minutes):**
+  - `0-5m`: encoder `29.980` / browser `29.981` fps (RSSI `-65.0`, CPU `34.0%`)
+  - `5-10m`: encoder `29.990` / browser `29.990` fps (RSSI `-65.0`, CPU `34.0%`)
+  - `10-15m`: encoder `29.986` / browser `29.987` fps (RSSI `-67.3`, CPU `34.4%`)
+  - `15-20m`: encoder `29.986` / browser `29.987` fps (RSSI `-69.0`, CPU `34.4%`)
+  - `20-25m`: encoder `29.980` / browser `29.980` fps (RSSI `-68.9`, CPU `32.5%`)
+  - `25-30m`: encoder `29.976` / browser `29.977` fps (RSSI `-68.9`, CPU `32.3%`)
+- **Frame-drop accounting and `accessUnitsNoSlot` alignment (measured facts):**
+  - Nominal `30` fps frames over `1,800.047 s`: `54,001`.
+  - Mini hardware encoder output (`encodedFramesDelta`): `53,971` (deficit of **`30`** frames).
+  - Mini `accessUnitsNoSlot` delta: **`30`** frames across `29` distinct seconds (`accessUnitsStalled = 0`, `accessUnitsOversize = 0`, `accessUnitsSent = 53,971`, `miniEncoderToRtpGap = 0`).
+  - Wi-Fi / RTP transport: `packetsLost = 0`, `nackCount = 140`, `rtpRetransmits = 250` (every lost packet was recovered by NACK/RTX), `pliCount = 0`.
+  - Browser WebRTC decoder: `framesReceived = 53,972`, `framesDecoded = 53,972`, `webrtcFramesDropped = 0`.
+  - Browser `<video>` compositor: `videoElemTotalFrames = 53,970`, `videoElemDroppedFrames = 65` (`0.12%`).
+  - **Alignment with `accessUnitsNoSlot`:** Yes. `28` of the `29` seconds with `delta(accessUnitsNoSlot) > 0` lined up directly with a `1`-second browser decoded FPS dip below `29.5` (`28` of `31` browser `< 29.5` seconds occurred in the same or immediately following second as an `accessUnitsNoSlot` drop), and `29` of `29` lined up with an encoder FPS dip. The `30` missing stream frames (`~1`/min) were dropped on the Mini for lack of a send slot before RTP send, while WebRTC transport/decoder dropped `0` frames.
+- **Band retention:** Because `0` Wi-Fi disconnects occurred across the 10-minute preflight, 3 valid walks, and 30-minute soak, `mac-mini-kvm` was left pinned on `5ghz`.
