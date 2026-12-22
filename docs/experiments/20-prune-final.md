@@ -128,3 +128,35 @@ Do not tune after seeing data. If any condition fails, restore `fix/signaling-so
   - `minFreePsram` difference (`-288,344` B mean) is well inside the resting arm's own run-to-run spread (`1,040,668` B, driven by Resting Run 1 at `5,319,268` B vs Runs 2 and 3 at `4,304,340` and `4,278,600` B).
 - **Inferences:**
   - Keeping `s_mac_face_pixels` and `s_port_bar_pixels` in the LVGL pool preserves all of the flash, `controlArena`, and maintenance benefits of Meticulous removal, `s_ring` compaction, and shadow-buffer removal without reintroducing the strip-painting latency or repaint regressions seen in Report 19.
+
+---
+
+## Clean Resting Image Verification, Failed Walk Record, and Locked Retest Rule
+
+### Failed Clean-Image Walk Record (Never Counted as a Pass)
+
+- **Image tested:** Clean `0.5.26-keepbuf` (`prune/keep-face-buffer` @ `046c95e`, `CONFIG_JETKVM_STATS_RUNTIME` off, `6,110,032` B, SHA-256 `363fe02e8ad50fd586977d39e6c960ea74e8a4cc47d3a8db8f424f038e217234`) on `mac-mini-kvm` (`http://192.168.1.111`).
+- **Outcome:** **FAIL** (`tools/combined_load --list=short`, never counted as a pass). Failed during the first state change (`https on`) with `statsResponsesPerSecond is 0 for more than 2 s` at `0:03` and `https on failed: page.goto: Timeout 30000ms exceeded` navigating to `http://192.168.1.111/`.
+- **Corrected timeline from `recording.jsonl`:**
+  - Row `1` (`dt = 0.0 s`): Mini answered stats (`wifi.connects = 3`, `wifi.disconnects = 2`, `lastDisconnectReason = 34`, `rssiDbm = -68`, channel `1`, `20 MHz`, `11ax`).
+  - Rows `2` to `14` (`dt = 1.0..13.0 s`, `13` consecutive 1-second polls): `device: null`, an outage of about `14` seconds (not `30` seconds).
+  - Rows `15` to `31` (`dt = 14.0..30.0 s`, plus Row `33` at `31.0 s`): stats resumed at `dt = 14.0 s` with `wifi.connects = 4`, `wifi.disconnects = 3`, `lastDisconnectReason = 34` (`WIFI_REASON_DISASSOC_LOW_ACK`), `rssiDbm = -68` shifting to `-71` at `dt = 25.0 s`. The Mini answered `/webrtc/stats?bitrate=1` every second for the remaining `16` seconds and answered `/webrtc/stats?details=1` in `43 ms` at `dt = 31.1 s` (`uptimeSeconds = 373`, no reboot, `floorsOk = true`, `lvglArenaMinimum = 24,400` B, `lvglAllocationFailures = 0`, `controlArenaMinimum = 980,748` B).
+  - Throughout those last `16` seconds, the original `page.goto("http://192.168.1.111/", { waitUntil: "domcontentloaded" })` stayed stuck until its `30` second timeout (`30.126 s`). The cause of that stuck page load after stats recovered is **unproven**.
+
+### Per-Task Memory Instrumentation Note
+
+Clean `0.5.26-keepbuf` (`363fe02e...`) is built without `CONFIG_JETKVM_MEMORY_OWNERS` and without `CONFIG_JETKVM_STATS_RUNTIME`, so `combined_load` reports no per-task heap ownership counts (`MEMORY: the Mini gave no memory counts per task: its image is without CONFIG_JETKVM_MEMORY_OWNERS`). Per-task FreeRTOS runtime/CPU load and instrumented pool watermarks (`lvglArenaMinimum`, `controlArenaMinimum`, `minFreePsram`, `lvglAllocationFailures`) were verified in the earlier instrumented `0.5.26-keepbuf-rt` runs in Part 2 above (`CONFIG_JETKVM_MEMORY_OWNERS` was also off on `0.5.26-keepbuf-rt`, while per-task stack watermarks are reported on both images via `/webrtc/stats?details=1` and `MEMORY_OWNERS=1` per-task heap checks ran in earlier Phase 1 to 3 builds such as `docs/experiments/baseline.md`).
+
+### One-Time Exception and Locked Retest Rule (Written Before Running Anything)
+
+Corbet granted a one-time exception to the earlier fail rule so clean `0.5.26-keepbuf` can be retested under the following locked protocol (the failed run above remains recorded as a failure and is never counted as a pass):
+
+1. **Check Now:** With the Wi-Fi link up, load `http://192.168.1.111/` in a fresh browser `10` times. Every load must finish within `10` seconds. If any load fails with no Wi-Fi disconnect, stop and report.
+2. **Preflight:** Ask Corbet whether he has changed the Wi-Fi band. Then watch the link for `10` minutes (`600 s`) with no test running, recording configured band, active channel, signal (`rssiDbm`), and disconnect count. Any disconnect stops testing immediately.
+3. **Walk:** Run `tools/combined_load --list=short` on clean `0.5.26-keepbuf` until there are `3` valid passing runs.
+   - A run is **invalid** only if `wifi.disconnects` rose and the failed step started before the link came back. Immediately after any such drop, open `http://192.168.1.111/` in a fresh browser as soon as stats answer again. If that fresh load takes more than `10` seconds with the link still up, count the run as a **build failure**.
+   - Any other failure is also a **build failure**. On a build failure, verify full SHA-256 `03fec0d845100bd57d4acedde07cf1559c9e3f60e39bdeaa548a2534da5c676d` and flash pre-approved `0.5.26-sigfix` (`fix/signaling-socket-contention`) to `mac-mini-kvm`.
+   - After `2` invalid runs, stop, leave `0.5.26-keepbuf` on `mac-mini-kvm`, and tell Corbet to fix the Wi-Fi.
+4. **30-Minute Viewer Soak:** If `3` valid walks pass, turn Tailscale on and confirm `Running`. Then hold one browser viewer open for `30` minutes (`1,800 s`) with Desk Hub posting normally. Log at `1 Hz`: encoder fps, browser fps, `accessUnitsNoSlot`, `rtpRetransmits`, Wi-Fi signal (`rssiDbm`), Wi-Fi disconnects and their reason (plus viewer CPU % and browser/element frame drop counters). Report whether fps drops line up with frames dropped for lack of a send slot (`accessUnitsNoSlot`).
+5. **Pull Request Gate:** Open the unmerged pull request from `prune/keep-face-buffer` into `main` in `Corb3t/mini` only if `3` valid walks pass and the `30`-minute soak has no unexplained gap over `5` seconds.
+6. **Password Restore Gate:** When testing ends for any reason, ask Corbet to turn the password back on in `http://192.168.1.111/` and wait. Verify `GET /device` returns `HTTP 401`, and report the image on `mac-mini-kvm` and the Tailscale state.
