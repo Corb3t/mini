@@ -3,7 +3,7 @@
 Drafts only. Neither draft has been posted to `jetkvm/mini` or `jetkvm/os-services`.
 
 Verification references:
-- Draft 1 stock display behavior checked against `jetkvm/mini` commit `8341fc9` (`components/jetkvm_screen/README.md`, `jetkvm_screen.c`, `ui/screens.h`). Desk Card widget LVGL pool cost measured on `prune/display-memory` (`LVGL 9.3.0` 64-bit host TLSF probe: `36` LVGL widgets = `8,928` B live / `7,808` B peak delta, plus `192` B static PSRAM `s_desk_card` and `124` B static pointer handles = `9,244` B upper bound, `0` B image buffer).
+- Draft 1 stock display behavior checked against `jetkvm/mini` commit `8341fc9` (`components/jetkvm_screen/README.md`, `jetkvm_screen.c`, `ui/screens.h`). Desk Card static symbol sizes (`192` B `s_desk_card` in static PSRAM, `124` B static widget handles) come from the 32-bit ESP32-P4 firmware build on `prune/display-memory`. The `36`-widget LVGL pool cost (`8,928` B live / `7,808` B peak delta, `9,244` B combined upper bound, `0` B image buffer) was measured in a 64-bit host build of LVGL 9.3.0, not on the Mini.
 - Draft 2 protocol facts checked against `jetkvm/os-services` `PROTOCOL.md` at commit `ab9a0e20423089d15fd58dda7f2f472ab07291bd` (`ab9a0e2`).
 
 ---
@@ -21,7 +21,7 @@ Proposed shape:
 - Method: `setDisplayCard`, requiring a `Control` token or a dedicated display permission (`View` is read-only and cannot write to the physical screen). Payload fields: `title` (short string), `value` (primary metric string), up to four `rows` (`label`, `value`), `severity` (`ok`, `info`, `warn`, `error`, mapped to theme colors on the Mini), and `ttlSec` (after which the card marks itself stale or returns to the default screen).
 - Rendering stays on the Mini. The client sends small structured values (typically under 512 bytes), never raw images or fonts.
 - Client cards carry a visible marker on the screen so they cannot pose as device messages.
-- Memory footprint is fixed and needs no image buffer. In local testing on an ESP32-P4 Wi-Fi Mini, the card uses 192 bytes of static PSRAM for the card struct, 124 bytes of static widget handles, and 8,928 bytes in the LVGL pool for the card view's 36 LVGL widgets (9,244 bytes total, measured on 64-bit LVGL 9.3.0 as an upper bound).
+- Memory footprint is fixed and needs no image buffer. In the 32-bit ESP32-P4 firmware build, the card uses 192 bytes of static PSRAM for the card struct and 124 bytes of static widget handles. In a 64-bit host build of LVGL 9.3.0 (not measured on the Mini, so an upper bound for 32-bit ESP32-P4), the card view's 36 LVGL widgets use 8,928 bytes in the LVGL pool (9,244 bytes combined upper bound).
 - On JetKVM hardware without a physical screen, the same RPC state can surface as a compact status card in the web UI so the interface stays consistent across models.
 
 This is intentionally narrow: one card, fixed field limits, no arbitrary layout language, and no background polling from the Mini.
