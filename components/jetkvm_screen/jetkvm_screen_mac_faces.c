@@ -13,17 +13,8 @@
 #define H 240
 #define BAR_H ((int)JETKVM_PORT_BAR_HEIGHT)
 
-static int s_clip_x0 = 0;
-static int s_clip_y0 = 0;
-static int s_clip_x1 = W;
-static int s_clip_y1 = H;
-static int s_fb_stride = W;
+static int s_clip_h = H;
 static bool s_trace_peak_mode = false;
-
-static inline uint16_t *fb_px_ptr(uint16_t *fb, int x, int y)
-{
-    return &fb[(y - s_clip_y0) * s_fb_stride + (x - s_clip_x0)];
-}
 
 #define COL_WHITE 0xf6f9fcU
 #define COL_MUTE  0xa1b1bfU
@@ -168,18 +159,17 @@ static inline uint16_t hex_rgb565(uint32_t hex)
 
 static inline void blend_px(uint16_t *fb, int x, int y, uint32_t hex, uint8_t alpha)
 {
-    if (x < s_clip_x0 || x >= s_clip_x1 || y < s_clip_y0 || y >= s_clip_y1 || alpha == 0U) {
+    if (x < 0 || x >= W || y < 0 || y >= s_clip_h || alpha == 0U) {
         return;
     }
     uint8_t sr = (uint8_t)((hex >> 16) & 0xFFU);
     uint8_t sg = (uint8_t)((hex >> 8) & 0xFFU);
     uint8_t sb = (uint8_t)(hex & 0xFFU);
-    uint16_t *dst_p = fb_px_ptr(fb, x, y);
     if (alpha >= 254U) {
-        *dst_p = pack_rgb565(sr, sg, sb);
+        fb[y * W + x] = pack_rgb565(sr, sg, sb);
         return;
     }
-    uint16_t dst = *dst_p;
+    uint16_t dst = fb[y * W + x];
     uint8_t dr = (uint8_t)(((dst >> 11) & 0x1FU) * 255U / 31U);
     uint8_t dg = (uint8_t)(((dst >> 5) & 0x3FU) * 255U / 63U);
     uint8_t db = (uint8_t)((dst & 0x1FU) * 255U / 31U);
@@ -188,18 +178,14 @@ static inline void blend_px(uint16_t *fb, int x, int y, uint32_t hex, uint8_t al
     uint8_t rr = (uint8_t)((sr * a + dr * inv + 127U) / 255U);
     uint8_t rg = (uint8_t)((sg * a + dg * inv + 127U) / 255U);
     uint8_t rb = (uint8_t)((sb * a + db * inv + 127U) / 255U);
-    *dst_p = pack_rgb565(rr, rg, rb);
+    fb[y * W + x] = pack_rgb565(rr, rg, rb);
 }
 
 static void clear_fb(uint16_t *fb, uint32_t hex)
 {
     uint16_t c = hex_rgb565(hex);
-    int span = s_clip_x1 - s_clip_x0;
-    for (int py = s_clip_y0; py < s_clip_y1; ++py) {
-        uint16_t *row = fb_px_ptr(fb, s_clip_x0, py);
-        for (int i = 0; i < span; ++i) {
-            row[i] = c;
-        }
+    for (int i = 0; i < W * H; ++i) {
+        fb[i] = c;
     }
 }
 
@@ -225,15 +211,15 @@ static void fill_rrect(uint16_t *fb, float x, float y, float w, float h,
             int iy0 = (int)roundf(y);
             int ix1 = (int)roundf(x_end);
             int iy1 = (int)roundf(y_end);
-            if (ix0 < s_clip_x0) ix0 = s_clip_x0;
-            if (iy0 < s_clip_y0) iy0 = s_clip_y0;
-            if (ix1 > s_clip_x1) ix1 = s_clip_x1;
-            if (iy1 > s_clip_y1) iy1 = s_clip_y1;
+            if (ix0 < 0) ix0 = 0;
+            if (iy0 < 0) iy0 = 0;
+            if (ix1 > W) ix1 = W;
+            if (iy1 > s_clip_h) iy1 = s_clip_h;
             uint16_t c565 = hex_rgb565(hex);
             for (int py = iy0; py < iy1; ++py) {
-                uint16_t *row = fb_px_ptr(fb, ix0, py);
+                uint16_t *row = &fb[py * W];
                 for (int px = ix0; px < ix1; ++px) {
-                    row[px - ix0] = c565;
+                    row[px] = c565;
                 }
             }
             return;
@@ -243,13 +229,10 @@ static void fill_rrect(uint16_t *fb, float x, float y, float w, float h,
     int y0 = (int)floorf(y) - 1;
     int x1 = (int)ceilf(x + w) + 1;
     int y1 = (int)ceilf(y + h) + 1;
-    if (x0 < s_clip_x0) x0 = s_clip_x0;
-    if (y0 < s_clip_y0) y0 = s_clip_y0;
-    if (x1 >= s_clip_x1) x1 = s_clip_x1 - 1;
-    if (y1 >= s_clip_y1) y1 = s_clip_y1 - 1;
-    if (x0 > x1 || y0 > y1) {
-        return;
-    }
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= W) x1 = W - 1;
+    if (y1 >= s_clip_h) y1 = s_clip_h - 1;
     float cx = x + w * 0.5f;
     float cy = y + h * 0.5f;
     float bx = w * 0.5f - rx;
@@ -762,33 +745,26 @@ static void draw_pulse_mark(uint16_t *fb, float x, float y, float sz, uint32_t c
     draw_line_aa(fb, x + 17.0f * s, y + 12.0f * s, x + 23.0f * s, y + 12.0f * s, sw, col, 1.0f);
 }
 
-static void port_bar_render_in_clip(uint16_t *fb_rgb565, int fb_height,
-                                    int8_t hdmi_state, int8_t usb_state,
-                                    int16_t sessions, uint8_t link_issue)
+void jetkvm_screen_port_bar_render(uint16_t *fb_rgb565, int fb_height,
+                                   int8_t hdmi_state, int8_t usb_state,
+                                   int16_t sessions, uint8_t link_issue)
 {
     if (fb_rgb565 == NULL || fb_height < BAR_H) {
         return;
     }
-    int prev_y1 = s_clip_y1;
-    if (s_clip_y1 > fb_height) {
-        s_clip_y1 = fb_height;
-    }
+    int prev_h = s_clip_h;
+    s_clip_h = fb_height;
     uint16_t bg = hex_rgb565(COL_BAR_BG);
     uint16_t rule = hex_rgb565(COL_BAR_RULE);
-    int y0 = s_clip_y0 > 0 ? s_clip_y0 : 0;
-    int y1 = (BAR_H - 1) < s_clip_y1 ? (BAR_H - 1) : s_clip_y1;
-    int span = s_clip_x1 - s_clip_x0;
-    for (int y = y0; y < y1; ++y) {
-        uint16_t *row = fb_px_ptr(fb_rgb565, s_clip_x0, y);
-        for (int i = 0; i < span; ++i) {
-            row[i] = bg;
+    for (int y = 0; y < BAR_H - 1; ++y) {
+        uint16_t *row = fb_rgb565 + y * W;
+        for (int x = 0; x < W; ++x) {
+            row[x] = bg;
         }
     }
-    if ((BAR_H - 1) >= s_clip_y0 && (BAR_H - 1) < s_clip_y1) {
-        uint16_t *rule_row = fb_px_ptr(fb_rgb565, s_clip_x0, BAR_H - 1);
-        for (int i = 0; i < span; ++i) {
-            rule_row[i] = rule;
-        }
+    uint16_t *rule_row = fb_rgb565 + (BAR_H - 1) * W;
+    for (int x = 0; x < W; ++x) {
+        rule_row[x] = rule;
     }
 
     char sess_buf[12];
@@ -844,24 +820,7 @@ static void port_bar_render_in_clip(uint16_t *fb_rgb565, int fb_height,
         x += grp_gap;
         draw_wifioff_glyph(fb_rgb565, (float)x, icon_y, (float)issue_sz, COL_BAR_UNK);
     }
-    s_clip_y1 = prev_y1;
-}
-
-void jetkvm_screen_port_bar_render(uint16_t *fb_rgb565, int fb_height,
-                                   int8_t hdmi_state, int8_t usb_state,
-                                   int16_t sessions, uint8_t link_issue)
-{
-    if (fb_rgb565 == NULL || fb_height < BAR_H) {
-        return;
-    }
-    s_clip_x0 = 0;
-    s_clip_y0 = 0;
-    s_clip_x1 = W;
-    s_clip_y1 = fb_height;
-    s_fb_stride = W;
-    port_bar_render_in_clip(fb_rgb565, fb_height, hdmi_state, usb_state,
-                            sessions, link_issue);
-    s_clip_y1 = H;
+    s_clip_h = prev_h;
 }
 
 static void render_missing(uint16_t *fb, uint32_t bg, uint32_t fg, uint8_t link_issue)
@@ -1698,10 +1657,10 @@ void jetkvm_fd_vgrad(uint16_t *fb, int x, int y, int w, int h,
     if (fb == NULL || w <= 0 || h <= 0) {
         return;
     }
-    int x0 = x < s_clip_x0 ? s_clip_x0 : x;
-    int y0 = y < s_clip_y0 ? s_clip_y0 : y;
-    int x1 = x + w > s_clip_x1 ? s_clip_x1 : x + w;
-    int y1 = y + h > s_clip_y1 ? s_clip_y1 : y + h;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > W ? W : x + w;
+    int y1 = y + h > s_clip_h ? s_clip_h : y + h;
     int r0 = (int)((top_hex >> 16) & 0xFFU), g0 = (int)((top_hex >> 8) & 0xFFU), b0 = (int)(top_hex & 0xFFU);
     int r1 = (int)((bot_hex >> 16) & 0xFFU), g1 = (int)((bot_hex >> 8) & 0xFFU), b1 = (int)(bot_hex & 0xFFU);
     int denom = h > 1 ? (h - 1) : 1;
@@ -1711,9 +1670,9 @@ void jetkvm_fd_vgrad(uint16_t *fb, int x, int y, int w, int h,
         uint8_t g = (uint8_t)(g0 + (g1 - g0) * dy / denom);
         uint8_t b = (uint8_t)(b0 + (b1 - b0) * dy / denom);
         uint16_t px = pack_rgb565(r, g, b);
-        uint16_t *row = fb_px_ptr(fb, x0, py);
+        uint16_t *row = fb + py * W;
         for (int px_x = x0; px_x < x1; ++px_x) {
-            row[px_x - x0] = px;
+            row[px_x] = px;
         }
     }
 }
@@ -1745,28 +1704,26 @@ void jetkvm_fd_grid(uint16_t *fb, int x, int y, int w, int h, int step,
         return;
     }
     uint8_t a = (uint8_t)(clampf_v(opa, 0.0f, 1.0f) * 255.0f + 0.5f);
-    int x1 = x + w > s_clip_x1 ? s_clip_x1 : x + w;
-    int y1 = y + h > s_clip_y1 ? s_clip_y1 : y + h;
+    int x1 = x + w > W ? W : x + w;
+    int y1 = y + h > s_clip_h ? s_clip_h : y + h;
     if (dotted) {
         for (int py = y; py < y1; py += step) {
-            if (py < s_clip_y0) continue;
+            if (py < 0) continue;
             for (int px = x; px < x1; px += step) {
-                if (px >= s_clip_x0) blend_px(fb, px, py, hex, a);
+                if (px >= 0) blend_px(fb, px, py, hex, a);
             }
         }
         return;
     }
-    int py_start = y < s_clip_y0 ? s_clip_y0 : y;
     for (int px = x; px < x1; px += step) {
-        if (px < s_clip_x0) continue;
-        for (int py = py_start; py < y1; ++py) {
+        if (px < 0) continue;
+        for (int py = y < 0 ? 0 : y; py < y1; ++py) {
             blend_px(fb, px, py, hex, a);
         }
     }
-    int px_start = x < s_clip_x0 ? s_clip_x0 : x;
     for (int py = y; py < y1; py += step) {
-        if (py < s_clip_y0) continue;
-        for (int px = px_start; px < x1; ++px) {
+        if (py < 0) continue;
+        for (int px = x < 0 ? 0 : x; px < x1; ++px) {
             blend_px(fb, px, py, hex, a);
         }
     }
@@ -1785,14 +1742,15 @@ void jetkvm_fd_blit_i8_rgb565(uint16_t *fb, int dx, int dy, int dw, int dh,
     rad2 *= rad2;
     for (int y = 0; y < dh; ++y) {
         int py = dy + y;
-        if (py < s_clip_y0 || py >= s_clip_y1) continue;
+        if (py < 0 || py >= s_clip_h) continue;
         int sy_fp = (y * (sh - 1) * 256) / (dh > 1 ? (dh - 1) : 1);
         int sy0 = sy_fp >> 8;
         int sy1 = sy0 + 1 < sh ? sy0 + 1 : sy0;
         int fy = sy_fp & 255;
+        uint16_t *row = fb + py * W;
         for (int x = 0; x < dw; ++x) {
             int px_x = dx + x;
-            if (px_x < s_clip_x0 || px_x >= s_clip_x1) continue;
+            if (px_x < 0 || px_x >= W) continue;
             if (circular) {
                 float ddx = (float)px_x + 0.5f - cx;
                 float ddy = (float)py + 0.5f - cy;
@@ -1819,7 +1777,7 @@ void jetkvm_fd_blit_i8_rgb565(uint16_t *fb, int dx, int dy, int dw, int dh,
                                      ((c01 >> 5) & 63) * w01 + ((c11 >> 5) & 63) * w11) >> 16);
             unsigned b = (unsigned)(((c00 & 31) * w00 + (c10 & 31) * w10 +
                                      (c01 & 31) * w01 + (c11 & 31) * w11) >> 16);
-            *fb_px_ptr(fb, px_x, py) = (uint16_t)((r << 11) | (g << 5) | b);
+            row[px_x] = (uint16_t)((r << 11) | (g << 5) | b);
         }
     }
 }
@@ -1829,30 +1787,26 @@ void jetkvm_fd_apply_contrast(uint16_t *fb, int y_start, uint8_t contrast_mode)
     if (fb == NULL || contrast_mode == 0U || y_start < 0 || y_start >= H) {
         return;
     }
-    int y0 = y_start > s_clip_y0 ? y_start : s_clip_y0;
-    int y1 = s_clip_y1;
-    int span = s_clip_x1 - s_clip_x0;
-    for (int py = y0; py < y1; ++py) {
-        uint16_t *row = fb_px_ptr(fb, s_clip_x0, py);
-        for (int i = 0; i < span; ++i) {
-            uint16_t px = row[i];
-            unsigned r = (px >> 11U) & 0x1FU;
-            unsigned g = (px >> 5U) & 0x3FU;
-            unsigned b = px & 0x1FU;
-            if (contrast_mode == 1U) {
-                r = r < 6U ? (r >> 1U) : (r + ((r * 7U) >> 5U));
-                g = g < 12U ? (g >> 1U) : (g + ((g * 7U) >> 5U));
-                b = b < 6U ? (b >> 1U) : (b + ((b * 7U) >> 5U));
-                if (r > 31U) r = 31U;
-                if (g > 63U) g = 63U;
-                if (b > 31U) b = 31U;
-            } else if (contrast_mode == 2U) {
-                r = (r * 5U) >> 3U;
-                g = (g * 4U) >> 3U;
-                b = (b * 3U) >> 3U;
-            }
-            row[i] = (uint16_t)((r << 11U) | (g << 5U) | b);
+    int start_px = y_start * W;
+    int total_px = (H - y_start) * W;
+    for (int i = 0; i < total_px; ++i) {
+        uint16_t px = fb[start_px + i];
+        unsigned r = (px >> 11U) & 0x1FU;
+        unsigned g = (px >> 5U) & 0x3FU;
+        unsigned b = px & 0x1FU;
+        if (contrast_mode == 1U) {
+            r = r < 6U ? (r >> 1U) : (r + ((r * 7U) >> 5U));
+            g = g < 12U ? (g >> 1U) : (g + ((g * 7U) >> 5U));
+            b = b < 6U ? (b >> 1U) : (b + ((b * 7U) >> 5U));
+            if (r > 31U) r = 31U;
+            if (g > 63U) g = 63U;
+            if (b > 31U) b = 31U;
+        } else if (contrast_mode == 2U) {
+            r = (r * 5U) >> 3U;
+            g = (g * 4U) >> 3U;
+            b = (b * 3U) >> 3U;
         }
+        fb[start_px + i] = (uint16_t)((r << 11U) | (g << 5U) | b);
     }
 }
 
@@ -1928,49 +1882,71 @@ static void render_minimal_top_bar(uint16_t *fb_rgb565,
     draw_dot_aa(fb_rgb565, (float)(W - 22 - st_w), 17.5f, 3.2f, dot_col);
 }
 
+static void apply_fb_contrast(uint16_t *fb_rgb565, int total_px, uint8_t mode)
+{
+    if (mode == 0U || fb_rgb565 == NULL) {
+        return;
+    }
+    for (int i = 0; i < total_px; ++i) {
+        uint16_t px = fb_rgb565[i];
+        unsigned r = (px >> 11U) & 0x1FU;
+        unsigned g = (px >> 5U) & 0x3FU;
+        unsigned b = px & 0x1FU;
+        if (mode == 1U) {
+            r = r < 6U ? (r >> 1U) : (r + ((r * 7U) >> 5U));
+            g = g < 12U ? (g >> 1U) : (g + ((g * 7U) >> 5U));
+            b = b < 6U ? (b >> 1U) : (b + ((b * 7U) >> 5U));
+            if (r > 31U) r = 31U;
+            if (g > 63U) g = 63U;
+            if (b > 31U) b = 31U;
+        } else if (mode == 2U) {
+            r = (r * 5U) >> 3U;
+            g = (g * 4U) >> 3U;
+            b = (b * 3U) >> 3U;
+        }
+        fb_rgb565[i] = (uint16_t)((r << 11U) | (g << 5U) | b);
+    }
+}
+
 static uint32_t port_state_col(int8_t st)
 {
     return st > 0 ? COL_BAR_OK : (st == 0 ? COL_BAR_NO : COL_BAR_UNK);
 }
 
-static void port_bar_render_styled_in_clip(uint16_t *fb_rgb565, int fb_height,
-                                           uint8_t style, int8_t hdmi_state,
-                                           int8_t usb_state, int16_t sessions,
-                                           uint8_t link_issue, uint8_t contrast_mode,
-                                           uint32_t age_sec)
+void jetkvm_screen_port_bar_render_styled(uint16_t *fb_rgb565, int fb_height,
+                                          uint8_t style, int8_t hdmi_state,
+                                          int8_t usb_state, int16_t sessions,
+                                          uint8_t link_issue, uint8_t contrast_mode,
+                                          uint32_t age_sec)
 {
     if (fb_rgb565 == NULL || fb_height < BAR_H) {
         return;
     }
     if (style == 0U) {
-        port_bar_render_in_clip(fb_rgb565, fb_height, hdmi_state, usb_state,
-                                sessions, link_issue);
+        jetkvm_screen_port_bar_render(fb_rgb565, fb_height, hdmi_state, usb_state,
+                                      sessions, link_issue);
         if (contrast_mode != 0U) {
+            int saved_h = s_clip_h;
+            s_clip_h = BAR_H;
             jetkvm_fd_apply_contrast(fb_rgb565, 0, contrast_mode);
+            s_clip_h = saved_h;
         }
         return;
     }
 
-    int prev_y1 = s_clip_y1;
-    if (s_clip_y1 > fb_height) {
-        s_clip_y1 = fb_height;
-    }
+    int prev_h = s_clip_h;
+    s_clip_h = fb_height;
     uint16_t bg = hex_rgb565(COL_BAR_BG);
     uint16_t rule = hex_rgb565(COL_BAR_RULE);
-    int y0 = s_clip_y0 > 0 ? s_clip_y0 : 0;
-    int y1 = (BAR_H - 1) < s_clip_y1 ? (BAR_H - 1) : s_clip_y1;
-    int span = s_clip_x1 - s_clip_x0;
-    for (int y = y0; y < y1; ++y) {
-        uint16_t *row = fb_px_ptr(fb_rgb565, s_clip_x0, y);
-        for (int i = 0; i < span; ++i) {
-            row[i] = bg;
+    for (int y = 0; y < BAR_H - 1; ++y) {
+        uint16_t *row = fb_rgb565 + y * W;
+        for (int x = 0; x < W; ++x) {
+            row[x] = bg;
         }
     }
-    if ((BAR_H - 1) >= s_clip_y0 && (BAR_H - 1) < s_clip_y1) {
-        uint16_t *rule_row = fb_px_ptr(fb_rgb565, s_clip_x0, BAR_H - 1);
-        for (int i = 0; i < span; ++i) {
-            rule_row[i] = rule;
-        }
+    uint16_t *rule_row = fb_rgb565 + (BAR_H - 1) * W;
+    for (int x = 0; x < W; ++x) {
+        rule_row[x] = rule;
     }
 
     uint32_t h_col = port_state_col(hdmi_state);
@@ -2065,67 +2041,19 @@ static void port_bar_render_styled_in_clip(uint16_t *fb_rgb565, int fb_height,
         draw_text_lv(fb_rgb565, &ui_font_font_book16, 229, 23, right_s, rc, 2, -1);
     }
     if (contrast_mode != 0U) {
+        s_clip_h = BAR_H;
         jetkvm_fd_apply_contrast(fb_rgb565, 0, contrast_mode);
     }
-    s_clip_y1 = prev_y1;
+    s_clip_h = prev_h;
 }
 
-void jetkvm_screen_port_bar_render_styled(uint16_t *fb_rgb565, int fb_height,
-                                          uint8_t style, int8_t hdmi_state,
-                                          int8_t usb_state, int16_t sessions,
-                                          uint8_t link_issue, uint8_t contrast_mode,
-                                          uint32_t age_sec)
+void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
+                                   const jetkvm_screen_mac_telemetry_t *t)
 {
-    if (fb_rgb565 == NULL || fb_height < BAR_H) {
+    if (fb_rgb565 == NULL || t == NULL) {
         return;
     }
-    s_clip_x0 = 0;
-    s_clip_y0 = 0;
-    s_clip_x1 = W;
-    s_clip_y1 = fb_height;
-    s_fb_stride = W;
-    port_bar_render_styled_in_clip(fb_rgb565, fb_height, style, hdmi_state,
-                                   usb_state, sessions, link_issue, contrast_mode,
-                                   age_sec);
-    s_clip_y1 = H;
-}
-
-void jetkvm_screen_port_bar_render_styled_strip(uint16_t *dst_rgb565, int dst_stride_px,
-                                                int clip_x0, int clip_y0,
-                                                int clip_x1, int clip_y1,
-                                                uint8_t style, int8_t hdmi_state,
-                                                int8_t usb_state, int16_t sessions,
-                                                uint8_t link_issue, uint8_t contrast_mode,
-                                                uint32_t age_sec)
-{
-    if (dst_rgb565 == NULL || dst_stride_px <= 0) {
-        return;
-    }
-    if (clip_x0 < 0) clip_x0 = 0;
-    if (clip_y0 < 0) clip_y0 = 0;
-    if (clip_x1 > W) clip_x1 = W;
-    if (clip_y1 > BAR_H) clip_y1 = BAR_H;
-    if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) {
-        return;
-    }
-    s_clip_x0 = clip_x0;
-    s_clip_y0 = clip_y0;
-    s_clip_x1 = clip_x1;
-    s_clip_y1 = clip_y1;
-    s_fb_stride = dst_stride_px;
-    port_bar_render_styled_in_clip(dst_rgb565, BAR_H, style, hdmi_state,
-                                   usb_state, sessions, link_issue, contrast_mode,
-                                   age_sec);
-    s_clip_x0 = 0;
-    s_clip_y0 = 0;
-    s_clip_x1 = W;
-    s_clip_y1 = H;
-    s_fb_stride = W;
-}
-
-static void mac_face_render_in_clip(uint16_t *fb_rgb565,
-                                    const jetkvm_screen_mac_telemetry_t *t)
-{
+    s_clip_h = H;
     s_trace_peak_mode = (t->trace_scale_mode == 1U);
 
     int8_t hdmi_s = t->port_status_set ? t->hdmi_state : -1;
@@ -2189,53 +2117,11 @@ static void mac_face_render_in_clip(uint16_t *fb_rgb565,
     s_trace_peak_mode = false;
 
     if (show_port_bar) {
-        port_bar_render_styled_in_clip(fb_rgb565, H, t->port_bar_style,
-                                       hdmi_s, usb_s, sess, issue,
-                                       t->contrast_mode, t->age_sec);
+        jetkvm_screen_port_bar_render_styled(fb_rgb565, H, t->port_bar_style,
+                                             hdmi_s, usb_s, sess, issue,
+                                             t->contrast_mode, t->age_sec);
     } else if (!used_modern_renderer) {
         render_minimal_top_bar(fb_rgb565, t, issue);
     }
-    jetkvm_fd_apply_contrast(fb_rgb565, 0, t->contrast_mode);
-}
-
-void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
-                                   const jetkvm_screen_mac_telemetry_t *t)
-{
-    if (fb_rgb565 == NULL || t == NULL) {
-        return;
-    }
-    s_clip_x0 = 0;
-    s_clip_y0 = 0;
-    s_clip_x1 = W;
-    s_clip_y1 = H;
-    s_fb_stride = W;
-    mac_face_render_in_clip(fb_rgb565, t);
-}
-
-void jetkvm_screen_mac_face_render_strip(uint16_t *dst_rgb565, int dst_stride_px,
-                                         int clip_x0, int clip_y0,
-                                         int clip_x1, int clip_y1,
-                                         const jetkvm_screen_mac_telemetry_t *t)
-{
-    if (dst_rgb565 == NULL || dst_stride_px <= 0 || t == NULL) {
-        return;
-    }
-    if (clip_x0 < 0) clip_x0 = 0;
-    if (clip_y0 < 0) clip_y0 = 0;
-    if (clip_x1 > W) clip_x1 = W;
-    if (clip_y1 > H) clip_y1 = H;
-    if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) {
-        return;
-    }
-    s_clip_x0 = clip_x0;
-    s_clip_y0 = clip_y0;
-    s_clip_x1 = clip_x1;
-    s_clip_y1 = clip_y1;
-    s_fb_stride = dst_stride_px;
-    mac_face_render_in_clip(dst_rgb565, t);
-    s_clip_x0 = 0;
-    s_clip_y0 = 0;
-    s_clip_x1 = W;
-    s_clip_y1 = H;
-    s_fb_stride = W;
+    apply_fb_contrast(fb_rgb565, W * H, t->contrast_mode);
 }

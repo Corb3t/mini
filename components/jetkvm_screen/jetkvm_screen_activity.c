@@ -117,33 +117,53 @@ static inline void desk_unlock(void)
 static EXT_RAM_BSS_ATTR jetkvm_screen_desk_card_t s_desk_card;
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_family_cards[JETKVM_FAMILY_CACHE_COUNT];
 static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_preview_snapshot;
-static EXT_RAM_BSS_ATTR jetkvm_screen_mac_telemetry_t s_mac_render_state;
 static uint64_t s_mac_last_rendered_hash;
+static uint16_t *s_mac_face_pixels;
+static uint16_t *s_port_bar_pixels;
 #else
 static inline void desk_lock(void) {}
 static inline void desk_unlock(void) {}
 static jetkvm_screen_desk_card_t s_desk_card;
 static jetkvm_screen_mac_telemetry_t s_family_cards[JETKVM_FAMILY_CACHE_COUNT];
 static jetkvm_screen_mac_telemetry_t s_preview_snapshot;
-static jetkvm_screen_mac_telemetry_t s_mac_render_state;
 static uint64_t s_mac_last_rendered_hash;
+static uint16_t s_mac_face_pixels[JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT];
+static uint16_t s_port_bar_pixels[JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT];
 #endif
-typedef struct {
-    uint8_t style;
-    int8_t hdmi;
-    int8_t usb;
-    int16_t sessions;
-    uint8_t issue;
-    uint8_t contrast;
-    uint32_t age_sec;
-    bool valid;
-} port_bar_draw_state_t;
-static port_bar_draw_state_t s_port_bar_state;
-static void on_mac_face_draw_main(lv_event_t *e);
-static void on_port_bar_draw_main(lv_event_t *e);
-
 static lv_obj_t *s_mac_face_img;
+static lv_image_dsc_t s_mac_face_dsc = {
+    .header = {
+        .magic = LV_IMAGE_HEADER_MAGIC,
+        .cf = LV_COLOR_FORMAT_RGB565,
+        .flags = 0,
+        .w = JETKVM_MAC_FACE_WIDTH,
+        .h = JETKVM_MAC_FACE_HEIGHT,
+        .stride = JETKVM_MAC_FACE_WIDTH * sizeof(uint16_t),
+    },
+    .data_size = JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT * sizeof(uint16_t),
+#ifdef ESP_PLATFORM
+    .data = NULL,
+#else
+    .data = (const uint8_t *)s_mac_face_pixels,
+#endif
+};
 static lv_obj_t *s_port_bar_img;
+static lv_image_dsc_t s_port_bar_dsc = {
+    .header = {
+        .magic = LV_IMAGE_HEADER_MAGIC,
+        .cf = LV_COLOR_FORMAT_RGB565,
+        .flags = 0,
+        .w = JETKVM_MAC_FACE_WIDTH,
+        .h = JETKVM_PORT_BAR_HEIGHT,
+        .stride = JETKVM_MAC_FACE_WIDTH * sizeof(uint16_t),
+    },
+    .data_size = JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT * sizeof(uint16_t),
+#ifdef ESP_PLATFORM
+    .data = NULL,
+#else
+    .data = (const uint8_t *)s_port_bar_pixels,
+#endif
+};
 static bool s_desk_has_card;
 static bool s_desk_dirty;
 static int64_t s_desk_updated_sec;
@@ -1159,25 +1179,43 @@ void jetkvm_screen_activity_init(void)
         }
     }
     if (objects.home_screen != NULL && s_mac_face_img == NULL) {
-        s_mac_face_img = lv_obj_create(objects.home_screen);
-        lv_obj_remove_style_all(s_mac_face_img);
-        lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_FLOATING);
-        lv_obj_remove_flag(s_mac_face_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(s_mac_face_img, 0, 0);
-        lv_obj_set_size(s_mac_face_img, JETKVM_MAC_FACE_WIDTH, JETKVM_MAC_FACE_HEIGHT);
-        lv_obj_add_event_cb(s_mac_face_img, on_mac_face_draw_main, LV_EVENT_DRAW_MAIN, NULL);
-        lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(s_mac_face_img);
+#ifdef ESP_PLATFORM
+        if (s_mac_face_pixels == NULL) {
+            s_mac_face_pixels = lv_malloc_zeroed(
+                JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT * sizeof(uint16_t));
+            s_mac_face_dsc.data = (const uint8_t *)s_mac_face_pixels;
+        }
+#endif
+        if (s_mac_face_dsc.data != NULL) {
+            s_mac_face_img = lv_image_create(objects.home_screen);
+            lv_obj_remove_style_all(s_mac_face_img);
+            lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_FLOATING);
+            lv_obj_remove_flag(s_mac_face_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_pos(s_mac_face_img, 0, 0);
+            lv_obj_set_size(s_mac_face_img, JETKVM_MAC_FACE_WIDTH, JETKVM_MAC_FACE_HEIGHT);
+            lv_image_set_src(s_mac_face_img, &s_mac_face_dsc);
+            lv_obj_add_flag(s_mac_face_img, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_mac_face_img);
+        }
     }
     if (objects.home_screen != NULL && s_port_bar_img == NULL) {
-        s_port_bar_img = lv_obj_create(objects.home_screen);
-        lv_obj_remove_style_all(s_port_bar_img);
-        lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_FLOATING);
-        lv_obj_remove_flag(s_port_bar_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(s_port_bar_img, 0, 0);
-        lv_obj_set_size(s_port_bar_img, JETKVM_MAC_FACE_WIDTH, JETKVM_PORT_BAR_HEIGHT);
-        lv_obj_add_event_cb(s_port_bar_img, on_port_bar_draw_main, LV_EVENT_DRAW_MAIN, NULL);
-        lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_HIDDEN);
+#ifdef ESP_PLATFORM
+        if (s_port_bar_pixels == NULL) {
+            s_port_bar_pixels = lv_malloc_zeroed(
+                JETKVM_MAC_FACE_WIDTH * JETKVM_PORT_BAR_HEIGHT * sizeof(uint16_t));
+            s_port_bar_dsc.data = (const uint8_t *)s_port_bar_pixels;
+        }
+#endif
+        if (s_port_bar_dsc.data != NULL) {
+            s_port_bar_img = lv_image_create(objects.home_screen);
+            lv_obj_remove_style_all(s_port_bar_img);
+            lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_FLOATING);
+            lv_obj_remove_flag(s_port_bar_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_pos(s_port_bar_img, 0, 0);
+            lv_obj_set_size(s_port_bar_img, JETKVM_MAC_FACE_WIDTH, JETKVM_PORT_BAR_HEIGHT);
+            lv_image_set_src(s_port_bar_img, &s_port_bar_dsc);
+            lv_obj_add_flag(s_port_bar_img, LV_OBJ_FLAG_HIDDEN);
+        }
     }
     jetkvm_screen_deck_set_view_sync_cb(on_deck_view_synced);
     jetkvm_screen_deck_ui_init();
@@ -1230,55 +1268,15 @@ void jetkvm_screen_activity_apply_header(uint8_t badge_kind,
     }
 }
 
-static bool area_intersect_rect(lv_area_t *out,
-                                const lv_area_t *a,
-                                const lv_area_t *b)
+static uint64_t hash_mac_telemetry(const jetkvm_screen_mac_telemetry_t *t)
 {
-    out->x1 = a->x1 > b->x1 ? a->x1 : b->x1;
-    out->y1 = a->y1 > b->y1 ? a->y1 : b->y1;
-    out->x2 = a->x2 < b->x2 ? a->x2 : b->x2;
-    out->y2 = a->y2 < b->y2 ? a->y2 : b->y2;
-    return out->x1 <= out->x2 && out->y1 <= out->y2;
-}
-
-static bool resolve_strip_target(lv_event_t *e,
-                                 uint16_t **dst_out,
-                                 int *stride_px_out,
-                                 int *x0_out,
-                                 int *y0_out,
-                                 int *x1_out,
-                                 int *y1_out)
-{
-    lv_obj_t *obj = lv_event_get_target_obj(e);
-    lv_layer_t *layer = lv_event_get_layer(e);
-    if (obj == NULL || layer == NULL || layer->draw_buf == NULL ||
-        layer->draw_buf->data == NULL ||
-        layer->color_format != LV_COLOR_FORMAT_RGB565) {
-        return false;
+    const uint8_t *p = (const uint8_t *)t;
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0U; i < sizeof(*t); ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
     }
-    lv_area_t coords;
-    lv_obj_get_coords(obj, &coords);
-    lv_area_t clip;
-    if (!area_intersect_rect(&clip, &coords, &layer->_clip_area) ||
-        !area_intersect_rect(&clip, &clip, &layer->buf_area)) {
-        return false;
-    }
-    while (layer->draw_task_head != NULL) {
-        lv_draw_dispatch();
-    }
-    int stride_px = (int)(layer->draw_buf->header.stride / sizeof(uint16_t));
-    if (stride_px <= 0) {
-        return false;
-    }
-    *dst_out = (uint16_t *)layer->draw_buf->data +
-               (int)(clip.y1 - layer->buf_area.y1) * stride_px +
-               (int)(clip.x1 - layer->buf_area.x1);
-    *stride_px_out = stride_px;
-    *x0_out = (int)(clip.x1 - coords.x1);
-    *y0_out = (int)(clip.y1 - coords.y1);
-    *x1_out = (int)(clip.x2 - coords.x1 + 1);
-    *y1_out = (int)(clip.y2 - coords.y1 + 1);
-    return true;
+    return h;
 }
 
 #if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
@@ -1298,30 +1296,19 @@ static size_t s_repaint_ring_head;
 static size_t s_repaint_ring_count;
 #endif
 
-static void on_mac_face_draw_main(lv_event_t *e)
+static void render_mac_face_timed(uint16_t *fb, const jetkvm_screen_mac_telemetry_t *t)
 {
-    if (!s_mac_has_rendered) {
-        return;
-    }
 #if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
     int64_t t0 = esp_timer_get_time();
-#endif
-    uint16_t *dst = NULL;
-    int stride_px = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    if (!resolve_strip_target(e, &dst, &stride_px, &x0, &y0, &x1, &y1)) {
-        return;
-    }
-    jetkvm_screen_mac_face_render_strip(dst, stride_px, x0, y0, x1, y1,
-                                        &s_mac_render_state);
-#if defined(ESP_PLATFORM) && defined(CONFIG_JETKVM_STATS_RUNTIME) && CONFIG_JETKVM_STATS_RUNTIME
+    jetkvm_screen_mac_face_render(fb, t);
     int64_t t1 = esp_timer_get_time();
     if (t1 > t0) {
         s_pass_paint_us += (uint32_t)(t1 - t0);
     }
-    if (x1 > x0 && y1 > y0) {
-        s_pass_pixels += (uint32_t)((x1 - x0) * (y1 - y0));
-    }
+    s_pass_pixels += (uint32_t)(JETKVM_MAC_FACE_WIDTH * JETKVM_MAC_FACE_HEIGHT);
     ++s_pass_strips;
+#else
+    jetkvm_screen_mac_face_render(fb, t);
 #endif
 }
 
@@ -1395,34 +1382,6 @@ bool jetkvm_screen_get_repaint_stats(jetkvm_screen_repaint_stats_t *out)
 #else
     return false;
 #endif
-}
-
-static void on_port_bar_draw_main(lv_event_t *e)
-{
-    if (!s_port_bar_state.valid) {
-        return;
-    }
-    uint16_t *dst = NULL;
-    int stride_px = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    if (!resolve_strip_target(e, &dst, &stride_px, &x0, &y0, &x1, &y1)) {
-        return;
-    }
-    jetkvm_screen_port_bar_render_styled_strip(
-        dst, stride_px, x0, y0, x1, y1,
-        s_port_bar_state.style, s_port_bar_state.hdmi, s_port_bar_state.usb,
-        s_port_bar_state.sessions, s_port_bar_state.issue,
-        s_port_bar_state.contrast, s_port_bar_state.age_sec);
-}
-
-static uint64_t hash_mac_telemetry(const jetkvm_screen_mac_telemetry_t *t)
-{
-    const uint8_t *p = (const uint8_t *)t;
-    uint64_t h = 14695981039346656037ULL;
-    for (size_t i = 0U; i < sizeof(*t); ++i) {
-        h ^= (uint64_t)p[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
 }
 
 static bool screen_home_lit_and_visible(void);
@@ -1948,14 +1907,11 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
             uint32_t desk_age = (s_desk_updated_sec > 0 && now_bar >= s_desk_updated_sec)
                                     ? (uint32_t)(now_bar - s_desk_updated_sec)
                                     : 0U;
-            s_port_bar_state.style = bar_snap.port_bar_style;
-            s_port_bar_state.hdmi = hdmi_s;
-            s_port_bar_state.usb = usb_s;
-            s_port_bar_state.sessions = sess_s;
-            s_port_bar_state.issue = issue;
-            s_port_bar_state.contrast = bar_snap.contrast_mode;
-            s_port_bar_state.age_sec = desk_age;
-            s_port_bar_state.valid = true;
+            jetkvm_screen_port_bar_render_styled(s_port_bar_pixels,
+                                                 (int)JETKVM_PORT_BAR_HEIGHT,
+                                                 bar_snap.port_bar_style,
+                                                 hdmi_s, usb_s, sess_s, issue,
+                                                 bar_snap.contrast_mode, desk_age);
             lv_obj_invalidate(s_port_bar_img);
         }
     }
@@ -2028,12 +1984,12 @@ void jetkvm_screen_activity_apply(const jetkvm_screen_activity_view_t *view)
                 if (!s_mac_has_rendered || s_pending_layout_switch ||
                     s_mac_render_deferred ||
                     render_hash != s_mac_last_rendered_hash) {
-                    s_mac_render_state = render_t;
+                    render_mac_face_timed(s_mac_face_pixels, &render_t);
+                    lv_obj_invalidate(s_mac_face_img);
                     s_mac_last_rendered_hash = render_hash;
                     s_mac_has_rendered = true;
                     s_mac_render_deferred = false;
                     s_mac_last_raster_sec = now_s;
-                    lv_obj_invalidate(s_mac_face_img);
                     if (was_busy_remote) {
                         s_last_busy_remote_switch_sec = now_s;
                     }
@@ -2261,7 +2217,7 @@ static void sync_mac_face_on_view_enter(void)
     uint64_t render_hash = hash_mac_telemetry(&render_t);
     if (!s_mac_has_rendered || s_mac_render_deferred ||
         render_hash != s_mac_last_rendered_hash) {
-        s_mac_render_state = render_t;
+        render_mac_face_timed(s_mac_face_pixels, &render_t);
         s_mac_last_rendered_hash = render_hash;
         s_mac_has_rendered = true;
         s_mac_render_deferred = false;

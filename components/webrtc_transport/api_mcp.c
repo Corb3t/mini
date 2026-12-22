@@ -1210,6 +1210,8 @@ static bool tool_device_status(tool_run_t *run)
                                 (double)snap.lvgl_arena_peak_used);
         cJSON_AddNumberToObject(mem, "lvglAllocatedBlocks",
                                 (double)snap.lvgl_allocated_blocks);
+        cJSON_AddNumberToObject(mem, "lvglAllocationFailures",
+                                (double)snap.lvgl_allocation_failures);
 #endif
         cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
     }
