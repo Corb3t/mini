@@ -177,6 +177,10 @@ static void test_method_roles(void)
     assert(!refused(JETKVM_API_ROLE_CONTROL, "setDisplayDeck", &error));
     assert(!refused(JETKVM_API_ROLE_ADMIN, "setDisplayDeck", &error));
     assert(!jetkvm_api_method_is_input("setDisplayDeck"));
+    assert(!refused(JETKVM_API_ROLE_VIEW, "getCloudState", &error));
+    assert(refused(JETKVM_API_ROLE_NONE, "getCloudState", &error));
+    assert(refused(JETKVM_API_ROLE_CONTROL, "setCloudUrl", &error));
+    assert(refused(JETKVM_API_ROLE_CONTROL, "deregisterDevice", &error));
     assert(refused(JETKVM_API_ROLE_VIEW, "absMouseReport", &error));
     assert(error.status == 403 && error.code == -32002);
     assert(strcmp(error.message,
