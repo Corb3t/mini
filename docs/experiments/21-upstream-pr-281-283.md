@@ -118,13 +118,33 @@ Corbet approved these rules after the arm A trial and before the picture check o
 9. **Flashes:** Approved for `mac-mini-kvm` only, with the full SHA-256 verified before each: arm A `0.5.27-exp21a.2` (`1629dff4f643c347af04d0951e90bbad177c27a113856bde940eae530d18f4c3`), arm B `0.5.27-exp21b.2` (`f25b45963dccbd8a391077b6396be251ac068a70cab60e0778d0ff946f4cd758`), in the order `A1, B1, A2, B2, A3, B3` including any allowed rerun, then the restore image `0.5.27-fork-a986922` (`27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`). Gate 4 is passed after every flash. The installer's `webrtc_udp_port_range` message counts as known only if a field check shows nothing else changed.
 10. **On anything unexpected:** Stop the soaks, restore `0.5.27-fork-a986922` if the Mini is reachable, and report. No Stage 2, no Protocol C and no band change.
 
+### Amendment 4 (2026-12-23, Written Before Any Soak Data Existed)
+
+Corbet set these rules after the `n=250` picture check and before any soak. No soak has run. All thresholds are unchanged.
+
+- **Why:** Upstream merged PR 283 on `2026-12-23` as `ccd40e0`. It has the same patch ID as the PR head used in arm C (`f8cb9411…`), and its `c5_network_adapter_zlib.bin` is byte-identical (SHA-256 `c3e196de5bccf992c49dd24cea1a454f57f69f2b3a9c69cec59b008150cc744a`). The only other new upstream commit, `6060d3e` (#282), changes files under `tools/` only. Arm C now holds the firmware the fork will get from upstream. The question becomes whether PR 281 helps on top of it.
+
+1. **Stage 1 arms:** Arm D against arm C, in the order `C1, D1, C2, D2, C3, D3`. Arm C takes the place of arm A, and arm D the place of arm B, in every Stage 1 clause:
+   1. **Send-slot drops:** 3-run mean `accessUnitsNoSlot` delta on D `<= 0.5 x` the 3-run mean on C. If C's 3-run mean is below `10`, the result is **INCONCLUSIVE**, never PASS.
+   2. **Peer stack:** lowest `peerTaskStackHighWatermark` on D across all `3` soaks `> 2,048` B.
+   3. **Combined load:** `--list=short` with the Report 20 exclusions passes once on arm D `0.5.27-exp21d.2`, run after D3.
+   - Stage 2 (key latency) is not run. Passing Stage 1 is reported as Stage 1 passed, never as an overall pass.
+2. **Protocol C:** Recorded as not run, because upstream has already merged PR 283.
+3. **Picture:** `n=250` and the page rate band `29.30` to `30.50` fps stay locked. No further picture check.
+4. **Fresh boot:** Every soak starts within `10` minutes of a fresh boot (`uptimeSeconds <= 600` at the logger's first sample). The installer skips an image that is already running, so for a rerun on the same arm Corbet approves the Mini `reboot` command, once per allowed rerun.
+5. **Signal strength:** The median `rssiDbm` is recorded for each soak. If the two soaks of a pair (`C1/D1`, `C2/D2`, `C3/D3`) differ by more than `5` dB, stop after that pair and ask Corbet.
+6. **Antigravity:** A soak during which the `anti-gravity` token is used (its `lastUsedAt` moves during the soak) is not used and follows the single rerun rule.
+7. **HDMI during a soak:** The logger now records `hdmiReceiver` `sync`, width, height and fps every second, and marks a soak `hdmi-signal-lost` if any sample is not `1920x1080` at `30` Hz (tests in `soak_lib.test.mjs`). That soak is not used (Amendment 3 rule 6).
+8. **Flashes approved, to `mac-mini-kvm` only, with the full SHA-256 verified before each:** arm C `0.5.27-exp21c.2` (`9bc3a9c043eb4db38fc66c8475627aa93f834d8a5ca244aad933fecd98abf1b8`), arm D `0.5.27-exp21d.2` (`9b7451f41e95474a0b94891295f00d55108935647733005553402ad4034e33a0`), and at the end the restore image `0.5.27-fork-a986922` (`27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`). The first arm C flash and the restore both rewrite the C5 Wi-Fi chip, so nothing is done to the Mini until Gate 4 passes.
+9. **After the first arm C flash:** Confirm the sprites page still fills the screen at `n=250`. If it does not, stop and tell Corbet. Every other rule from Amendments 1 to 3 still applies.
+
 ---
 
 ## Results
 
-### Status: Picture Locked at `n=250`, A1 Not Started (No Fresh Boot), Awaiting Corbet
+### Status: Amendment 4 Written, Stage 1 Is Now Arm D Against Arm C
 
-The `n=250` picture check decoded a mean of `29.69` fps, so `n=250` is locked for every soak (Amendment 3 rule 1). The expected page rate is `29.90` fps, so a soak counts only if its page rate is between `29.30` and `30.50` fps. `alexandria-kvm` was never queried.
+No soak has run. The Mini runs arm A `0.5.27-exp21a.2` and was not rebooted. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 

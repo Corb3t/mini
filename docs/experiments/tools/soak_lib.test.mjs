@@ -124,3 +124,28 @@ test('an RPC over the page waits for the data channel to open', async () => {
   const never = rpcClient({ url: 'http://mini', token: null, page: { evaluate: async () => { throw new Error('RPC data channel not available'); } }, sleep: async () => {}, channelWaitMs: 2000 });
   await assert.rejects(never('getDeviceHealth'), /data channel not available/);
 });
+
+test('an HDMI signal that drops during the run marks it unused', () => {
+  const hd = ok => ({ hdmiSync: ok, hdmiWidth: ok ? 1920 : 0, hdmiHeight: ok ? 1080 : 0, hdmiFps: ok ? 30 : 0 });
+  const rows = [];
+  for (let s = 0; s <= 10; s++) {
+    const r = row(s, { viewer: viewer([pc(0, 30 * s)]) });
+    Object.assign(r.device, hd(s !== 5));
+    rows.push(r);
+  }
+  const summary = summarize(rows, { endT: 10_000 });
+  assert.deepEqual(summary.hdmi, { samples: 11, badSamples: 1, firstBadT: 5000 });
+  assert.ok(summary.validity.includes('hdmi-signal-lost'));
+});
+
+test('a steady 1080p30 HDMI signal leaves the run valid', () => {
+  const rows = [];
+  for (let s = 0; s <= 10; s++) {
+    const r = row(s, { viewer: viewer([pc(0, 30 * s)]) });
+    Object.assign(r.device, { hdmiSync: true, hdmiWidth: 1920, hdmiHeight: 1080, hdmiFps: 30 });
+    rows.push(r);
+  }
+  const summary = summarize(rows, { endT: 10_000 });
+  assert.equal(summary.hdmi.badSamples, 0);
+  assert.deepEqual(summary.validity, []);
+});

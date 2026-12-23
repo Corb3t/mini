@@ -39,6 +39,10 @@ export function deviceSample(stats) {
     disconnects: find(stats, 'disconnects', 'wifi'),
     lastDisconnectReason: find(stats, 'lastDisconnectReason', 'wifi'),
     linkRefreshFailures: find(stats, 'linkRefreshFailures', 'wifi'),
+    hdmiSync: find(stats, 'sync', 'hdmiReceiver'),
+    hdmiWidth: find(stats, 'detectedWidth', 'hdmiReceiver'),
+    hdmiHeight: find(stats, 'detectedHeight', 'hdmiReceiver'),
+    hdmiFps: find(stats, 'detectedFps', 'hdmiReceiver'),
   };
 }
 
@@ -251,7 +255,12 @@ export function summarize(rows, { endT } = {}) {
   }
 
   const missingRuleFields = RULE_FIELDS.filter(k => !series(k).length);
+  const hdmiRows = device.filter(r => r.device.hdmiSync !== undefined && r.device.hdmiSync !== null);
+  const hdmiBad = hdmiRows.filter(r => !(r.device.hdmiSync === true && r.device.hdmiWidth === 1920
+    && r.device.hdmiHeight === 1080 && r.device.hdmiFps === 30));
+  const hdmi = { samples: hdmiRows.length, badSamples: hdmiBad.length, firstBadT: hdmiBad[0]?.t ?? null };
   const validity = [];
+  if (hdmi.badSamples > 0) validity.push('hdmi-signal-lost');
   if (reboots > 0) validity.push('reboot');
   if (viewer?.viewerStopped) validity.push('viewer-stopped');
   if (viewer && viewer.openGapAtEndSec > OPEN_GAP_LIMIT_SEC) validity.push('open-decode-gap');
@@ -281,6 +290,7 @@ export function summarize(rows, { endT } = {}) {
     channels: [...new Set(device.map(r => r.device.channel))],
     disconnectReasons: [...new Set(device.map(r => r.device.lastDisconnectReason))],
     missingRuleFields,
+    hdmi,
     viewer,
     validity,
   };
