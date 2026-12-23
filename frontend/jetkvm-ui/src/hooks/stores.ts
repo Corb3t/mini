@@ -981,6 +981,7 @@ export interface IPv6StaticConfig {
 }
 
 export interface NetworkSettings {
+  webrtc_udp_port_range?: string;
   dhcp_client: string;
   hostname: string | null;
   domain: string | null;
