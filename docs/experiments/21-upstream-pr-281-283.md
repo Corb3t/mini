@@ -152,7 +152,7 @@ Corbet set these rules after C1 had run and before any arm D flash or soak. They
 
 ## Results
 
-### Status: Stopped After D2r, Restored, Waiting for Corbet
+### Status: Stage 1 Incomplete by Corbet's Decision, Mini Restored
 
 The Mini runs the restore image `0.5.27-fork-a986922`. `alexandria-kvm` was never queried.
 
@@ -319,6 +319,22 @@ The Mini runs the restore image `0.5.27-fork-a986922`. `alexandria-kvm` was neve
 - **Clause 2 (lowest D peer stack above `2,048` B):** not decided. Every D soak so far, used or not, stayed at `7,856` B or above.
 - **Clause 3 (short combined load on D):** not run.
 - No overall result. Stage 1 is incomplete and the result describes the Mini without Desk Hub traffic.
+
+#### Corbet's Decision (2026-12-23, After D2r)
+
+Corbet decided that Stage 1 stays incomplete. D2r is not counted and no more soaks run. Report 21 ends here for Stage 1.
+
+- **Clause 1 could not have passed on these numbers without a large C3.** Suppose D2 and D3 had both matched D1 at `519` drops. The D mean would be `519`, so clause 1 would need a C mean of at least `1,038`, a C sum of at least `3,114`. With C1 at `796` and C2 at `831`, C3 would have needed at least `1,487` drops. No counted C soak came near that. The unused first C1, at `1,303`, came closest.
+- **Arm D with and without the unused soaks:**
+
+  | Arm D soaks used | Drops (`accessUnitsNoSlot`) | Mean | Lowest peer stack (B) |
+  | --- | --- | --- | --- |
+  | Counted only (D1) | `519` | `519` | `7,856` |
+  | All D soaks (D1, D2, D2r) | `519`, `660`, `743` | `640.7` | `7,856` |
+
+  Against the counted C mean of `813.5`, D is `36 %` lower counting only D1 and `21 %` lower counting every D soak. The unused D soaks would have moved the D mean up, away from the clause 1 threshold.
+- **D2 was ruled unused after its count was visible.** The evaluation printed its `660` drops before Claude decided it was not used. The decision rested on the page not reloading, but it was not made blind to the number.
+- **Input delay was not measured.** Stage 2 (key latency) did not run. Lower input delay is the main claim of pull request 281, and this report has no data on it.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
