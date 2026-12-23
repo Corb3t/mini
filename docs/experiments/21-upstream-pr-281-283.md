@@ -142,9 +142,9 @@ Corbet set these rules after the `n=250` picture check and before any soak. No s
 
 ## Results
 
-### Status: Amendment 4 Written, Stage 1 Is Now Arm D Against Arm C
+### Status: C1 Not Used (Antigravity Token Used During It), Awaiting Corbet Before the Rerun
 
-No soak has run. The Mini runs arm A `0.5.27-exp21a.2` and was not rebooted. `alexandria-kvm` was never queried.
+The Mini runs arm C `0.5.27-exp21c.2`. One C1 rerun is allowed, with the Mini `reboot` command. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 
@@ -236,6 +236,17 @@ No soak has run. The Mini runs arm A `0.5.27-exp21a.2` and was not rebooted. `al
 
 - **A1 flash (`2026-12-23T15:16:03Z`):** The full SHA-256 of arm A `0.5.27-exp21a.2` matched. `tools/integration/lib/install.mjs` exited `0` with no output, because it installs nothing when the Mini already runs an image with the same ELF hash. The Mini did not reboot: `uptimeSeconds` went `25,665 -> 26,267`, `resetReason` stayed `power_on`. Gate 4 timed out at `15:26:10Z` on `rebooted = false`. Every other check passed (version, Wi-Fi `5ghz` channel `100`, Tailscale `Running`). No input was sent to the Mac and A1 did not start.
 - Every B soak starts from a fresh boot after its flash. Without a reboot, A1 would start `7.3 h` after a power-on reset, so the A and B arms would not start from the same state.
+
+- **Amendment 4 applies from here.** A1 was never run.
+- **First C1 attempt (`15:34:46Z`):** The installer was started from the arm C worktree, which has no `node_modules`. It failed to launch its browser before contacting the Mini. The Mini was not touched. The installer now runs from the arm A worktree for every arm. `tools/integration/lib` and `tools/combined_load/runner` are identical in arms A, C and D.
+- **C1 flash:** The full SHA-256 matched `9bc3a9c043eb4db38fc66c8475627aa93f834d8a5ca244aad933fecd98abf1b8`. Installed from `15:35:18Z` in `75 s` (exit `0`). Gate 4 ready at `15:36:46Z`: `uptimeSeconds = 30`, `resetReason = software`, `0.5.27-exp21c.2`, `5ghz` channel `100`, Tailscale `Running`. No settings field changed. HDMI `1920x1080` at `30` Hz.
+- **C1 page check:** `n=250 frames=45960 late=2`, full screen, no menu bar. Command-R at `15:37:04.891Z`.
+- **C1 (not used):**
+  - Logger first sample at `uptimeSeconds = 52` (fresh boot rule met). `1` poll error, `0` reboots, HDMI `0` bad samples of `1,800`.
+  - `accessUnitsNoSlot` delta `1,303`, `rtpRetransmits` `718`, lowest peer stack `7,876` B, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI median `-70` dBm (min `-74`), channel `100`.
+  - Viewer: decoded mean `29.30` fps, `52,666` frames, `0` reconnects, longest decode gap `2.553 s`, `0.111 s` open at end.
+  - Page: `n=250 frames=54390 late=0` at `16:07:18.573Z`, `1,813.7 s` after Command-R, so `29.99` fps (inside `29.30` to `30.50`).
+  - **Not used:** the `anti-gravity` token's `lastUsedAt` moved from `15:23:06Z` to `16:02:31Z`, inside the soak (Amendment 4 rule 6). Its uses today: `14:43:27Z`, `15:09:55Z`, `15:23:06Z`, `16:02:31Z`.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
