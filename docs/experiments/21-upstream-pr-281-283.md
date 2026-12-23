@@ -142,9 +142,9 @@ Corbet set these rules after the `n=250` picture check and before any soak. No s
 
 ## Results
 
-### Status: C1 Not Used (Antigravity Token Used During It), Awaiting Corbet Before the Rerun
+### Status: C1 Rerun Done, Desk Hub Was Silent During It, Awaiting Corbet Before D1
 
-The Mini runs arm C `0.5.27-exp21c.2`. One C1 rerun is allowed, with the Mini `reboot` command. `alexandria-kvm` was never queried.
+The Mini runs arm C `0.5.27-exp21c.2`. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 
@@ -249,6 +249,16 @@ The Mini runs arm C `0.5.27-exp21c.2`. One C1 rerun is allowed, with the Mini `r
   - **Not used:** the `anti-gravity` token's `lastUsedAt` moved from `15:23:06Z` to `16:02:31Z`, inside the soak (Amendment 4 rule 6). Its uses today: `14:43:27Z`, `15:09:55Z`, `15:23:06Z`, `16:02:31Z`.
 
 - **After Corbet stopped every Gemini and Antigravity process on both Macs (reported about `16:24Z`):** the `anti-gravity` token was still used at `16:23:47Z`, `16:25:21Z` and `16:28:58Z` (`getApiAccess` polled each minute from `16:25Z` to `16:33Z`). No process on `Corbets-MacBook-Pro` held a connection to the Mini. The `monitor` token was last used on `2026-12-11`, although `jetkvm-monitor` is running. The C1 rerun did not start.
+
+- **Corbet confirmed the Antigravity MCP was paused.** A `5`-minute watch from `16:47:02Z` saw no `anti-gravity` use (last `16:44:00Z`).
+- **C1 rerun reboot (approved, once):** `reboot` with `force = false` sent at `16:52:15Z` (`uptimeSeconds` `4,559` before). Gate 4 ready at `16:52:56Z`. Afterwards `uptimeSeconds = 38`, `0.5.27-exp21c.2`, `5ghz`, Tailscale `Running`, no settings field changed, HDMI `1920x1080` at `30` Hz. Page `n=250`, full screen. Command-R at `16:53:13.581Z`.
+- **C1 (rerun):**
+  - Logger first sample at `uptimeSeconds = 56`. `0` poll errors, `0` reboots, HDMI `0` bad samples of `1,801`, validity `[]`.
+  - `accessUnitsNoSlot` delta `796`, `rtpRetransmits` `591`, lowest peer stack `8,676` B, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI median `-67` dBm (min `-74`), channel `100`.
+  - Viewer: decoded mean `29.54` fps, `53,180` frames, `0` reconnects, longest decode gap `1.003 s`.
+  - Page: `n=250 frames=54390 late=0` at `17:23:26.970Z`, `1,813.4 s` after Command-R, so `29.99` fps.
+  - **Tokens:** no token's `lastUsedAt` moved during the soak, including `anti-gravity` and `jetkvm-desk-hub`. Desk Hub made no call to the Mini for the whole soak, unlike the trial, both picture checks and the first C1 attempt.
+  - After the reboot, `getApiAccess` showed older `lastUsedAt` values (`anti-gravity` `16:18:35Z`, Desk Hub `16:23:08Z`) than before it (`16:44:00Z`). The Mini seems to keep the latest use in memory and write it to flash only now and then. A token use inside a soak is still seen, because no soak contains a reboot.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
