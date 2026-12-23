@@ -98,6 +98,26 @@ Corbet approved these soak validity rules before any soak or trial had run. All 
    - A reconnect is recorded but does not by itself invalidate a soak. Rules 1 and 2 decide validity.
 5. **Trial:** One `10`-minute arm A run with the fixed logger and the real viewer checks the harness. It is labeled a trial and never counted as a soak.
 
+### Amendment 3 (2026-12-22, Written Before Any Soak Data Existed)
+
+Corbet approved these rules after the arm A trial and before the picture check or any soak. All thresholds are unchanged.
+
+1. **Moving picture:** `sprites.html?n=500&hz=30`, the copy from upstream `3fccf2a`, open full screen in Google Chrome Beta on `Mac-mini.local` from `~/jetkvm-sprites/sprites.html` (SHA-256 `a4b871c89849f6c076a15818c058bdcafee39b466d5fe27bf20c9074b4c93767`, identical to `tools/sprites/sprites.html` in arm A). The same browser window is used for every soak.
+   - **Browser version:** not recorded. Corbet's message gave the literal placeholder `VERSION`. This machine (`Corbets-MacBook-Pro`) is not `Mac-mini.local`, so its own Chrome Beta version says nothing about the target.
+   - **Fallback:** if the picture check averages below `29` fps decoded, the page is reopened by Corbet with `n=250` and checked once more, and that value is locked for every soak. If it is still below `29`, stop and ask.
+2. **Picture check:** One `3`-minute arm A run, labeled a check and never counted as a soak. Its page frame rate (frames advanced divided by seconds from Command-R to the after-screenshot) is the expected rate. Every soak must advance within `2 %` of that rate.
+3. **Clients:** Antigravity, Codex and JetKVM Command Center are paused. Desk Hub (`jetkvm-desk-hub`) and `jetkvm-monitor` stay on in every soak. The last-used time of every API token is recorded before and after each soak, and any other client that was used during a soak is flagged.
+4. **Before each soak, in order:**
+   1. Confirm the HDMI signal is `1920x1080` at `30` Hz (`hdmiReceiver` in `/webrtc/stats?details=1`). If it is missing, wait `60 s` and check once more, then stop and ask.
+   2. Take one screenshot through the Mini (`tools/target_screen.mjs`, one frame of the Mini's video) and confirm the sprites page fills the screen.
+   3. Only then send Command-R once through the Mini (`keyboardReport`, left GUI + R, then release), so every soak starts from the same first frame. That is the only input sent to the Mac.
+5. **After each soak:** Take a second screenshot and record the page's `frames` and `late` counts. No screenshot is taken during a soak.
+6. **Unused soaks, single rerun:** A soak is not used if the page is missing or covered, if it did not advance within `2 %` of the checked rate, or if the HDMI signal dropped during it. It is rerun once in the same slot. If it happens twice, stop and ask.
+7. **Automatic wake:** The Mini web page sends `wakeHost` by itself, including one Shift press, when a session opens to no HDMI signal (upstream `a86ee33` #268 and `0889a77` #269, the same on every arm). This automatic wake is allowed. A probe at about `2026-12-23T04:03Z` (`23:03` local) opened a session while the Mac sent no HDMI signal (`tmdsClock = false`, `sync = false`), so it may have sent that wake and Shift press to the Mac.
+8. **Short combined load list after B3:** `tools/combined_load --list=short` once on the same `0.5.27-exp21b.2` image with the Report 20 exclusions: `--without=cloud,tailscale,wireguard,hid,httpsMountDisk,tfMountCdrom,audio,microphone,camera`. Turn Tailscale back on if the list turned it off.
+9. **Flashes:** Approved for `mac-mini-kvm` only, with the full SHA-256 verified before each: arm A `0.5.27-exp21a.2` (`1629dff4f643c347af04d0951e90bbad177c27a113856bde940eae530d18f4c3`), arm B `0.5.27-exp21b.2` (`f25b45963dccbd8a391077b6396be251ac068a70cab60e0778d0ff946f4cd758`), in the order `A1, B1, A2, B2, A3, B3` including any allowed rerun, then the restore image `0.5.27-fork-a986922` (`27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`). Gate 4 is passed after every flash. The installer's `webrtc_udp_port_range` message counts as known only if a field check shows nothing else changed.
+10. **On anything unexpected:** Stop the soaks, restore `0.5.27-fork-a986922` if the Mini is reachable, and report. No Stage 2, no Protocol C and no band change.
+
 ---
 
 ## Results
@@ -168,6 +188,11 @@ The first build round stopped at Gate 1 (below). After Amendment 1, every bench 
   - Desk Hub: the `jetkvm-desk-hub` token's `lastUsedAt` advanced from `03:33:43Z` to `03:43:42Z`.
   - `accessUnitsStalled`, `nackCount` and `pliCount` read `null`. No pass rule uses them.
   - **Other clients seen:** `anti-gravity` (`api`) last used at `03:43:33Z` and `jetkvm-command-center` (`daemon`) at `03:39:34Z`, both during the trial.
+
+### Part 3: Picture Check (Blocked)
+
+- **`2026-12-23T04:03Z`:** The Mac sent no HDMI signal (`cable5v = true`, `tmdsClock = false`, `sync = false`) for at least `30 s`. `accessUnitsSent` stayed at `18,037` after the trial.
+- **`2026-12-23T04:11Z`:** The signal was back at `1920x1080` and `30` Hz. A `target_screen.mjs` probe without Command-R gave a full `1920x1080` frame, so the tool works. The frame showed the Mac's desktop with a Terminal window, another app and the Dock, not the sprites page. The Terminal showed the page started with `sprites.html?n=5000&hz=30` in a Chrome Beta kiosk window, not `n=500`. No input was sent. The picture check did not run.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
