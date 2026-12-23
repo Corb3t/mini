@@ -84,6 +84,20 @@ Corbet approved these changes after the headroom gate stopped the experiment. At
    - Protocol D's Protocol B half follows the same two stages.
 3. **Restore image:** The starting image is matched by commit and version, not by SHA-256, because a rebuild need not reproduce the original bytes.
 
+### Amendment 2 (2026-12-22, Written Before Any Soak Data Existed)
+
+Corbet approved these soak validity rules before any soak or trial had run. All thresholds are unchanged.
+
+1. **Reboot:** A soak in which the Mini reboots counts as a failure of that arm and is never rerun away. A reboot is a drop in `uptimeSeconds` from `getDeviceHealth`, polled at `1 Hz`. `/webrtc/stats` has no `uptimeSeconds` field. The Gate 4 post-flash check uses the same source.
+2. **Viewer stopped or open gap:** A soak in which the viewer stops for any other reason, or which ends with a decode gap over `5 s` still open, is not used for the drop comparison. It is recorded and rerun once in the same slot. If the same arm has a second such soak, stop and ask Corbet.
+3. **Wi-Fi disconnect:** A soak with a Wi-Fi disconnect still counts, as already locked.
+4. **Logger behavior** (`docs/experiments/tools/soak_logger.mjs`, `soak_lib.mjs`, tests in `soak_lib.test.mjs`):
+   - It exits with status `3` and writes no soak if the viewer decodes no frames within `60 s`.
+   - A decode gap still open when the run ends counts, as `openGapAtEndSec` and in `maxNoDecodeGapSec`.
+   - Frame counts are summed per peer connection, so a browser reconnect gives no negative frame rate. `peerConnections` and `reconnects` are recorded.
+   - A reconnect is recorded but does not by itself invalidate a soak. Rules 1 and 2 decide validity.
+5. **Trial:** One `10`-minute arm A run with the fixed logger and the real viewer checks the harness. It is labeled a trial and never counted as a soak.
+
 ---
 
 ## Results
@@ -126,7 +140,16 @@ The first build round stopped at Gate 1 (below). After Amendment 1, every bench 
 ### Starting State and Restore Image
 
 - **Running build (`getLocalVersion`, 2026-12-22, `claude-code` token, control role):** `sku = jetkvm-mini-wireless`, `systemVersion = 0.5.27-fork-a986922`, device ID `80f1b2dbb4ec`. That is fork `main` after PR 44, not `0.5.26-keepbuf`.
-- The control-role token gets `401` on `/webrtc/stats` and needs the admin role for `getWifiSettings` and `getTailscaleStatus`. The band is treated as `5ghz` from Report 20 until it can be confirmed, and the running image's build flags are unknown.
+- The control-role token gets `401` on `/webrtc/stats` and needs the admin role for `getWifiSettings` and `getTailscaleStatus`.
+- **Recorded with the password off (2026-12-22, through the web UI's RPC channel, before any flash):**
+  - `getLocalVersion`: `0.5.27-fork-a986922`, `jetkvm-mini-wireless`. `getDeviceID`: `80f1b2dbb4ec`.
+  - `getWifiSettings`: band `5ghz`, channel `100`, RSSI `-65` dBm, connected, not applying.
+  - `getTailscaleStatus`: `backendState = Running`, logged in, `100.123.147.117`.
+  - `getAutoUpdateState`: `false` (off, so nothing to turn off or restore).
+  - `getUsbDebuggingState`: `enabled = false`, `active = false`.
+  - `getDeviceHealth`: `uptimeSeconds = 28,613`, `resetReason = software`.
+  - **Build flags:** `/webrtc/stats?details=1` has no `memoryOwners` and no `videoTuning`, so the running image has neither `MEMORY_OWNERS` nor `VIDEO_TUNING`. That matches the clean flavor.
+- **Restore image chosen:** clean `0.5.27-fork-a986922` from `a986922`, `6,180,960` B, SHA-256 `27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c` (matched by commit and version, per Amendment 1).
 - **Restore images (commit `a986922`, version `0.5.27-fork-a986922`, worktree `~/.worktrees/jetkvm-mini/restore-a986922`):**
   - Clean: `6,180,960` B, SHA-256 `27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`.
   - Bench flags (`MEMORY_OWNERS`, `VIDEO_TUNING`, `USB_DEBUGGING`): `6,185,248` B, SHA-256 `10548132c1dc7650ada16384f413c27dc06ec6d0edd8d35fc46409b0a199323b`.
