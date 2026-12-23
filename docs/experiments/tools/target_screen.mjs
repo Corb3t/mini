@@ -37,7 +37,7 @@ try {
   const page = await context.newPage();
   await page.goto(`${url}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await waitForFirstFrame(() => viewerSample(page), { sleep });
-  await sleep(2000);
+  await sleep(Number(args.settle ?? 2) * 1000);
   const rpc = rpcClient({ url, token: null, page });
   const tokens = (await rpc('getApiAccess')).tokens.map(t => ({ name: t.name, client: t.client, role: t.role, lastUsedAt: t.lastUsedAt }));
   if (args['reload-only']) {

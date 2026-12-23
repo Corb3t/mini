@@ -202,6 +202,7 @@ Arm A `0.5.27-exp21a.2` is on `mac-mini-kvm`. The `n=500` picture check decoded 
   - **Device:** `0` poll errors, `0` reboots, `accessUnitsNoSlot` delta `221`, `rtpRetransmits` delta `1,672`, lowest `peerTaskStackHighWatermark` `7,876` B, Wi-Fi `disconnects` `0`, `linkRefreshFailures` `0`, RSSI `-70` to `-69` dBm, encoder fps mean `30`.
   - **Clients:** `jetkvm-desk-hub` advanced to `14:46:25Z`. `anti-gravity` (`api`, view role) was last used at `14:43:27Z`, the second the check started, although Antigravity was reported paused. No other token moved.
   - **`15:02:19Z` (no input sent):** The page was still `n=500` (`frames=33960 late=0`), and the macOS menu bar and the window's title bar covered the top of the screen. The `n=250` check did not start.
+  - **`15:04:58Z` (no input sent, after Corbet reported the page reopened):** Full screen with no menu bar, but still `n=500 frames=38730 late=0`. The count had not broken since `14:43:26Z`, so the page was not reloaded with `n=250`. The `n=250` check did not start. `target_screen.mjs` got a `--settle` option, because a frame taken `2 s` after connecting was too blurred to read.
   - **Outcome:** Mean decoded fps `28.79` is below `29`, so Amendment 3 rule 1 applies: Corbet reopens the page with `n=250` and the check runs once more. That value is then locked.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
