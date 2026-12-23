@@ -122,9 +122,9 @@ Corbet approved these rules after the arm A trial and before the picture check o
 
 ## Results
 
-### Status: Picture Check Below 29 fps Decoded, Awaiting Corbet to Reopen the Page With `n=250`
+### Status: Picture Locked at `n=250`, Stage 1 Running
 
-Arm A `0.5.27-exp21a.2` is on `mac-mini-kvm`. The `n=500` picture check decoded a mean of `28.79` fps, below the `29` fps line in Amendment 3, so the page must be reopened with `n=250` and checked once more. No soak has run. `alexandria-kvm` was never queried.
+The `n=250` picture check decoded a mean of `29.69` fps, so `n=250` is locked for every soak (Amendment 3 rule 1). The expected page rate is `29.90` fps, so a soak counts only if its page rate is between `29.30` and `30.50` fps. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 
@@ -204,6 +204,13 @@ Arm A `0.5.27-exp21a.2` is on `mac-mini-kvm`. The `n=500` picture check decoded 
   - **`15:02:19Z` (no input sent):** The page was still `n=500` (`frames=33960 late=0`), and the macOS menu bar and the window's title bar covered the top of the screen. The `n=250` check did not start.
   - **`15:04:58Z` (no input sent, after Corbet reported the page reopened):** Full screen with no menu bar, but still `n=500 frames=38730 late=0`. The count had not broken since `14:43:26Z`, so the page was not reloaded with `n=250`. The `n=250` check did not start. `target_screen.mjs` got a `--settle` option, because a frame taken `2 s` after connecting was too blurred to read.
   - **Outcome:** Mean decoded fps `28.79` is below `29`, so Amendment 3 rule 1 applies: Corbet reopens the page with `n=250` and the check runs once more. That value is then locked.
+- **`n=250` reopen:** The kiosk window had no address bar, so Corbet quit it and reopened `file:///Users/corbet/jetkvm-sprites/sprites.html?n=250&hz=30` in Google Chrome `159.0.8154.113` kiosk mode with the same flags. A screenshot at `15:11:32Z` showed `n=250 frames=1410 late=2`, full screen. HDMI `1920x1080` at `30` Hz.
+- **`n=250` check (`picture-check-n250-armA-not-a-soak`, never counted as a soak):** Command-R at `15:11:44.138Z`, logger `180 s`, after-screenshot at `15:14:57.807Z` reading `n=250 frames=5790 late=0`.
+  - **Page rate:** `5,790` frames in `193.7 s` is `29.90` fps. This is the expected rate. The `2 %` band is `29.30` to `30.50` fps.
+  - **Decoded at the viewer:** mean `29.69` fps, median `29.94`, p5 `22`, `89` one-second samples below `29.5`, `5,222` frames decoded, `0` dropped, `74` packets lost, `11` freezes, longest decode gap `2.016 s`. `2` peer connections and `1` reconnect (recorded, does not invalidate under Amendment 2).
+  - **Device:** `2` poll errors of `181`, `0` reboots (`uptimeSeconds` `25,409 -> 25,589`), `accessUnitsNoSlot` delta `83`, `rtpRetransmits` delta `1,804`, lowest `peerTaskStackHighWatermark` `7,876` B, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI `-75` to `-73` dBm, `5ghz` channel `100`, Tailscale `Running`.
+  - **Clients:** only `jetkvm-desk-hub` moved during the check. `anti-gravity` was last used at `15:09:55Z`, before it.
+  - **Outcome:** `29.69 >= 29`, so `n=250` is locked.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
