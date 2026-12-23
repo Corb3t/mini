@@ -103,7 +103,7 @@ Corbet approved these soak validity rules before any soak or trial had run. All 
 Corbet approved these rules after the arm A trial and before the picture check or any soak. All thresholds are unchanged.
 
 1. **Moving picture:** `sprites.html?n=500&hz=30`, the copy from upstream `3fccf2a`, open full screen in Google Chrome Beta on `Mac-mini.local` from `~/jetkvm-sprites/sprites.html` (SHA-256 `a4b871c89849f6c076a15818c058bdcafee39b466d5fe27bf20c9074b4c93767`, identical to `tools/sprites/sprites.html` in arm A). The same browser window is used for every soak.
-   - **Browser version:** not recorded. Corbet's message gave the literal placeholder `VERSION`. This machine (`Corbets-MacBook-Pro`) is not `Mac-mini.local`, so its own Chrome Beta version says nothing about the target.
+   - **Browser:** Corbet reported on `2026-12-23` that the page runs in Google Chrome (stable), not Chrome Beta, version `159.0.8154.113`. A screenshot at `15:02:19Z` shows Google Chrome's menu bar, and the page counter (`frames=33960`) had run without a break since the Command-R of the picture check at `14:43:26Z`. So the `n=500` check ran in this Google Chrome window. This machine (`Corbets-MacBook-Pro`) is not `Mac-mini.local`, so its own browser says nothing about the target.
    - **Fallback:** if the picture check averages below `29` fps decoded, the page is reopened by Corbet with `n=250` and checked once more, and that value is locked for every soak. If it is still below `29`, stop and ask.
 2. **Picture check:** One `3`-minute arm A run, labeled a check and never counted as a soak. Its page frame rate (frames advanced divided by seconds from Command-R to the after-screenshot) is the expected rate. Every soak must advance within `2 %` of that rate.
 3. **Clients:** Antigravity, Codex and JetKVM Command Center are paused. Desk Hub (`jetkvm-desk-hub`) and `jetkvm-monitor` stay on in every soak. The last-used time of every API token is recorded before and after each soak, and any other client that was used during a soak is flagged.
@@ -201,6 +201,7 @@ Arm A `0.5.27-exp21a.2` is on `mac-mini-kvm`. The `n=500` picture check decoded 
   - **Decoded at the viewer:** mean `28.79` fps, median `29`, p5 `24.35`, `117` one-second samples below `29.5`, `5,153` frames decoded, `4` dropped, `81` packets lost, `9` freezes, longest decode gap `1.434 s`. `1` peer connection, `0` reconnects, validity `[]`.
   - **Device:** `0` poll errors, `0` reboots, `accessUnitsNoSlot` delta `221`, `rtpRetransmits` delta `1,672`, lowest `peerTaskStackHighWatermark` `7,876` B, Wi-Fi `disconnects` `0`, `linkRefreshFailures` `0`, RSSI `-70` to `-69` dBm, encoder fps mean `30`.
   - **Clients:** `jetkvm-desk-hub` advanced to `14:46:25Z`. `anti-gravity` (`api`, view role) was last used at `14:43:27Z`, the second the check started, although Antigravity was reported paused. No other token moved.
+  - **`15:02:19Z` (no input sent):** The page was still `n=500` (`frames=33960 late=0`), and the macOS menu bar and the window's title bar covered the top of the screen. The `n=250` check did not start.
   - **Outcome:** Mean decoded fps `28.79` is below `29`, so Amendment 3 rule 1 applies: Corbet reopens the page with `n=250` and the check runs once more. That value is then locked.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
