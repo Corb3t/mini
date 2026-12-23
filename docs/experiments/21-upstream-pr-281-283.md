@@ -152,9 +152,9 @@ Corbet set these rules after C1 had run and before any arm D flash or soak. They
 
 ## Results
 
-### Status: Amendment 5 Written, Stage 1 Continuing From D1
+### Status: Stage 1 Running (D1 and C2 Counted, D2 Not Used, D2 Rerun Running)
 
-The Mini runs arm C `0.5.27-exp21c.2`. `alexandria-kvm` was never queried.
+The Mini runs arm D `0.5.27-exp21d.2`. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 
@@ -271,6 +271,28 @@ The Mini runs arm C `0.5.27-exp21c.2`. `alexandria-kvm` was never queried.
   - After the reboot, `getApiAccess` showed older `lastUsedAt` values (`anti-gravity` `16:18:35Z`, Desk Hub `16:23:08Z`) than before it (`16:44:00Z`). The Mini seems to keep the latest use in memory and write it to flash only now and then. A token use inside a soak is still seen, because no soak contains a reboot.
 
 - **Corbet ruled that C1 counts** and asked for Desk Hub to be running from D1 on. Before the D1 flash, `getApiAccess` was polled each minute from `19:31:37Z` to `19:37:54Z`. Desk Hub's token stayed at `16:23:08Z` and no other token moved. The D1 flash did not start. The Mini still runs `0.5.27-exp21c.2` (`uptimeSeconds = 9,943`).
+
+- **Amendment 5 applies from here.** Desk Hub stayed off. Each soak below ran with `stage1.sh`, which flashes the arm, waits for Gate 4, checks the settings fields, HDMI and the page, sends Command-R, logs `1,800 s`, then reads the counter.
+- **D1 flash:** The full SHA-256 matched `9b7451f41e95474a0b94891295f00d55108935647733005553402ad4034e33a0`. Installed from `20:31:48Z` in `68 s`. Gate 4 ready at `20:33:08Z`: `uptimeSeconds = 28`, `0.5.27-exp21d.2`, `5ghz`, Tailscale `Running`. No settings field changed. HDMI `1920x1080` at `30` Hz. Page `n=250`, no menu bar. Command-R at `20:33:25.383Z`.
+- **D1 (counted):**
+  - Logger first sample at `uptimeSeconds = 46`. `0` poll errors, `0` reboots, HDMI `0` bad samples of `1,801`, validity `[]`.
+  - `accessUnitsNoSlot` delta `519`, `rtpRetransmits` `26`, lowest peer stack `7,856` B, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI median `-69` dBm (min `-79`), channel `100`.
+  - Viewer: decoded mean `29.71` fps, `53,473` frames, `0` reconnects, longest decode gap `1.003 s`.
+  - Page: `n=250 frames=54360 late=0` at `21:03:38.551Z`, so `29.98` fps. No token moved.
+  - RSSI pair C1/D1: `-67` and `-69`, `2` dB apart.
+- **C2 flash:** SHA-256 matched. Installed from `21:03:41Z` in `66 s`. Gate 4 ready at `21:04:59Z` (`uptimeSeconds = 27`, `0.5.27-exp21c.2`, `5ghz`, Tailscale `Running`). No settings field changed. HDMI and page as above. Command-R at `21:05:16.252Z`.
+- **C2 (counted):**
+  - Logger first sample at `uptimeSeconds = 44`. `0` poll errors, `0` reboots, HDMI `0` bad of `1,801`, validity `[]`.
+  - `accessUnitsNoSlot` delta `831`, `rtpRetransmits` `72`, lowest peer stack `8,500` B, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI median `-70` dBm (min `-82`), channel `100`.
+  - Viewer: decoded mean `29.54` fps, `53,165` frames, `0` reconnects, longest decode gap `1.029 s`.
+  - Page: `n=250 frames=54399 late=0` at `21:35:29.824Z`, so `30.00` fps. No token moved.
+- **D2 flash:** SHA-256 matched. Installed from `21:35:32Z` in `71 s`. Gate 4 ready at `21:36:54Z` (`uptimeSeconds = 30`, `0.5.27-exp21d.2`, `5ghz`, Tailscale `Running`). No settings field changed. Page before Command-R: `n=250 frames=57630 late=2`. Command-R sent at `21:37:12.005Z`.
+- **D2 (not used):**
+  - The page did not reload. The after-screenshot at `22:07:26Z` read `n=250 frames=112170 late=2`: the counter ran on from `57,630` without a break and `late` kept its old value. The page ran the whole time at `54,540` frames in about `1,819 s`, about `30.0` fps, but the soak did not start from the first frame as the method requires.
+  - `soak.sh` piped the Command-R step through `tail`, so a failure exit would not have been seen. The step now writes its output to a file and stops on a failure exit. A key that is accepted but does not reload the page is still only seen in the after-screenshot.
+  - **Decision (Claude, on procedure only):** D2 is not used and gets the single rerun after a reboot (Amendment 4 rule 1). Its device numbers are recorded for completeness: `accessUnitsNoSlot` delta `660`, `rtpRetransmits` `27`, lowest peer stack `8,416` B, RSSI median `-73` dBm, `0` reboots, `0` poll errors, HDMI `0` bad, decoded mean `29.63` fps, no token moved. They do not enter clause 1.
+  - RSSI pair C2/D2 (not used): `-70` and `-73`, `3` dB apart.
+- **D2 rerun reboot (approved, once):** `reboot` with `force = false` at `22:08:37Z` (`uptimeSeconds` `1,931` before). Gate 4 ready at `22:09:08Z` (`uptimeSeconds = 26`, `0.5.27-exp21d.2`, `5ghz`, Tailscale `Running`). Page `n=250 frames=115950 late=5`. Command-R at `22:09:26Z`.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
