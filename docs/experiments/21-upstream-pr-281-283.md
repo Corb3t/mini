@@ -122,7 +122,7 @@ Corbet approved these rules after the arm A trial and before the picture check o
 
 ## Results
 
-### Status: Picture Locked at `n=250`, Stage 1 Running
+### Status: Picture Locked at `n=250`, A1 Not Started (No Fresh Boot), Awaiting Corbet
 
 The `n=250` picture check decoded a mean of `29.69` fps, so `n=250` is locked for every soak (Amendment 3 rule 1). The expected page rate is `29.90` fps, so a soak counts only if its page rate is between `29.30` and `30.50` fps. `alexandria-kvm` was never queried.
 
@@ -211,6 +211,11 @@ The `n=250` picture check decoded a mean of `29.69` fps, so `n=250` is locked fo
   - **Device:** `2` poll errors of `181`, `0` reboots (`uptimeSeconds` `25,409 -> 25,589`), `accessUnitsNoSlot` delta `83`, `rtpRetransmits` delta `1,804`, lowest `peerTaskStackHighWatermark` `7,876` B, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI `-75` to `-73` dBm, `5ghz` channel `100`, Tailscale `Running`.
   - **Clients:** only `jetkvm-desk-hub` moved during the check. `anti-gravity` was last used at `15:09:55Z`, before it.
   - **Outcome:** `29.69 >= 29`, so `n=250` is locked.
+
+### Part 4: Stage 1
+
+- **A1 flash (`2026-12-23T15:16:03Z`):** The full SHA-256 of arm A `0.5.27-exp21a.2` matched. `tools/integration/lib/install.mjs` exited `0` with no output, because it installs nothing when the Mini already runs an image with the same ELF hash. The Mini did not reboot: `uptimeSeconds` went `25,665 -> 26,267`, `resetReason` stayed `power_on`. Gate 4 timed out at `15:26:10Z` on `rebooted = false`. Every other check passed (version, Wi-Fi `5ghz` channel `100`, Tailscale `Running`). No input was sent to the Mac and A1 did not start.
+- Every B soak starts from a fresh boot after its flash. Without a reboot, A1 would start `7.3 h` after a power-on reset, so the A and B arms would not start from the same state.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
