@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Usage: node target_screen.mjs --url=http://192.168.1.111 --out=<dir> --name=<prefix> [--reload] [--ui-root=<checkout>]
+// Usage: node target_screen.mjs --url=http://192.168.1.111 --out=<dir> --name=<prefix> [--reload | --reload-only] [--ui-root=<checkout>]
 // Saves one frame of the Mini's video as <prefix>.png (the target's screen through the Mini), the token
 // use list as <prefix>-tokens.json, and with --reload then sends Command-R (left GUI + R) once.
+// --reload-only sends Command-R without a new screenshot, after a separate screenshot was checked.
 // Never run during a soak.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +19,17 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const LEFT_GUI = 0x08;
 const HID_R = 0x15;
 
+async function commandR(rpc, record) {
+  try {
+    await rpc('keyboardReport', { modifier: LEFT_GUI, keys: [HID_R, 0, 0, 0, 0, 0] });
+    record.reloadAt = new Date().toISOString();
+    await sleep(60);
+  } finally {
+    await rpc('keyboardReport', { modifier: 0, keys: [0, 0, 0, 0, 0, 0] });
+  }
+  record.reloadSent = true;
+}
+
 const browser = await launchViewer(path.resolve(String(args['ui-root'] ?? process.cwd())));
 try {
   const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
@@ -28,6 +40,13 @@ try {
   await sleep(2000);
   const rpc = rpcClient({ url, token: null, page });
   const tokens = (await rpc('getApiAccess')).tokens.map(t => ({ name: t.name, client: t.client, role: t.role, lastUsedAt: t.lastUsedAt }));
+  if (args['reload-only']) {
+    const record = { at: new Date().toISOString(), tokens, reloadSent: false };
+    await commandR(rpc, record);
+    fs.writeFileSync(path.join(out, `${args.name}-tokens.json`), JSON.stringify(record, null, 2) + '\n');
+    console.log(JSON.stringify({ ...record, tokens: record.tokens.length }));
+    process.exit(0);
+  }
   const frame = await page.evaluate(() => {
     const video = document.querySelector('video');
     const canvas = document.createElement('canvas');
@@ -39,13 +58,7 @@ try {
   const file = path.join(out, `${args.name}.png`);
   fs.writeFileSync(file, Buffer.from(frame.png, 'base64'));
   const record = { at: new Date().toISOString(), screenshot: file, width: frame.width, height: frame.height, tokens, reloadSent: false };
-  if (args.reload) {
-    await rpc('keyboardReport', { modifier: LEFT_GUI, keys: [HID_R] });
-    await sleep(60);
-    await rpc('keyboardReport', { modifier: 0, keys: [] });
-    record.reloadSent = true;
-    record.reloadAt = new Date().toISOString();
-  }
+  if (args.reload) await commandR(rpc, record);
   fs.writeFileSync(path.join(out, `${args.name}-tokens.json`), JSON.stringify(record, null, 2) + '\n');
   console.log(JSON.stringify({ ...record, tokens: record.tokens.length }));
 } finally {

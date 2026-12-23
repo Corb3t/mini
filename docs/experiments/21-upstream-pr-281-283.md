@@ -122,9 +122,9 @@ Corbet approved these rules after the arm A trial and before the picture check o
 
 ## Results
 
-### Status: GATES 1 AND 2 PASSED AFTER AMENDMENT 1, Awaiting Corbet Before the First Flash
+### Status: Picture Check Below 29 fps Decoded, Awaiting Corbet to Reopen the Page With `n=250`
 
-The first build round stopped at Gate 1 (below). After Amendment 1, every bench and clean image leaves at least `145,328` B free. No image has been flashed, no Wi-Fi band has been changed, and `alexandria-kvm` was never queried.
+Arm A `0.5.27-exp21a.2` is on `mac-mini-kvm`. The `n=500` picture check decoded a mean of `28.79` fps, below the `29` fps line in Amendment 3, so the page must be reopened with `n=250` and checked once more. No soak has run. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 
@@ -189,10 +189,19 @@ The first build round stopped at Gate 1 (below). After Amendment 1, every bench 
   - `accessUnitsStalled`, `nackCount` and `pliCount` read `null`. No pass rule uses them.
   - **Other clients seen:** `anti-gravity` (`api`) last used at `03:43:33Z` and `jetkvm-command-center` (`daemon`) at `03:39:34Z`, both during the trial.
 
-### Part 3: Picture Check (Blocked)
+### Part 3: Picture Check
 
 - **`2026-12-23T04:03Z`:** The Mac sent no HDMI signal (`cable5v = true`, `tmdsClock = false`, `sync = false`) for at least `30 s`. `accessUnitsSent` stayed at `18,037` after the trial.
 - **`2026-12-23T04:11Z`:** The signal was back at `1920x1080` and `30` Hz. A `target_screen.mjs` probe without Command-R gave a full `1920x1080` frame, so the tool works. The frame showed the Mac's desktop with a Terminal window, another app and the Dock, not the sprites page. The Terminal showed the page started with `sprites.html?n=5000&hz=30` in a Chrome Beta kiosk window, not `n=500`. No input was sent. The picture check did not run.
+- **`2026-12-23T14:42:05Z`:** A screenshot without Command-R showed the sprites page full screen with `n=500 frames=8610 late=6`. At `14:42:49Z` it read `frames=9960 late=6`.
+- **First Command-R attempt (`14:42:49Z`):** The Mini refused it with `Invalid params`, because `keyboardReport` needs exactly `6` key slots and the tool sent `1`. No key reached the Mac. `target_screen.mjs` now sends `[0x15, 0, 0, 0, 0, 0]`, always sends the release report, and has a `--reload-only` mode, so the screenshot is checked before Command-R is sent.
+- **Mini reboot found before the check:** `getDeviceHealth` read `uptimeSeconds = 23,711` and `resetReason = power_on` at `14:43:27Z`, so the Mini powered on again at about `08:08Z`. Gate 4 had read `391` s at `03:33:07Z`. This happened on arm A with no soak or check running. The Mini came back on `0.5.27-exp21a.2`, `5ghz` channel `100` and Tailscale `Running`. The cause is not known. A `power_on` reset is a loss of supply, not a firmware panic or watchdog.
+- **Picture check (`picture-check-armA-not-a-soak`, never counted as a soak):** Command-R was sent at `14:43:26.369Z`. The logger ran `180 s`. The after-screenshot at `14:46:33.861Z` read `n=500 frames=5610 late=0`.
+  - **Page rate:** `5,610` frames in `187.5 s` is `29.92` fps. Command-R did reset the page.
+  - **Decoded at the viewer:** mean `28.79` fps, median `29`, p5 `24.35`, `117` one-second samples below `29.5`, `5,153` frames decoded, `4` dropped, `81` packets lost, `9` freezes, longest decode gap `1.434 s`. `1` peer connection, `0` reconnects, validity `[]`.
+  - **Device:** `0` poll errors, `0` reboots, `accessUnitsNoSlot` delta `221`, `rtpRetransmits` delta `1,672`, lowest `peerTaskStackHighWatermark` `7,876` B, Wi-Fi `disconnects` `0`, `linkRefreshFailures` `0`, RSSI `-70` to `-69` dBm, encoder fps mean `30`.
+  - **Clients:** `jetkvm-desk-hub` advanced to `14:46:25Z`. `anti-gravity` (`api`, view role) was last used at `14:43:27Z`, the second the check started, although Antigravity was reported paused. No other token moved.
+  - **Outcome:** Mean decoded fps `28.79` is below `29`, so Amendment 3 rule 1 applies: Corbet reopens the page with `n=250` and the check runs once more. That value is then locked.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
