@@ -138,11 +138,21 @@ Corbet set these rules after the `n=250` picture check and before any soak. No s
 8. **Flashes approved, to `mac-mini-kvm` only, with the full SHA-256 verified before each:** arm C `0.5.27-exp21c.2` (`9bc3a9c043eb4db38fc66c8475627aa93f834d8a5ca244aad933fecd98abf1b8`), arm D `0.5.27-exp21d.2` (`9b7451f41e95474a0b94891295f00d55108935647733005553402ad4034e33a0`), and at the end the restore image `0.5.27-fork-a986922` (`27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`). The first arm C flash and the restore both rewrite the C5 Wi-Fi chip, so nothing is done to the Mini until Gate 4 passes.
 9. **After the first arm C flash:** Confirm the sprites page still fills the screen at `n=250`. If it does not, stop and tell Corbet. Every other rule from Amendments 1 to 3 still applies.
 
+### Amendment 5 (2026-12-23, Written After C1 Data Existed and Before Any Arm D Data)
+
+Corbet set these rules after C1 had run and before any arm D flash or soak. They change the client rules only. All thresholds are unchanged.
+
+1. **C1 counts.** It ran with no API token in use: no token's `lastUsedAt` moved during it, Desk Hub included.
+2. **No API clients:** Every remaining soak (`D1, C2, D2, C3, D3`) must match C1. Desk Hub stays off for all of them. Corbet reports Desk Hub normally posts every `15 s`, so its silence since `16:23Z` means it is stopped.
+3. **Any token use voids a soak:** If any API token's `lastUsedAt` moves during a soak, that soak is not used and follows the single rerun rule. This replaces the client list in Amendment 3 rule 3 and the Antigravity rule in Amendment 4 rule 6.
+4. **Scope:** The Stage 1 result describes the Mini without Desk Hub traffic.
+5. **Run-to-run spread on one arm:** The unused C1 attempt had `1,303` send-slot drops and the counted C1 had `796`, on the same image `0.5.27-exp21c.2`. One arm can vary this much between runs. The pass rule does not change because of it. The final report lists the drops of every soak and says plainly if the difference between arms is no larger than the difference between runs of the same arm.
+
 ---
 
 ## Results
 
-### Status: C1 Counts (Corbet), Desk Hub Still Silent, D1 Not Started
+### Status: Amendment 5 Written, Stage 1 Continuing From D1
 
 The Mini runs arm C `0.5.27-exp21c.2`. `alexandria-kvm` was never queried.
 
