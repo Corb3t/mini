@@ -1,0 +1,79 @@
+# Upstream PRs 281 and 283 on the Fork (`21-upstream-pr-281-283`)
+
+## Method and Locked Decision Rule (Written Before Any Hardware Test)
+
+### Background and Hypotheses
+
+Upstream `jetkvm/mini` has two open Wi-Fi transport pull requests that target faults the fork has measured itself:
+
+- **PR 281** (`f4893d2`, `webrtc_transport: service HID and audio between video packets and back off UDP ENOBUFS`): adds a weak `esp_peer_video_packet_sent()` hook so the peer task services up to two queued datagrams, keyboard changes and up to four audio packets at most every `3 ms` inside `esp_peer_send_video()`, and replaces `10 ms` tick sleeps on UDP `ENOBUFS`/`ENOMEM` with `1, 2, 4, 8, 8, 8, 8 ms` `esp_timer` backoff (`39 ms` cap). Upstream tested it in simulation only and asks for a hardware check of `peer_task_stack_high_watermark` on the `16 KB` peer stack.
+- **PR 283** (`0d5d871`, `Hold video back on a weak Wi-Fi link instead of dropping packets in the C5`): ships a new ESP32-C5 network adapter image that waits up to about `100 ms` for a Wi-Fi TX buffer (`MAX_WIFI_STA_TX_RETRY` `2 -> 100`) and passes frames up to `300` bytes while ESP-Hosted throttles. The P4 rewrites the C5 at every boot when the embedded image differs.
+
+Hypothesis B: PR 281 cuts send-slot drops (`accessUnitsNoSlot`, about `1`/min in Report 20's soak) and key latency during `1080p` keyframe bursts (Report 06: `50.61 ms` stock p95), without exhausting the peer task stack.
+
+Hypothesis C: PR 283 cuts RTP retransmissions on a weak `2.4 GHz` link without adding link refresh failures or Wi-Fi disconnects.
+
+### Firmware Arms
+
+All four arms are Wi-Fi images built by `tools/combined_load/runner/build.mjs` with `tools/benches/mac-mini-wifi.env` (`MEMORY_OWNERS=1`, `VIDEO_TUNING=1`, `USB_DEBUGGING=1`, identical on every arm). Each arm also gets a clean release build (`BOARD=wifi`, every other build argument at its default) for the flash table.
+
+| Arm | Branch | Contents | Bench version |
+| --- | --- | --- | --- |
+| A | `exp/21-arm-a` | fork `main` (`a986922`) merged with upstream `main` (`3fccf2a`) | `0.5.27-exp21a` |
+| B | `exp/21-arm-b` | arm A + PR 281 (`f4893d2`) | `0.5.27-exp21b` |
+| C | `exp/21-arm-c` | arm A + PR 283 (`0d5d871`) | `0.5.27-exp21c` |
+| D | `exp/21-arm-d` | arm A + PR 281 + PR 283 | `0.5.27-exp21d` |
+
+### Gates Before Any Hardware Test
+
+1. **Flash headroom:** Stop if any arm's image leaves less than `100 KiB` (`102,400` B) free in the `6 MiB` (`6,291,456` B) OTA slot. Both the bench image and the clean image are reported. If the two disagree on the gate, stop and ask Corbet which one governs.
+2. **Host tests:** The full host suite (`Dockerfile` target `host-tests`, which runs `tools/run_all_tests.sh` after `idf.py reconfigure`) runs on each arm. A suite that fails on B, C or D but passes on A stops that arm.
+3. **Unit and approvals:** `mac-mini-kvm` (`192.168.1.111`, device ID `80f1b2dbb4ec`) only. `alexandria-kvm` is never queried or touched. Ask Corbet before every flash, naming the unit and the exact image (version, size, SHA-256), and before every Wi-Fi band change.
+4. **C5 rewrite:** After any flash of an image whose embedded C5 image differs from the one on the unit (every move onto or off arm C or D), wait until the Mini answers `/webrtc/stats?details=1` with `uptimeSeconds` counting, Wi-Fi `connected = true`, the expected `version`, and Tailscale `Running`. Do nothing else until then.
+5. **Starting state:** Before the first flash, record the running version, image SHA-256 (if the matching artifact exists), configured Wi-Fi band, active channel and RSSI, and Tailscale state. These are restored at the end.
+
+### Shared Soak Workload (Every 30-Minute Run)
+
+- One headless Chromium WebRTC viewer decoding live `1920x1080` video for `1,800 s`, Tailscale `Running`, Desk Hub posting normally.
+- The target `Mac-mini.local` shows the same full-screen moving test picture in every run of every arm.
+- `1 Hz` logging of `/webrtc/stats?details=1`: encoder fps, `accessUnitsNoSlot`, `rtpRetransmits`, `peerTaskStackHighWatermark`, Wi-Fi `rssiDbm`, channel, `disconnects`, disconnect reason, `linkRefreshFailures`, plus browser decoded fps and dropped frames.
+- Counter results are per-run deltas (last sample minus first sample). `peerTaskStackHighWatermark` is the lowest sampled value.
+
+### Protocol B (Arm B Against Arm A, Band as Found at Start)
+
+- **Order:** `A1 -> B1 -> A2 -> B2 -> A3 -> B3`, one `30`-minute soak each.
+- **Keyframe burst windows:** In each soak, at `t = 480 s`, `960 s` and `1,440 s`, run the Report 06 `keyframeBurst1080p30` condition: `45 ms` drop pulses on video RTP arriving at the viewer every `260 ms`, which make Chromium send real PLIs, while the viewer sends `60` unique keys (`2 x 30`, `KeyA..KeyZ, Digit1..Digit4`, `50 ms` interval, `18 ms` hold). Latency is browser send to `Mac-mini.local` key receipt, clock-calibrated by minimum-RTT probes. `180` keys per soak, `540` per arm. The p95 is taken per soak, then averaged over the `3` soaks.
+- **Locked pass rule (all four must hold):**
+  1. **Send-slot drops:** 3-run mean `accessUnitsNoSlot` delta on B `<= 0.5 x` the 3-run mean on A.
+  2. **Keyframe burst key latency:** 3-run mean key p95 on B `<= 0.8 x` the 3-run mean on A.
+  3. **Peer stack:** lowest `peerTaskStackHighWatermark` on B across all `3` soaks `> 2,048` B.
+  4. **Combined load:** `tools/combined_load/run.sh mac-mini-wifi --list=short` passes once on arm B.
+- **Not evaluable:** If arm A's 3-run mean `accessUnitsNoSlot` delta is below `10`, Clause 1 cannot show a halving. Protocol B is then reported **INCONCLUSIVE**, never PASS.
+- Lost or duplicated keys on B count as a failure of Clause 2.
+
+### Protocol C (Arm C Against Arm A, Weak 2.4 GHz Link)
+
+- **Band:** Ask Corbet, then pin `mac-mini-kvm` to `2.4ghz`. Run a `10`-minute idle preflight with no test running. The link counts as weak only if the preflight median `rssiDbm` is `<= -65` dBm. If it is stronger, stop and report. Do not move the unit or the access point to make it weaker.
+- **Order:** `A1 -> C1 -> A2 -> C2 -> A3 -> C3`, one `30`-minute soak each, shared workload, no keyframe burst windows and no artificial drops.
+- **Locked pass rule (all three must hold):**
+  1. **Retransmits:** 3-run mean `rtpRetransmits` delta on C `<= 0.5 x` the 3-run mean on A.
+  2. **Link refresh:** total `linkRefreshFailures` delta over the `3` C soaks `<=` the total over the `3` A soaks.
+  3. **Disconnects:** total Wi-Fi `disconnects` delta over the `3` C soaks `<=` the total over the `3` A soaks.
+- **Not evaluable:** If arm A's 3-run mean `rtpRetransmits` delta is below `50`, Protocol C is **INCONCLUSIVE**, never PASS.
+
+### Protocol D (Only If B and C Both PASS)
+
+- Arm D runs Protocol B against a fresh arm A on the starting band, then Protocol C against a fresh arm A on `2.4 GHz`, with the same order, counts and clauses. D passes only if it meets every clause of both.
+
+### Fixed Rules
+
+- Do not tune after seeing data. No change to thresholds, workloads, durations, the test picture, unit placement or build flags once the first soak starts.
+- A soak with a Wi-Fi disconnect still counts (Protocol C counts disconnects). A soak whose viewer harness crashed is rerun once, in the same slot, and the rerun is recorded.
+- When testing ends for any reason: restore the starting image and Wi-Fi band on `mac-mini-kvm`, wait for the C5 rewrite and full boot, confirm Tailscale `Running`, and ask Corbet to turn the password back on.
+- No upstream pull request, review or comment.
+
+---
+
+## Results
+
+_Not started._
