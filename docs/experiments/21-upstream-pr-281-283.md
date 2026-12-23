@@ -142,7 +142,7 @@ Corbet set these rules after the `n=250` picture check and before any soak. No s
 
 ## Results
 
-### Status: C1 Rerun Done, Desk Hub Was Silent During It, Awaiting Corbet Before D1
+### Status: C1 Counts (Corbet), Desk Hub Still Silent, D1 Not Started
 
 The Mini runs arm C `0.5.27-exp21c.2`. `alexandria-kvm` was never queried.
 
@@ -259,6 +259,8 @@ The Mini runs arm C `0.5.27-exp21c.2`. `alexandria-kvm` was never queried.
   - Page: `n=250 frames=54390 late=0` at `17:23:26.970Z`, `1,813.4 s` after Command-R, so `29.99` fps.
   - **Tokens:** no token's `lastUsedAt` moved during the soak, including `anti-gravity` and `jetkvm-desk-hub`. Desk Hub made no call to the Mini for the whole soak, unlike the trial, both picture checks and the first C1 attempt.
   - After the reboot, `getApiAccess` showed older `lastUsedAt` values (`anti-gravity` `16:18:35Z`, Desk Hub `16:23:08Z`) than before it (`16:44:00Z`). The Mini seems to keep the latest use in memory and write it to flash only now and then. A token use inside a soak is still seen, because no soak contains a reboot.
+
+- **Corbet ruled that C1 counts** and asked for Desk Hub to be running from D1 on. Before the D1 flash, `getApiAccess` was polled each minute from `19:31:37Z` to `19:37:54Z`. Desk Hub's token stayed at `16:23:08Z` and no other token moved. The D1 flash did not start. The Mini still runs `0.5.27-exp21c.2` (`uptimeSeconds = 9,943`).
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
