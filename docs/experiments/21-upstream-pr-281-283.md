@@ -76,4 +76,48 @@ All four arms are Wi-Fi images built by `tools/combined_load/runner/build.mjs` w
 
 ## Results
 
-_Not started._
+### Status: STOPPED AT GATE 1 (Flash Headroom), Awaiting Corbet
+
+Arm B's bench image leaves `99,344` B free, below the `102,400` B gate. Its clean image leaves `103,632` B, above it. The locked rule says to stop and ask Corbet which build governs when the two disagree. No image has been flashed, no Wi-Fi band has been changed, and `mac-mini-kvm` has not been touched. `alexandria-kvm` was never queried.
+
+### Part 1: Branches, Images and Host Tests
+
+- **Upstream refs:** upstream `main` `3fccf2a`, PR 281 head `f4893d2`, PR 283 head `0d5d871`, fork `main` `a986922`. Every merge was clean, with no conflicts.
+- **Worktrees:** `~/.worktrees/jetkvm-mini/exp-21-arm-{a,b,c,d}`.
+
+#### Image Sizes and Free Space in the `6 MiB` (`6,291,456` B) OTA Slot
+
+| Arm | Commit | Bench image (B) | Bench free (B) | Clean image (B) | Clean free (B) | Gate (`>= 102,400` B free) |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | `c3c0f17` | `6,188,640` | `102,816` (`100.4` KiB) | `6,184,352` | `107,104` (`104.6` KiB) | pass / pass |
+| B | `a85654f` | `6,192,112` | **`99,344`** (`97.0` KiB) | `6,187,824` | `103,632` (`101.2` KiB) | **FAIL** / pass |
+| C | `b19c170` | `6,182,224` | `109,232` (`106.7` KiB) | `6,177,968` | `113,488` (`110.8` KiB) | pass / pass |
+| D | `db27c33` | `6,185,696` | `105,760` (`103.3` KiB) | `6,181,424` | `110,032` (`107.5` KiB) | pass / pass |
+
+- PR 281 adds `3,472` B to the image (B minus A). PR 283 removes `6,416` B, because its C5 adapter image is `6,408` B smaller. D is smaller than A.
+- Bench images carry `MEMORY_OWNERS=1`, `VIDEO_TUNING=1` and `USB_DEBUGGING=1`, which cost `4,288` B over clean on every arm.
+
+| Arm | Bench SHA-256 | Clean SHA-256 |
+| --- | --- | --- |
+| A | `4fe6b58fbc90f256bf7306b2ef4644f869d982b323cb9f58bbf823e9a7257c0b` | `e2ff3131536fd82e34c8bb74f58262ddc4f986de30713fd8538fa90d05ea0765` |
+| B | `07877e5a0748b74e3f69f943dbb3d2f4b51265548a0643c88646243be786bf7d` | `904fdfe5ea44a15d1d5db54699a129da36d685e9367c3c31b0a0e52bc1161a2b` |
+| C | `a5fa59b6451da3d7408e7672883649a3c4864046c66928c786aee1537bc281a5` | `8f6e26c80c119c6dea5d77246c54ed1225120542485a03d42377e5ad22d1b318` |
+| D | `f4a3359a019b90fb864dfea1abe8d2e7795926bc1cca442b647622ba618087fe` | `c207ec67aabf9e00872a17e8453fb8a7b19ac5fb110d3389b4d73c66b87d532a` |
+
+#### Host Tests (`Dockerfile` Target `host-tests`, Local Docker on the Mac Mini)
+
+| Arm | Suites passed | Suites failed | Failing subtest |
+| --- | --- | --- | --- |
+| A | `91` | `1` | `tools/combined_load` unit test `250` |
+| B | `91` | `1` | same |
+| C | `91` | `1` | same |
+| D | `91` | `1` | same |
+
+- The one failure is identical on all four arms: `the Linux watch reports each move of a mouse that sends 250 at once ...` fails with `the watch wrote 0 lines` (`283` pass, `1` fail in that suite). The test needs a Linux input device, which local Docker on macOS does not give the container. Because it fails on A too, Gate 2 does not stop any arm.
+- PR 281's new suites ran and passed on B and D inside `components/webrtc_transport/tests/run_host_tests.sh`, including `turns within a video send: interval, bounded receive, sound, full queue, service video, disconnect: OK`.
+
+### Harness Notes (Measured Facts Before Any Hardware Test)
+
+- The Report 06 bench (`bench_exp06.mjs`, `host_workload_agent.py`) and the Report 20 soak logger were never committed. Protocol B's keyframe burst windows need them rebuilt, plus a key receipt agent on `Mac-mini.local` and a way to drop video RTP pulses at the viewer (`dnctl`/`pfctl` with `sudo` on the Mac, or a Linux container with `NET_ADMIN`).
+- `mac-mini-kvm` answers `401 Authentication required` on `/device` and `/webrtc/stats`. The starting image and band can't be read until the password is off.
+- The clean `0.5.26-keepbuf` image from Report 20 (SHA-256 `363fe02e...`) isn't on disk. If it is still the running image, restoring it means rebuilding `046c95e`, and the rebuilt hash may differ.
