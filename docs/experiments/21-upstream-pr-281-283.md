@@ -88,11 +88,53 @@ Corbet approved these changes after the headroom gate stopped the experiment. At
 
 ## Results
 
-### Status: STOPPED AT GATE 1 (Flash Headroom), Awaiting Corbet
+### Status: GATES 1 AND 2 PASSED AFTER AMENDMENT 1, Awaiting Corbet Before the First Flash
 
-Arm B's bench image leaves `99,344` B free, below the `102,400` B gate. Its clean image leaves `103,632` B, above it. The locked rule says to stop and ask Corbet which build governs when the two disagree. No image has been flashed, no Wi-Fi band has been changed, and `mac-mini-kvm` has not been touched. `alexandria-kvm` was never queried.
+The first build round stopped at Gate 1 (below). After Amendment 1, every bench and clean image leaves at least `145,328` B free. No image has been flashed, no Wi-Fi band has been changed, and `alexandria-kvm` was never queried.
 
-### Part 1: Branches, Images and Host Tests
+### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
+
+- **Option commit:** `c49880a` on `exp/21-arm-a`, merged into B (`cc118c1`), C (`e94ec18`) and D (`a6f0423`). `sdkconfig.defaults` is identical on all four arms.
+- **Generated sdkconfig:** On all `8` images, `build/config/sdkconfig.json` has `JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE: false` and `sdkconfig.h` defines no `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE`. These were read from an export stage that reused the image build's cached layers.
+- **Firmware blob:** The first and last `512` B of `lt7911exs_hdmi.bin` appear in none of the `8` `.bin` files.
+
+| Arm | Commit | Bench version | Bench image (B) | Bench free (B) | Clean image (B) | Clean free (B) | Gate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | `c49880a` | `0.5.27-exp21a.2` | `6,142,656` | `148,800` | `6,138,384` | `153,072` | pass |
+| B | `cc118c1` | `0.5.27-exp21b.2` | `6,146,128` | `145,328` | `6,141,856` | `149,600` | pass |
+| C | `e94ec18` | `0.5.27-exp21c.2` | `6,136,256` | `155,200` | `6,131,984` | `159,472` | pass |
+| D | `a6f0423` | `0.5.27-exp21d.2` | `6,139,728` | `151,728` | `6,135,440` | `156,016` | pass |
+
+- The option saves `45,984` B on every arm, which is `7,864` B more than the `38,120` B firmware file because the flash-sync code drops out too.
+
+| Arm | Bench SHA-256 | Clean SHA-256 |
+| --- | --- | --- |
+| A | `1629dff4f643c347af04d0951e90bbad177c27a113856bde940eae530d18f4c3` | `c60115d09bd92fc4826b535c001636e513adf2172b00bf29ae791dae84ba7999` |
+| B | `f25b45963dccbd8a391077b6396be251ac068a70cab60e0778d0ff946f4cd758` | `185c47b59f64fe9c5df97252fa2bbbfb2b26d86dfb6ad85a40e69f4829b2aa17` |
+| C | `9bc3a9c043eb4db38fc66c8475627aa93f834d8a5ca244aad933fecd98abf1b8` | `4f113d1a7c4667d78100b81fc8ee4fbbc0da35d3009a222adaba2ac6cfbd754e` |
+| D | `9b7451f41e95474a0b94891295f00d55108935647733005553402ad4034e33a0` | `875017449e6d21624b0d78428e91bb9d71550dd3bf254a113c2226b75fb0e568` |
+
+| Arm | Host suites passed | Failed | Note |
+| --- | --- | --- | --- |
+| A | `91` | `1` | `tools/combined_load` unit test `250` (Linux input watch) |
+| B | `91` | `1` | same |
+| C | `91` | `1` | same |
+| D | `92` | `0` | the same subtest passed this time |
+
+- Subtest `250` failed on A, B and C in both rounds and on D in round 1, then passed on D in round 2. It is flaky under local Docker on macOS and is not caused by either PR.
+
+### Starting State and Restore Image
+
+- **Running build (`getLocalVersion`, 2026-12-22, `claude-code` token, control role):** `sku = jetkvm-mini-wireless`, `systemVersion = 0.5.27-fork-a986922`, device ID `80f1b2dbb4ec`. That is fork `main` after PR 44, not `0.5.26-keepbuf`.
+- The control-role token gets `401` on `/webrtc/stats` and needs the admin role for `getWifiSettings` and `getTailscaleStatus`. The band is treated as `5ghz` from Report 20 until it can be confirmed, and the running image's build flags are unknown.
+- **Restore images (commit `a986922`, version `0.5.27-fork-a986922`, worktree `~/.worktrees/jetkvm-mini/restore-a986922`):**
+  - Clean: `6,180,960` B, SHA-256 `27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`.
+  - Bench flags (`MEMORY_OWNERS`, `VIDEO_TUNING`, `USB_DEBUGGING`): `6,185,248` B, SHA-256 `10548132c1dc7650ada16384f413c27dc06ec6d0edd8d35fc46409b0a199323b`.
+  - The flavor that matches the running image is chosen once its stats can be read.
+
+### Part 1: First Build Round (Stopped at Gate 1)
+
+Arm B's bench image left `99,344` B free, below the `102,400` B gate, while its clean image left `103,632` B. Corbet ruled that neither image governs and approved Amendment 1.
 
 - **Upstream refs:** upstream `main` `3fccf2a`, PR 281 head `f4893d2`, PR 283 head `0d5d871`, fork `main` `a986922`. Every merge was clean, with no conflicts.
 - **Worktrees:** `~/.worktrees/jetkvm-mini/exp-21-arm-{a,b,c,d}`.
