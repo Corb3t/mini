@@ -72,6 +72,18 @@ All four arms are Wi-Fi images built by `tools/combined_load/runner/build.mjs` w
 - When testing ends for any reason: restore the starting image and Wi-Fi band on `mac-mini-kvm`, wait for the C5 rewrite and full boot, confirm Tailscale `Running`, and ask Corbet to turn the password back on.
 - No upstream pull request, review or comment.
 
+### Amendment 1 (2026-12-22, Written Before Any Hardware Data Existed)
+
+Corbet approved these changes after the headroom gate stopped the experiment. At the time of writing, no image from this experiment had been flashed, no soak had run, and no hardware measurement of any arm existed. The only data were build sizes and host test results. All thresholds above are unchanged.
+
+1. **Build option, identical on every arm:** `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` is set in `sdkconfig.defaults` by one commit on `exp/21-arm-a`, and that commit is merged into `exp/21-arm-b`, `exp/21-arm-c` and `exp/21-arm-d`. Upstream PR 205 embeds the `38,120` B LT7911EXS bridge firmware, and `mac-mini-kvm` carries the TC358743, so the image is never used on this unit. The gate stays as written: every bench and clean image must leave at least `102,400` B free, or the experiment stops again. Each generated sdkconfig must show the option off.
+2. **Protocol B runs in two stages:**
+   - **Stage 1:** the six alternating `30`-minute soaks (`A1 -> B1 -> A2 -> B2 -> A3 -> B3`) without keyframe burst windows, judged on Clause 1 (send-slot drops), Clause 3 (peer stack) and Clause 4 (short combined load list), plus the Clause 1 not-evaluable rule.
+   - **Stage 2:** Clause 2 (keyframe burst key latency), with the burst windows as specified above, run only if Stage 1 passes.
+   - Passing Stage 1 alone is reported as **STAGE 1 PASSED**, never as an overall pass.
+   - Protocol D's Protocol B half follows the same two stages.
+3. **Restore image:** The starting image is matched by commit and version, not by SHA-256, because a rebuild need not reproduce the original bytes.
+
 ---
 
 ## Results
