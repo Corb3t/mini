@@ -152,9 +152,9 @@ Corbet set these rules after C1 had run and before any arm D flash or soak. They
 
 ## Results
 
-### Status: Stage 1 Running (D1 and C2 Counted, D2 Not Used, D2 Rerun Running)
+### Status: Stopped After D2r, Restored, Waiting for Corbet
 
-The Mini runs arm D `0.5.27-exp21d.2`. `alexandria-kvm` was never queried.
+The Mini runs the restore image `0.5.27-fork-a986922`. `alexandria-kvm` was never queried.
 
 ### Part 1b: Rebuild With `CONFIG_JETKVM_HDMI_BRIDGE_LT7911EXS_EMBED_FIRMWARE=n` (Amendment 1)
 
@@ -293,6 +293,32 @@ The Mini runs arm D `0.5.27-exp21d.2`. `alexandria-kvm` was never queried.
   - **Decision (Claude, on procedure only):** D2 is not used and gets the single rerun after a reboot (Amendment 4 rule 1). Its device numbers are recorded for completeness: `accessUnitsNoSlot` delta `660`, `rtpRetransmits` `27`, lowest peer stack `8,416` B, RSSI median `-73` dBm, `0` reboots, `0` poll errors, HDMI `0` bad, decoded mean `29.63` fps, no token moved. They do not enter clause 1.
   - RSSI pair C2/D2 (not used): `-70` and `-73`, `3` dB apart.
 - **D2 rerun reboot (approved, once):** `reboot` with `force = false` at `22:08:37Z` (`uptimeSeconds` `1,931` before). Gate 4 ready at `22:09:08Z` (`uptimeSeconds = 26`, `0.5.27-exp21d.2`, `5ghz`, Tailscale `Running`). Page `n=250 frames=115950 late=5`. Command-R at `22:09:26Z`.
+- **D2r (not used, viewer stopped):**
+  - Page: `n=250 frames=54398 late=0` after the soak, so Command-R did reset the page and the page rate was `30.00` fps.
+  - Device: `0` reboots (`uptimeSeconds` `47 -> 1,846`), `5` poll errors, HDMI `0` bad of `1,796`, `disconnects` `0`, `linkRefreshFailures` `0`, RSSI median `-73` dBm (min `-75`), channel `100`, lowest peer stack `8,320` B, no token moved.
+  - Video: `accessUnitsSent` `38,866` (every other soak sent `53,168` to `53,480`), `accessUnitsNoSlot` `743`, `rtpRetransmits` `4,475`. The viewer had `11` peer connections (`10` reconnects), decoded `33,740` frames, and its longest gap without a decoded frame was `255.6 s`. The trouble ran from `22:21:54Z` to about `22:36:35Z` (Mini uptime `793` to about `1,673`).
+  - **Cause, on this MacBook (`Corbets-MacBook-Pro`), which runs the viewer and the logger:** `pmset -g log` shows `Display is turned off` at `22:21:54Z`, the same second, with the viewer's Chrome for Testing releasing its `WebRTC has active PeerConnections` assertion. The MacBook then went into `Maintenance Sleep` and `DarkWake` cycles and woke at `22:35:54Z` (`Wake from Deep Idle ... lid ... multi-touch/HID Activity`), `41 s` before the trouble ended. The video loss came from the viewer host, not from the firmware.
+  - **Rule:** The viewer stopped for a reason other than the Mini (Amendment 2 rule 2), so D2r is not used. It is the second unused soak on arm D after D2, so the rule says stop and ask Corbet.
+- **Stopped:** At `23:08:45Z`, Claude stopped the soaks under Amendment 3 rule 10 when it first saw D2r, before the cause was known. C3 had been flashed (SHA-256 matched, installed from `22:39:41Z` in `67 s`, Gate 4 at `22:41:10Z`, `uptimeSeconds = 38`) and its soak had run from `22:41:26Z` for about `27` minutes. It was stopped before its end, has no result and is not used. D3, the short combined load list, Protocol C and Stage 2 did not run.
+- **Restore:** The full SHA-256 matched `27939136cd2ba9ee34418b993b1f822c42d57d1e2d1f139d87599e676e6f119c`. Installed from `23:08:50Z` in `72 s`. The installer exited `2`: it could not store the old settings again (`setNetworkSettings: Invalid network settings`). Gate 4 ready at `23:10:14Z`: `uptimeSeconds = 30`, `resetReason = software`, `0.5.27-fork-a986922`, `5ghz` channel `100`, Tailscale `Running`. The only settings field that changed is `getNetworkSettings.webrtc_udp_port_range` (`''` to absent, a field the older image does not have). Auto update off, dev channel off, USB debugging off, update API `https://api.jetkvm.com`, `MEMORY_OWNERS` and `VIDEO_TUNING` absent.
+
+#### Stage 1 Soaks
+
+| Soak | Arm | Status | `accessUnitsNoSlot` | Lowest peer stack (B) | RSSI median (dBm) | `accessUnitsSent` | Reconnects |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C1 (first) | C | not used: token used | `1,303` | `7,876` | `-70` | | `0` |
+| C1 | C | counted | `796` | `8,676` | `-67` | `53,203` | `0` |
+| D1 | D | counted | `519` | `7,856` | `-69` | `53,480` | `0` |
+| C2 | C | counted | `831` | `8,500` | `-70` | `53,168` | `0` |
+| D2 | D | not used: page did not reload | `660` | `8,416` | `-73` | `53,340` | `0` |
+| D2r | D | not used: viewer host slept | `743` | `8,320` | `-73` | `38,866` | `10` |
+| C3 | C | stopped at about 27 min | | | | | |
+| D3 | D | not run | | | | | |
+
+- **Clause 1 (D mean `accessUnitsNoSlot` at most half the C mean):** not decided. It needs three counted soaks per arm. Counted so far: C `796` and `831` (mean `813.5`), D `519`. Within-arm spread on C is `1,303` against `796` (`507`) when the unused first C1 is included, and `35` across the two counted C soaks. The one counted D soak is `294.5` below the C mean, smaller than that `507` within-arm spread. D at `519` is above half the C mean (`406.75`).
+- **Clause 2 (lowest D peer stack above `2,048` B):** not decided. Every D soak so far, used or not, stayed at `7,856` B or above.
+- **Clause 3 (short combined load on D):** not run.
+- No overall result. Stage 1 is incomplete and the result describes the Mini without Desk Hub traffic.
 
 ### Part 1: First Build Round (Stopped at Gate 1)
 
