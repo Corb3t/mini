@@ -336,6 +336,13 @@ Corbet decided that Stage 1 stays incomplete. D2r is not counted and no more soa
 - **D2 was ruled unused after its count was visible.** The evaluation printed its `660` drops before Claude decided it was not used. The decision rested on the page not reloading, but it was not made blind to the number.
 - **Input delay was not measured.** Stage 2 (key latency) did not run. Lower input delay is the main claim of pull request 281, and this report has no data on it.
 
+#### Soak Scripts Committed After Stage 1
+
+The scripts that ran Stage 1 are in `docs/experiments/tools/exp21/` (`soak.sh`, `stage1.sh`, `finish.sh`, `evaluate.py`, `decide.py`, `fields.sh`, `fieldcmp.py`, `page_rpc.mjs`). They read the work folder from `EXP21_DIR`. Two checks were added after Stage 1 stopped and have not run on a soak:
+
+- **Host awake (`host_awake.sh`):** `soak.sh` refuses to start (exit `17`) unless this MacBook runs on AC power with its lid open. It then holds `caffeinate -dims` until the soak ends and checks that the display, idle and system sleep assertions are held. Tested here on AC power with the lid open, and with fake `pmset` and `ioreg` outputs for battery power and a closed lid.
+- **Counter restart (`restart_check.py`):** `target_screen.mjs --confirm-restart=5` grabs one frame `5 s` after Command-R. `soak.sh` stops (exit `16`) unless that frame was taken within `10 s` of Command-R, reads `n=250`, and shows no more frames than `30.5` per second since Command-R. Six unit tests cover it, including D2's counter that ran on.
+
 ### Part 1: First Build Round (Stopped at Gate 1)
 
 Arm B's bench image left `99,344` B free, below the `102,400` B gate, while its clean image left `103,632` B. Corbet ruled that neither image governs and approved Amendment 1.
