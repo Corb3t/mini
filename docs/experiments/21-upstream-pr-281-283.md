@@ -248,6 +248,8 @@ The Mini runs arm C `0.5.27-exp21c.2`. One C1 rerun is allowed, with the Mini `r
   - Page: `n=250 frames=54390 late=0` at `16:07:18.573Z`, `1,813.7 s` after Command-R, so `29.99` fps (inside `29.30` to `30.50`).
   - **Not used:** the `anti-gravity` token's `lastUsedAt` moved from `15:23:06Z` to `16:02:31Z`, inside the soak (Amendment 4 rule 6). Its uses today: `14:43:27Z`, `15:09:55Z`, `15:23:06Z`, `16:02:31Z`.
 
+- **After Corbet stopped every Gemini and Antigravity process on both Macs (reported about `16:24Z`):** the `anti-gravity` token was still used at `16:23:47Z`, `16:25:21Z` and `16:28:58Z` (`getApiAccess` polled each minute from `16:25Z` to `16:33Z`). No process on `Corbets-MacBook-Pro` held a connection to the Mini. The `monitor` token was last used on `2026-12-11`, although `jetkvm-monitor` is running. The C1 rerun did not start.
+
 ### Part 1: First Build Round (Stopped at Gate 1)
 
 Arm B's bench image left `99,344` B free, below the `102,400` B gate, while its clean image left `103,632` B. Corbet ruled that neither image governs and approved Amendment 1.
