@@ -155,6 +155,20 @@ The first build round stopped at Gate 1 (below). After Amendment 1, every bench 
   - Bench flags (`MEMORY_OWNERS`, `VIDEO_TUNING`, `USB_DEBUGGING`): `6,185,248` B, SHA-256 `10548132c1dc7650ada16384f413c27dc06ec6d0edd8d35fc46409b0a199323b`.
   - The flavor that matches the running image is chosen once its stats can be read.
 
+### Part 2: Arm A Flash and Harness Trial (Not a Soak)
+
+- **Flash (approved by Corbet for this one flash):** `0.5.27-exp21a.2`, commit `c49880a`, `6,142,656` B. The full SHA-256 `1629dff4f643c347af04d0951e90bbad177c27a113856bde940eae530d18f4c3` was verified right before flashing. It was installed as an update by `tools/integration/lib/install.mjs` from a stand-in update server at `2026-12-23T03:25:44Z`, taking `67 s`.
+- **Installer settings restore:** The installer reported `the Mini did not store networkSettings ... again` and exited `2`. A field-by-field check found one added field, `webrtc_udp_port_range = ""`, which comes from upstream #260 in arm A. Every existing value was unchanged. `getUpdateApiUrl` is back to `https://api.jetkvm.com`, and `getAutoUpdateState` is `false`. `getDevChannelState` is `false`. `getUsbDebuggingState` is `enabled = false`.
+- **Gate 4 (`wait_boot.mjs`, `getDeviceHealth` source):** ready at `2026-12-23T03:33:07Z`: rebooted (`uptimeSeconds` `391` below `28,783`), counting, version `0.5.27-exp21a.2`, Wi-Fi connected on `5ghz` channel `100` at `-65` dBm, Tailscale `Running`. The first Gate 4 attempt timed out because the logger's page RPC didn't wait for the data channel. That was fixed, a test was added, and the rerun passed.
+- **Trial (`trial-armA-not-a-soak`, `600 s`, real headless Chromium viewer, never counted as a soak):**
+  - `601` device samples, `0` poll errors, `601` `getDeviceHealth` samples, `0` reboots (`uptimeSeconds` `426 -> 1,026`).
+  - Every rule field had a real value (`missingRuleFields = []`): `accessUnitsNoSlot` delta `7`, `rtpRetransmits` delta `39`, lowest `peerTaskStackHighWatermark` `7,876` B, Wi-Fi `disconnects` delta `0`, `linkRefreshFailures` delta `0`.
+  - Viewer: `1` peer connection, `0` reconnects, `1920x1080`, decoded fps mean `29.983`, median `30.000`, p5 `29.940`, `17` one-second samples below `29.5`, `17,990` frames decoded, `0` dropped, `0` packets lost, `0` freezes, longest decode gap `1.003 s`, `0.07 s` open at end. Encoder fps mean `30`.
+  - Wi-Fi `5ghz` channel `100`, RSSI `-65` dBm throughout. Tailscale `Running` at start and end.
+  - Desk Hub: the `jetkvm-desk-hub` token's `lastUsedAt` advanced from `03:33:43Z` to `03:43:42Z`.
+  - `accessUnitsStalled`, `nackCount` and `pliCount` read `null`. No pass rule uses them.
+  - **Other clients seen:** `anti-gravity` (`api`) last used at `03:43:33Z` and `jetkvm-command-center` (`daemon`) at `03:39:34Z`, both during the trial.
+
 ### Part 1: First Build Round (Stopped at Gate 1)
 
 Arm B's bench image left `99,344` B free, below the `102,400` B gate, while its clean image left `103,632` B. Corbet ruled that neither image governs and approved Amendment 1.

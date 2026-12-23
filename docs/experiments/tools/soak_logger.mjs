@@ -59,15 +59,27 @@ async function readState(suffix) {
     ['wifiSettings', 'getWifiSettings', ['band', 'channel', 'rssi', 'connected', 'applying', 'apply_failed']],
     ['tailscale', 'getTailscaleStatus', ['running', 'backendState', 'loggedIn']],
     ['deviceHealth', 'getDeviceHealth', null],
+    ['apiTokens', 'getApiAccess', null],
   ]) {
     try {
-      const value = await rpc(method);
+      let value = await rpc(method);
+      if (method === 'getApiAccess') value = (value.tokens ?? []).map(t => ({ name: t.name, client: t.client, role: t.role, lastUsedAt: t.lastUsedAt }));
       state[name + suffix] = keys ? pick(value, keys) : value;
     } catch (e) {
       state[name + suffix] = { error: e.message };
     }
   }
 }
+const tokenUse = () => {
+  const before = Array.isArray(state.apiTokensStart) ? state.apiTokensStart : [];
+  const after = Array.isArray(state.apiTokensEnd) ? state.apiTokensEnd : [];
+  return after.filter(t => /desk/i.test(`${t.name} ${t.client}`)).map(t => ({
+    name: t.name,
+    lastUsedAtStart: before.find(b => b.name === t.name)?.lastUsedAt ?? null,
+    lastUsedAtEnd: t.lastUsedAt,
+    advanced: Boolean(t.lastUsedAt) && t.lastUsedAt !== (before.find(b => b.name === t.name)?.lastUsedAt ?? null),
+  }));
+};
 await readState('Start');
 
 const recording = fs.createWriteStream(path.join(out, 'recording.jsonl'));
@@ -106,6 +118,6 @@ await new Promise(resolve => recording.end(resolve));
 await readState('End');
 if (browser) await browser.close().catch(() => {});
 
-const summary = { label: args.label ?? null, url, seconds: (endT - started) / 1000, state, ...summarize(rows, { endT }) };
+const summary = { label: args.label ?? null, url, seconds: (endT - started) / 1000, deskHub: tokenUse(), state, ...summarize(rows, { endT }) };
 fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
 console.log(JSON.stringify(summary, null, 2));

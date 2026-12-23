@@ -46,12 +46,26 @@ export const RULE_FIELDS = [
   'accessUnitsNoSlot', 'rtpRetransmits', 'peerTaskStackHighWatermark', 'disconnects', 'linkRefreshFailures',
 ];
 
-export function rpcClient({ url, token, page, fetchImpl = fetch }) {
-  const overPage = (method, params) => page.evaluate(([m, p]) => new Promise((resolve, reject) => {
+const CHANNEL_NOT_READY = /RPC data channel not available|no RPC channel/;
+
+export function rpcClient({ url, token, page, fetchImpl = fetch, channelWaitMs = 15_000, sleep = ms => new Promise(r => setTimeout(r, ms)) }) {
+  const once = (method, params) => page.evaluate(([m, p]) => new Promise((resolve, reject) => {
     const hooks = window.__kvmTestHooks;
     if (!hooks) return reject(new Error('no RPC channel'));
     hooks.sendJsonRpc(m, p, r => (r.error ? reject(new Error(`${m}: ${r.error.message}`)) : resolve(r.result)), 5000);
   }), [method, params]);
+  const overPage = async (method, params) => {
+    let waited = 0;
+    for (;;) {
+      try {
+        return await once(method, params);
+      } catch (e) {
+        if (!CHANNEL_NOT_READY.test(e.message) || waited >= channelWaitMs) throw e;
+        await sleep(500);
+        waited += 500;
+      }
+    }
+  };
   const overHttp = async (method, params) => {
     const response = await fetchImpl(`${url}/api/rpc`, {
       method: 'POST',

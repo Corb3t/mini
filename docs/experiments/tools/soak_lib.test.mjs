@@ -113,3 +113,14 @@ test('boot is ready only after a reboot, counting uptime, the expected version, 
   assert.equal(bootReady({ ...reading, version: { systemVersion: '0.5.27-fork-a986922' } }, options).ready, false);
   assert.equal(bootReady({ ...reading, tailscale: { backendState: 'Starting' } }, options).ready, false);
 });
+
+test('an RPC over the page waits for the data channel to open', async () => {
+  const { rpcClient } = await import('./soak_lib.mjs');
+  let calls = 0;
+  const page = { evaluate: async () => { calls++; if (calls < 4) throw new Error('page.evaluate: Error: getDeviceHealth: RPC data channel not available'); return { uptimeSeconds: 12 }; } };
+  const rpc = rpcClient({ url: 'http://mini', token: null, page, sleep: async () => {} });
+  assert.deepEqual(await rpc('getDeviceHealth'), { uptimeSeconds: 12 });
+  assert.equal(calls, 4);
+  const never = rpcClient({ url: 'http://mini', token: null, page: { evaluate: async () => { throw new Error('RPC data channel not available'); } }, sleep: async () => {}, channelWaitMs: 2000 });
+  await assert.rejects(never('getDeviceHealth'), /data channel not available/);
+});
