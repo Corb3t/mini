@@ -19,9 +19,9 @@ extern "C" {
 #define JETKVM_SCREEN_BUTTON_RESET_HOLD_MS 10000U
 /* Local Access: Off needs the hold of the JetKVM local access screen. */
 #define JETKVM_SCREEN_BUTTON_LOCAL_ACCESS_HOLD_MS 5000U
-/* The screen loop samples a pressed button every 10 ms. A longer gap means
- * the task did not run, and the pin was not watched in that time. */
-#define JETKVM_SCREEN_BUTTON_MAX_GAP_MS 50U
+/* Full 240x240 LVGL dashboard refreshes block the screen loop up to ~191 ms;
+ * GPIO_INTR_ANYEDGE still resets the hold on any pin transition during the flush. */
+#define JETKVM_SCREEN_BUTTON_MAX_GAP_MS 250U
 
 typedef enum {
     JETKVM_SCREEN_BUTTON_NONE,

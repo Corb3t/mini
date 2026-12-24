@@ -8,3 +8,4 @@ esp_err_t webrtc_websocket_start(httpd_handle_t server);
 void webrtc_websocket_stop(httpd_handle_t server);
 
 void webrtc_websocket_forget(httpd_handle_t server);
+void webrtc_websocket_notify(void);

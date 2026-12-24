@@ -166,6 +166,9 @@ jetkvm_usb_configuration_change_result_t rpc_set_usb_descriptor_config(
 jetkvm_usb_configuration_change_result_t rpc_set_usb_devices_adapter(
     const jetkvm_usb_devices_t *devices, void *ctx)
 { (void)devices; (void)ctx; ++blocking_calls; return usb_result; }
+static unsigned wake_calls;
+jetkvm_usb_wake_result_t rpc_wake_host_adapter(void *ctx)
+{ (void)ctx; ++wake_calls; return JETKVM_USB_WAKE_SUCCEEDED; }
 jetkvm_usb_configuration_change_result_t rpc_set_usb_device_state_adapter(
     jetkvm_usb_device_t device, bool enabled, void *ctx)
 { (void)device; (void)enabled; (void)ctx; ++blocking_calls; return usb_result; }
@@ -176,6 +179,9 @@ bool rpc_get_audit_ledger_adapter(const void *params, void *result, void *ctx)
 void webrtc_activity_kvm_call_enter(void) {}
 void webrtc_activity_kvm_call_exit(void) {}
 void webrtc_activity_note_kvm_interaction(uint64_t now_ms) { (void)now_ms; }
+jetkvm_usb_configuration_change_result_t rpc_set_usb_pointer_type_adapter(
+    jetkvm_usb_pointer_type_t type, void *ctx)
+{ (void)type; (void)ctx; ++blocking_calls; return usb_result; }
 
 static const rpc_worker_origin_t origin = {
     .session_id = 7, .generation = 9, .stream_id = 11, .access_epoch = 5,
@@ -206,6 +212,7 @@ static void direct_reply(const char *request, char *json, size_t capacity)
             .set_descriptor_config = rpc_set_usb_descriptor_config,
             .set_devices = rpc_set_usb_devices_adapter,
             .set_device_state = rpc_set_usb_device_state_adapter,
+            .set_pointer_type = rpc_set_usb_pointer_type_adapter,
         },
         .virtual_media = {
             .check_url = rpc_check_virtual_media_url_adapter,
@@ -533,6 +540,28 @@ static void test_control_during_media(void)
     puts("a control job completes while a media job is in flight: OK");
 }
 
+static void test_wake_runs_on_the_control_worker(void)
+{
+    static const char wake[] = "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"wakeHost\"}";
+    rpc_worker_reply_t reply;
+    assert(defer(wake, &origin));
+    assert(wake_calls == 0 && !rpc_worker_take_reply(&reply));
+    run_worker("jk_control");
+    assert(wake_calls == 1);
+    assert(rpc_worker_take_reply(&reply));
+    assert(strstr(reply.json, "\"result\":null") && strstr(reply.json, "\"id\":13"));
+
+    assert(defer(emulation, &origin));
+    assert(!defer(wake, &origin));
+    char busy[512];
+    peer_reply(wake, busy, sizeof(busy));
+    assert(strstr(busy, "USB wake request already in progress"));
+    assert(wake_calls == 1);
+    run_worker("jk_control");
+    assert(rpc_worker_take_reply(&reply) && strstr(reply.json, "\"id\":5"));
+    puts("wakeHost runs on the control worker, and a busy control slot refuses it: OK");
+}
+
 static void test_other_methods_stay_on_peer(void)
 {
     static const char state[] = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"getVirtualMediaState\"}";
@@ -561,6 +590,7 @@ int main(void)
     test_long_url();
     test_expired_access_epoch();
     test_control_during_media();
+    test_wake_runs_on_the_control_worker();
     test_other_methods_stay_on_peer();
     test_guest_queue();
     test_mqtt_queue();

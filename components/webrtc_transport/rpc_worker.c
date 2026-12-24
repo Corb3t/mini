@@ -38,7 +38,8 @@ typedef enum {
  * an MQTT connection test (up to its five-second timeout, then the client's
  * stop), or an update check (a TLS connection to the update server: up to
  * 2 s of waiting for its memory reservation, the handshake, and up to 4 s
- * for the server's answer). */
+ * for the server's answer), or a host wake (up to five seconds for a
+ * suspended host to resume its bus before the wake key). */
 static const struct {
     const char *name;
     rpc_queue_t queue;
@@ -46,6 +47,7 @@ static const struct {
     { "factoryReset", QUEUE_CONTROL },
     { "deregisterDevice", QUEUE_CONTROL },
     { "setUsbEmulationState", QUEUE_CONTROL },
+    { "wakeHost", QUEUE_CONTROL },
     { "checkMountUrl", QUEUE_MEDIA },
     { "mountWithHTTP", QUEUE_MEDIA },
     { "mountWithStorage", QUEUE_MEDIA },
@@ -58,6 +60,7 @@ static const struct {
     { "setUsbConfig", QUEUE_MEDIA },
     { "setUsbDevices", QUEUE_MEDIA },
     { "setUsbDeviceState", QUEUE_MEDIA },
+    { "setUsbPointerType", QUEUE_MEDIA },
     { "guestClipboardGet", QUEUE_GUEST },
     { "guestClipboardSet", QUEUE_GUEST },
     { "guestFileDrop", QUEUE_GUEST },
@@ -283,6 +286,7 @@ static void run_job(rpc_job_t *job, rpc_queue_t queue)
             .set_descriptor_config = rpc_set_usb_descriptor_config,
             .set_devices = rpc_set_usb_devices_adapter,
             .set_device_state = rpc_set_usb_device_state_adapter,
+            .set_pointer_type = rpc_set_usb_pointer_type_adapter,
             .set_emulation_enabled = set_emulation,
         },
         .virtual_media = {
@@ -296,6 +300,7 @@ static void run_job(rpc_job_t *job, rpc_queue_t queue)
         },
         .deregister_device = deregister,
         .deregister_device_ctx = job,
+        .wake_host = rpc_wake_host_adapter,
         .guest_clipboard = jetkvm_control_default_guest_clipboard_context(),
         .guest_file = jetkvm_control_default_guest_file_context(),
         .get_activity_state_json = rpc_get_activity_state_adapter,
@@ -716,11 +721,25 @@ static jetkvm_usb_configuration_change_result_t device_state_not_admitted(
     return usb_not_admitted();
 }
 
+static jetkvm_usb_configuration_change_result_t pointer_type_not_admitted(
+    jetkvm_usb_pointer_type_t type, void *ctx)
+{
+    (void)type; (void)ctx;
+    return usb_not_admitted();
+}
+
 static jetkvm_usb_emulation_change_result_t emulation_not_admitted(bool enabled, void *ctx)
 {
     (void)enabled; (void)ctx;
     return queue_busy(QUEUE_CONTROL) ? JETKVM_USB_EMULATION_CHANGE_BUSY
         : JETKVM_USB_EMULATION_CHANGE_UNAVAILABLE;
+}
+
+static jetkvm_usb_wake_result_t wake_not_admitted(void *ctx)
+{
+    (void)ctx;
+    return queue_busy(QUEUE_CONTROL) ? JETKVM_USB_WAKE_BUSY
+        : JETKVM_USB_WAKE_UNAVAILABLE;
 }
 
 /* A refused request was too long, found the queue busy, or found no memory
@@ -787,7 +806,9 @@ void rpc_worker_peer_fallbacks(jetkvm_control_context_t *context)
     context->usb_configuration.set_descriptor_config = descriptor_not_admitted;
     context->usb_configuration.set_devices = devices_not_admitted;
     context->usb_configuration.set_device_state = device_state_not_admitted;
+    context->usb_configuration.set_pointer_type = pointer_type_not_admitted;
     context->usb_configuration.set_emulation_enabled = emulation_not_admitted;
+    context->wake_host = wake_not_admitted;
     context->virtual_media.check_url = check_url_not_admitted;
     context->virtual_media.mount_http = mount_not_admitted;
     context->virtual_media.mount_storage = mount_not_admitted;

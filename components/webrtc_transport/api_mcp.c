@@ -4,8 +4,10 @@
  */
 
 #include "api_server.h"
+#include "sdkconfig.h"
 #include "webrtc_activity.h"
 #include "webrtc_audit_rpc.h"
+#include "webrtc_transport_private.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -19,6 +21,11 @@
 #include "jetkvm_keyboard_layout.h"
 #include "jetkvm_memory_policy.h"
 #include "jetkvm_ota.h"
+#if CONFIG_JETKVM_STATS_RUNTIME
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "jetkvm_screen.h"
+#endif
 #include "mbedtls/base64.h"
 #include "webrtc_api_screen.h"
 
@@ -278,23 +285,25 @@ static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
     api_delay_ms(MCP_SETTLE_DELAY_MS);
     /* Each probe costs the video stream a frame, so the probe that finds
      * the screen unchanged also gives the JPEG. */
-    jetkvm_video_screenshot_request_t probe = {
+    jetkvm_video_screenshot_settle_t settle = { 0 };
+    const jetkvm_video_screenshot_request_t probe = {
         .fingerprint_only = true,
+        .settle = &settle,
         .settle_ms = (uint16_t)(MCP_SETTLE_TIMEOUT_US / 1000),
     };
     const int64_t deadline = esp_timer_get_time() + MCP_SETTLE_TIMEOUT_US;
     for (;;) {
         const char *reason = api_screenshot(&probe, screenshot);
         if (reason || screenshot->jpeg) {
+            jetkvm_video_screenshot_settle_end(&settle);
             return reason;
         }
         if (esp_timer_get_time() > deadline) {
             break;
         }
-        probe.jpeg_if_unchanged = true;
-        probe.unchanged_fingerprint = screenshot->fingerprint;
         api_delay_ms(MCP_SETTLE_INTERVAL_MS);
     }
+    jetkvm_video_screenshot_settle_end(&settle);
     const jetkvm_video_screenshot_request_t whole = { 0 };
     return api_screenshot(&whole, screenshot);
 }
@@ -347,20 +356,41 @@ static bool abs_mouse(tool_run_t *run, int x, int y, uint8_t buttons)
     return send_event(run, &event);
 }
 
-static bool pointer(tool_run_t *run, int x, int y)
+static bool pointer_is(tool_run_t *run, const char *type, bool *is)
 {
-    if (!input_allowed(run)) {
-        return false;
+    cJSON *current = NULL;
+    char error[160];
+    if (!call_method(run, "getUsbPointerType", NULL, false, &current, error,
+                     sizeof(error))) {
+        return fail(run, "%s", error);
     }
+    *is = cJSON_IsString(current) && strcmp(current->valuestring, type) == 0;
+    cJSON_Delete(current);
+    return true;
+}
+
+static bool usb_device_on(tool_run_t *run, const char *device, bool *on)
+{
     cJSON *devices = NULL;
     char error[160];
     if (!call_method(run, "getUsbDevices", NULL, false, &devices, error,
                      sizeof(error))) {
         return fail(run, "%s", error);
     }
-    bool absolute = cJSON_IsTrue(
-        cJSON_GetObjectItemCaseSensitive(devices, "absolute_mouse"));
+    *on = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(devices, device));
     cJSON_Delete(devices);
+    return true;
+}
+
+static bool pointer(tool_run_t *run, int x, int y)
+{
+    if (!input_allowed(run)) {
+        return false;
+    }
+    bool absolute;
+    if (!usb_device_on(run, "absolute_mouse", &absolute)) {
+        return false;
+    }
     if (!absolute) {
         return fail(run, "the pointer needs the absolute mouse, and it is "
                          "off. A person can turn it on in the USB device "
@@ -409,6 +439,17 @@ static bool tool_click(tool_run_t *run)
     }
     if (button == 3) {
         return fail(run, "button must be left, right or middle");
+    }
+    bool mouse = true;
+    bool pen = false;
+    if (button != 0 && (!pointer_is(run, "mouse", &mouse) ||
+                        !pointer_is(run, "pen", &pen))) {
+        return false;
+    }
+    if (!mouse && !(pen && button == 1)) {
+        return fail(run, "the JetKVM is a %s to the computer, which has no "
+                         "%s button", pen ? "pen tablet" : "touch screen",
+                    name);
     }
     int count = 1;
     if (!arg_number_or(run, "count", 1, &count) || count < 1 || count > 3) {
@@ -546,6 +587,17 @@ static bool tool_scroll(tool_run_t *run)
         wheel.data.wheel.wheel_x = -1;
     } else {
         return fail(run, "direction must be up, down, left or right");
+    }
+    bool has_wheel;
+    bool pen;
+    if (!pointer_is(run, "mouse", &has_wheel) || !pointer_is(run, "pen", &pen) ||
+        (pen && !usb_device_on(run, "relative_mouse", &has_wheel))) {
+        return false;
+    }
+    if (!has_wheel) {
+        return fail(run, "the JetKVM is a %s to the computer, which has no "
+                         "wheel. Use drag to swipe",
+                    pen ? "pen tablet" : "touch screen");
     }
     char action[32];
     snprintf(action, sizeof(action), "Scrolled %s", direction);
@@ -1169,7 +1221,11 @@ static bool tool_device_status(tool_run_t *run)
     cJSON *mem = cJSON_AddObjectToObject(root, "memory");
     if (mem != NULL) {
         jetkvm_memory_policy_snapshot_t snap = { 0 };
+#if CONFIG_JETKVM_STATS_LVGL_POOL_MIN
+        jetkvm_memory_policy_get_snapshot(&snap);
+#else
         jetkvm_memory_policy_get_snapshot_cached(&snap);
+#endif
         bool floors_ok =
             snap.internal_free >= JETKVM_MEMORY_INTERNAL_HARD_FLOOR_BYTES &&
             snap.dma_free >= JETKVM_MEMORY_DMA_HARD_FLOOR_BYTES &&
@@ -1186,8 +1242,101 @@ static bool tool_device_status(tool_run_t *run)
                                 (double)snap.control_arena_free);
         cJSON_AddNumberToObject(mem, "lvglArenaFree",
                                 (double)snap.lvgl_arena_free);
+#if CONFIG_JETKVM_STATS_LVGL_POOL_MIN
+        cJSON_AddNumberToObject(mem, "controlArenaMinimum",
+                                (double)snap.control_arena_minimum);
+        cJSON_AddNumberToObject(mem, "controlArenaCapacity",
+                                (double)JETKVM_MEMORY_CONTROL_ARENA_BYTES);
+        cJSON_AddNumberToObject(mem, "lvglArenaMinimum",
+                                (double)snap.lvgl_arena_minimum);
+        cJSON_AddNumberToObject(mem, "lvglArenaCapacity",
+                                (double)snap.lvgl_arena_capacity);
+        cJSON_AddNumberToObject(mem, "lvglArenaPeakUsed",
+                                (double)snap.lvgl_arena_peak_used);
+        cJSON_AddNumberToObject(mem, "lvglAllocatedBlocks",
+                                (double)snap.lvgl_allocated_blocks);
+        cJSON_AddNumberToObject(mem, "lvglAllocationFailures",
+                                (double)snap.lvgl_allocation_failures);
+#endif
         cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
     }
+#if CONFIG_JETKVM_STATS_LVGL_POOL_MIN
+    webrtc_transport_video_encode_t enc = { 0 };
+    if (webrtc_stats_get_video_encode(&enc)) {
+        cJSON *ve = cJSON_AddObjectToObject(root, "videoEncode");
+        if (ve != NULL) {
+            cJSON_AddNumberToObject(ve, "pFrames", (double)enc.p_frames);
+            cJSON_AddNumberToObject(ve, "pEncodeUs", (double)enc.p_encode_us);
+            cJSON_AddNumberToObject(ve, "pEncodeMaxUs", (double)enc.p_encode_max_us);
+            cJSON_AddNumberToObject(ve, "idrFrames", (double)enc.idr_frames);
+            cJSON_AddNumberToObject(ve, "idrEncodeUs", (double)enc.idr_encode_us);
+            cJSON_AddNumberToObject(ve, "idrEncodeMaxUs", (double)enc.idr_encode_max_us);
+            cJSON_AddNumberToObject(ve, "qpX100Sum", (double)enc.qp_x100_sum);
+        }
+    }
+#endif
+
+#if CONFIG_JETKVM_STATS_RUNTIME
+    {
+        UBaseType_t cap = uxTaskGetNumberOfTasks() + 8U;
+        TaskStatus_t *tasks = calloc(cap, sizeof(*tasks));
+        if (tasks != NULL) {
+            uint64_t wall_us = (uint64_t)esp_timer_get_time();
+            UBaseType_t got = uxTaskGetSystemState(tasks, cap, NULL);
+            TaskHandle_t idle0_h = xTaskGetIdleTaskHandleForCore(0);
+            TaskHandle_t idle1_h = xTaskGetIdleTaskHandleForCore(1);
+            uint32_t idle0_us = 0U;
+            uint32_t idle1_us = 0U;
+            uint32_t screen_us = 0U;
+            for (UBaseType_t i = 0U; i < got; ++i) {
+                uint32_t rt = (uint32_t)tasks[i].ulRunTimeCounter;
+                if (tasks[i].xHandle == idle0_h) {
+                    idle0_us = rt;
+                } else if (tasks[i].xHandle == idle1_h) {
+                    idle1_us = rt;
+                } else if (tasks[i].pcTaskName != NULL &&
+                           strcmp(tasks[i].pcTaskName, "jetkvm_screen") == 0) {
+                    screen_us = rt;
+                }
+            }
+            free(tasks);
+            cJSON *rs = cJSON_AddObjectToObject(root, "runtimeStats");
+            if (rs != NULL) {
+                cJSON_AddNumberToObject(rs, "wallTimeUs", (double)wall_us);
+                cJSON_AddNumberToObject(rs, "idle0Us32", (double)idle0_us);
+                cJSON_AddNumberToObject(rs, "idle1Us32", (double)idle1_us);
+                cJSON_AddNumberToObject(rs, "screenTaskUs32", (double)screen_us);
+                cJSON_AddNumberToObject(rs, "taskCount", (double)got);
+            }
+        }
+        jetkvm_screen_repaint_stats_t rps;
+        if (jetkvm_screen_get_repaint_stats(&rps)) {
+            cJSON *sr = cJSON_AddObjectToObject(root, "screenRepaint");
+            if (sr != NULL) {
+                cJSON_AddNumberToObject(sr, "count", (double)rps.count);
+                cJSON_AddNumberToObject(sr, "fullCount", (double)rps.full_count);
+                cJSON_AddNumberToObject(sr, "partialCount", (double)rps.partial_count);
+                cJSON_AddNumberToObject(sr, "paintSumUs", (double)rps.paint_sum_us);
+                cJSON_AddNumberToObject(sr, "paintMaxUs", (double)rps.paint_max_us);
+                cJSON_AddNumberToObject(sr, "refrSumUs", (double)rps.refr_sum_us);
+                cJSON_AddNumberToObject(sr, "refrMaxUs", (double)rps.refr_max_us);
+                cJSON *arr = cJSON_AddArrayToObject(sr, "recent");
+                if (arr != NULL) {
+                    for (size_t i = 0U; i < rps.sample_count; ++i) {
+                        cJSON *row = cJSON_CreateArray();
+                        if (row != NULL) {
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].seq));
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].paint_us));
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].refr_us));
+                            cJSON_AddItemToArray(row, cJSON_CreateNumber((double)rps.samples[i].pixels));
+                            cJSON_AddItemToArray(arr, row);
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
 
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);

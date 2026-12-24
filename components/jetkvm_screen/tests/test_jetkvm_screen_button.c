@@ -117,6 +117,22 @@ static void test_gaps_up_to_the_limit_count(void)
     assert(jetkvm_screen_button_held_ms(&button) >= JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS);
 }
 
+static void test_display_refresh_gap_keeps_hold_alive(void)
+{
+    jetkvm_screen_button_t button = released_button();
+    (void)sample_run(&button, true, 10, 210);
+    assert(jetkvm_screen_button_sample(&button, true, false, 400) == JETKVM_SCREEN_BUTTON_NONE);
+    assert(jetkvm_screen_button_held_ms(&button) == 390U);
+    assert(sample_run(&button, true, 410, 710) >= JETKVM_SCREEN_BUTTON_ACCEPT_HOLD_MS);
+
+    button = released_button();
+    (void)sample_run(&button, true, 10, 210);
+    uint32_t after_stall = 210U + JETKVM_SCREEN_BUTTON_MAX_GAP_MS + 10U;
+    assert(jetkvm_screen_button_sample(&button, true, false, after_stall) ==
+           JETKVM_SCREEN_BUTTON_NONE);
+    assert(jetkvm_screen_button_held_ms(&button) == 0U);
+}
+
 int main(void)
 {
     test_debounce_needs_two_samples();
@@ -126,6 +142,7 @@ int main(void)
     test_high_sample_restarts_the_hold();
     test_level_changes_between_samples_restart_the_hold();
     test_gaps_up_to_the_limit_count();
+    test_display_refresh_gap_keeps_hold_alive();
     puts("screen button tests passed");
     return 0;
 }

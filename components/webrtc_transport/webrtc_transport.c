@@ -67,6 +67,15 @@
 
 
 
+/* The peer transport's weak default is automatic. Snapshot the saved range
+ * once at bind time; existing sessions retain their sockets. */
+bool udp_local_port_range(uint16_t *min, uint16_t *max)
+{
+    jetkvm_network_settings_t settings;
+    return jetkvm_network_settings_get(&settings, NULL) &&
+           jetkvm_network_settings_udp_port_range(settings.webrtc_udp_port_range, min, max);
+}
+
 _Static_assert(JETKVM_CONTROL_WOL_MAX_DEVICES == JETKVM_WOL_MAX_DEVICES,
                "control and storage WOL list limits must match");
 _Static_assert(JETKVM_CONTROL_WOL_NAME_CAPACITY == JETKVM_WOL_NAME_CAPACITY,
@@ -1534,8 +1543,10 @@ static int rtp_transform(esp_peer_rtp_frame_t *frame, void *arg)
         ctx->retransmit_ssrc = ssrc;
         ctx->retransmit_generation = ctx->active_peer_generation;
     }
-    ctx->video_ssrc = ssrc;
-    ctx->video_ssrc_generation = ctx->active_peer_generation;
+    if (ctx->sending_video) {
+        ctx->video_ssrc = ssrc;
+        ctx->video_ssrc_generation = ctx->active_peer_generation;
+    }
     negotiated = ctx->active_playout_delay_requested &&
                  ctx->active_playout_delay_offered &&
                  ctx->active_playout_delay_negotiated &&
@@ -1844,7 +1855,9 @@ static esp_err_t open_peer(transport_ctx_t *ctx, uint32_t session_id,
      * mode is valid. */
     /* A screenshot of an API token holds up to 2 MiB of PSRAM for a moment;
      * a refusal here keeps the person out for 30 s. */
-    webrtc_transport_http_close_idle_tls(WEBRTC_IDLE_TLS_CLOSE_WAIT_MS);
+    if (webrtc_transport_http_tls_active()) {
+        webrtc_transport_http_close_idle_tls(WEBRTC_IDLE_TLS_CLOSE_WAIT_MS);
+    }
     (void)jetkvm_video_screenshot_pause(WEBRTC_SCREENSHOT_PAUSE_MS);
     esp_err_t reservation_ret = jetkvm_memory_policy_try_reserve_peer(
         "webrtc-peer", &peer_memory, &peer_memory_reservation);

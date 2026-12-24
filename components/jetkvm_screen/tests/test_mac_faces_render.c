@@ -466,42 +466,6 @@ int main(int argc, char **argv)
         assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 600);
     }
 
-    jetkvm_screen_mac_telemetry_t tm;
-    memset(&tm, 0, sizeof(tm));
-    tm.port_status_set = true;
-    tm.hdmi_state = 1;
-    tm.usb_state = 1;
-    tm.meticulous.state = JETKVM_METIC_STATE_BREWING;
-    tm.meticulous.cover_id = 0;
-    tm.meticulous.ready_confirmed = true;
-    tm.meticulous.water_temp_tenths = 932;
-    tm.meticulous.target_temp_tenths = 930;
-    tm.meticulous.dose_tenths = 180;
-    tm.meticulous.target_yield_tenths = 360;
-    tm.meticulous.weight_tenths = 246;
-    tm.meticulous.pressure_tenths = 86;
-    tm.meticulous.flow_tenths = 21;
-    tm.meticulous.elapsed_tenths = 194;
-    tm.meticulous.ratio_tenths = 20;
-    snprintf(tm.meticulous.profile, sizeof(tm.meticulous.profile), "Lever Classic");
-    snprintf(tm.meticulous.stage, sizeof(tm.meticulous.stage), "Decline");
-    tm.meticulous.hist_count = 20;
-    for (int i = 0; i < 20; ++i) {
-        tm.meticulous.hist_pressure[i] = (uint8_t)(20 + (i < 10 ? i * 7 : (19 - i) * 6));
-        tm.meticulous.hist_flow[i] = (uint8_t)(12 + (i % 6) * 4);
-        tm.meticulous.hist_weight_tenths[i] = (uint16_t)(i * 15);
-    }
-    for (uint8_t layout = JETKVM_METIC_FACE_MACHINE; layout <= JETKVM_METIC_FACE_GLANCE; ++layout) {
-        tm.layout = layout;
-        for (uint8_t st = 0U; st < JETKVM_METIC_STATE_COUNT; ++st) {
-            tm.meticulous.state = st;
-            tm.meticulous.ready_confirmed = (st == JETKVM_METIC_STATE_READY);
-            tm.meticulous.shot_confirmed = (st == JETKVM_METIC_STATE_COMPLETE);
-            jetkvm_screen_mac_face_render(s_fb, &tm);
-            assert(count_non_bg(s_fb, s_fb[239 * 240 + 239], 0, 36, 240, 240) > 400);
-        }
-    }
-
     for (uint8_t theme = 2U; theme <= 7U; ++theme) {
         jetkvm_screen_mac_telemetry_t tt = t;
         tt.theme_id = theme;
@@ -517,6 +481,6 @@ int main(int argc, char **argv)
         }
     }
 
-    printf("Native 240x240 face renderer host tests passed (26 layouts + 6 themes + 10 Meticulous states + 4 status strips)\n");
+    printf("Native 240x240 face renderer host tests passed (20 layouts + 6 themes + 4 status strips)\n");
     return 0;
 }

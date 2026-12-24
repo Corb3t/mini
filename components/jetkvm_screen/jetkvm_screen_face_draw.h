@@ -36,11 +36,10 @@ typedef enum {
     JETKVM_FD_ICON_DOCKER = 15,
     JETKVM_FD_ICON_ARRAY = 16,
     JETKVM_FD_ICON_TOWER = 17,
-    JETKVM_FD_ICON_ESPRESSO = 18,
-    JETKVM_FD_ICON_HDMI = 19,
-    JETKVM_FD_ICON_USB = 20,
-    JETKVM_FD_ICON_ROUTER = 21,
-    JETKVM_FD_ICON_ALERT = 22,
+    JETKVM_FD_ICON_HDMI = 18,
+    JETKVM_FD_ICON_USB = 19,
+    JETKVM_FD_ICON_ROUTER = 20,
+    JETKVM_FD_ICON_ALERT = 21,
 } jetkvm_fd_icon_t;
 
 void jetkvm_fd_clear(uint16_t *fb, uint32_t hex);

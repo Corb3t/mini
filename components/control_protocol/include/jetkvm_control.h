@@ -205,6 +205,12 @@ typedef bool (*jetkvm_get_usb_state_fn)(jetkvm_usb_state_t *state, void *ctx);
 
 #define JETKVM_USB_DESCRIPTOR_STRING_CAPACITY 128U
 
+typedef enum {
+    JETKVM_USB_POINTER_MOUSE = 0,
+    JETKVM_USB_POINTER_PEN,
+    JETKVM_USB_POINTER_TOUCH,
+} jetkvm_usb_pointer_type_t;
+
 /**
  * One self-contained view of the USB gadget configuration exposed on the
  * target-host port.  The identifiers describe the device descriptor; the
@@ -221,6 +227,7 @@ typedef struct {
     char product[JETKVM_USB_DESCRIPTOR_STRING_CAPACITY];
     char configuration[JETKVM_USB_DESCRIPTOR_STRING_CAPACITY];
     bool absolute_mouse;
+    jetkvm_usb_pointer_type_t pointer_type;
     bool relative_mouse;
     bool keyboard;
     bool mass_storage;
@@ -314,6 +321,10 @@ typedef jetkvm_usb_configuration_change_result_t
     (*jetkvm_set_usb_device_state_fn)(jetkvm_usb_device_t device,
                                      bool enabled, void *ctx);
 
+typedef jetkvm_usb_configuration_change_result_t
+    (*jetkvm_set_usb_pointer_type_fn)(jetkvm_usb_pointer_type_t type,
+                                      void *ctx);
+
 typedef enum {
     /** The lifecycle owner completed the requested emulation state. */
     JETKVM_USB_EMULATION_CHANGE_ACCEPTED = 0,
@@ -377,6 +388,7 @@ typedef struct {
     jetkvm_set_usb_descriptor_config_fn set_descriptor_config;
     jetkvm_set_usb_devices_fn set_devices;
     jetkvm_set_usb_device_state_fn set_device_state;
+    jetkvm_set_usb_pointer_type_fn set_pointer_type;
     jetkvm_set_usb_emulation_enabled_fn set_emulation_enabled;
     void *ctx;
 } jetkvm_usb_configuration_context_t;
@@ -1133,6 +1145,8 @@ typedef struct {
     /* A jetkvm_ipv6_mode_t. Appended after mdns_mode; older blobs load as 0,
      * "disabled". */
     uint8_t ipv6_mode;
+    /* Empty means automatic local ICE UDP port allocation. */
+    char webrtc_udp_port_range[12];
 } jetkvm_network_settings_t;
 
 /* The IPv6 setting (upstream ipv6_mode). The Mini takes "disabled",
@@ -1522,7 +1536,8 @@ typedef struct {
      *  its network, so the reply is the last message of the session. */
     const char *(*set_wifi_access_point)(bool enabled, void *ctx);
     bool (*get_network_settings)(jetkvm_network_settings_t *settings, void *ctx);
-    const char *(*set_network_settings)(const jetkvm_network_settings_t *settings, void *ctx);
+    const char *(*set_network_settings)(const jetkvm_network_settings_t *settings,
+                                        bool udp_range_present, void *ctx);
     /** The interface takes an ipv6_mode other than "disabled". Without it the
      *  mode is a read-only "disabled" and the UI hides the IPv6 setting. */
     bool network_ipv6;

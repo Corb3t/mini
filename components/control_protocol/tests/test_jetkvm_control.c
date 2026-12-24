@@ -646,6 +646,8 @@ typedef struct {
     jetkvm_usb_devices_t last_devices;
     jetkvm_usb_device_t last_device;
     bool last_device_enabled;
+    unsigned pointer_change_calls;
+    jetkvm_usb_pointer_type_t last_pointer_type;
     jetkvm_usb_emulation_change_result_t change_result;
     unsigned change_calls;
     bool last_enabled;
@@ -721,6 +723,15 @@ static jetkvm_usb_configuration_change_result_t set_usb_device_state(
     observed->last_device = device;
     observed->last_device_enabled = enabled;
     return observed->device_change_result;
+}
+
+static jetkvm_usb_configuration_change_result_t set_usb_pointer_type(
+    jetkvm_usb_pointer_type_t type, void *ctx)
+{
+    observed_usb_configuration_t *observed = ctx;
+    observed->pointer_change_calls++;
+    observed->last_pointer_type = type;
+    return JETKVM_USB_CONFIGURATION_CHANGE_COMPLETED;
 }
 
 static jetkvm_camera_state_t s_camera_state;
@@ -3329,6 +3340,7 @@ int main(void)
             .product = "JetKVM USB Emulation Device",
             .configuration = "Config 1: HID",
             .absolute_mouse = true,
+            .pointer_type = JETKVM_USB_POINTER_PEN,
             .relative_mouse = true,
             .keyboard = true,
             .mass_storage = false,
@@ -3531,6 +3543,7 @@ int main(void)
             .set_descriptor_config = set_usb_descriptor_config,
             .set_devices = set_usb_devices,
             .set_device_state = set_usb_device_state,
+            .set_pointer_type = set_usb_pointer_type,
             .set_emulation_enabled = set_usb_emulation_enabled,
             .ctx = &observed_usb_configuration,
         },
@@ -4090,7 +4103,7 @@ int main(void)
     expect_rpc_context(
         &context,
         "{\"jsonrpc\":\"2.0\",\"method\":\"getNetworkSettings\",\"id\":3}",
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"read_only_fields\":[\"dhcp_client\",\"domain\",\"http_proxy\",\"ipv6_mode\",\"lldp_mode\",\"tailscale\"],\"hostname\":\"p4-kvm\",\"ipv4_mode\":\"static\",\"mdns_mode\":\"auto\",\"dhcp_client\":\"lwip\",\"domain\":\"local\",\"http_proxy\":\"\",\"ipv6_mode\":\"disabled\",\"lldp_mode\":\"disabled\",\"time_sync_mode\":\"ntp_only\",\"time_sync_ntp_servers\":[],\"time_sync_disable_fallback\":false,\"ipv4_static\":{\"address\":\"192.168.50.2\",\"netmask\":\"255.255.255.0\",\"gateway\":\"192.168.50.1\",\"dns\":[\"8.8.8.8\",\"1.1.1.1\"]}}}");
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"read_only_fields\":[\"dhcp_client\",\"domain\",\"http_proxy\",\"ipv6_mode\",\"lldp_mode\",\"tailscale\"],\"hostname\":\"p4-kvm\",\"ipv4_mode\":\"static\",\"mdns_mode\":\"auto\",\"webrtc_udp_port_range\":\"\",\"dhcp_client\":\"lwip\",\"domain\":\"local\",\"http_proxy\":\"\",\"ipv6_mode\":\"disabled\",\"lldp_mode\":\"disabled\",\"time_sync_mode\":\"ntp_only\",\"time_sync_ntp_servers\":[],\"time_sync_disable_fallback\":false,\"ipv4_static\":{\"address\":\"192.168.50.2\",\"netmask\":\"255.255.255.0\",\"gateway\":\"192.168.50.1\",\"dns\":[\"8.8.8.8\",\"1.1.1.1\"]}}}");
     expect_rpc_context(
         &context,
         "{\"jsonrpc\":\"2.0\",\"method\":\"getDeviceID\",\"params\":{},\"id\":31}",
@@ -4189,6 +4202,34 @@ int main(void)
         &context,
         "{\"jsonrpc\":\"2.0\",\"method\":\"getUsbDevices\",\"params\":{},\"id\":431}",
         "{\"jsonrpc\":\"2.0\",\"id\":431,\"result\":{\"absolute_mouse\":true,\"relative_mouse\":true,\"keyboard\":true,\"mass_storage\":false,\"serial_console\":false,\"audio\":false,\"microphone\":false,\"camera\":true}}");
+    expect_rpc_context(
+        &context,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"getUsbPointerType\",\"params\":{},\"id\":4311}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4311,\"result\":\"pen\"}");
+    expect_rpc_context(
+        &context,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"setUsbPointerType\",\"params\":{\"type\":\"touch\"},\"id\":4312}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4312,\"result\":null}");
+    assert(observed_usb_configuration.pointer_change_calls == 1U);
+    assert(observed_usb_configuration.last_pointer_type ==
+           JETKVM_USB_POINTER_TOUCH);
+    expect_rpc_context(
+        &context,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"setUsbPointerType\",\"params\":{\"type\":\"finger\"},\"id\":4313}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4313,\"error\":{\"code\":-32602,\"message\":\"Invalid params\",\"data\":\"type must be mouse, pen or touch\"}}");
+    expect_rpc_context(
+        &context,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"setUsbPointerType\",\"params\":{\"type\":1},\"id\":4314}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4314,\"error\":{\"code\":-32602,\"message\":\"Invalid params\",\"data\":\"type must be mouse, pen or touch\"}}");
+    expect_rpc_context(
+        &context,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"setUsbPointerType\",\"params\":{\"type\":\"pen\",\"extra\":1},\"id\":4315}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4315,\"error\":{\"code\":-32602,\"message\":\"Invalid params\",\"data\":\"type must be mouse, pen or touch\"}}");
+    expect_rpc_context(
+        &context,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"setUsbPointerType\",\"params\":{},\"id\":4316}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4316,\"error\":{\"code\":-32602,\"message\":\"Invalid params\",\"data\":\"type must be mouse, pen or touch\"}}");
+    assert(observed_usb_configuration.pointer_change_calls == 1U);
     expect_rpc_context(
         &context,
         "{\"jsonrpc\":\"2.0\",\"method\":\"getUsbConfig\",\"id\":432}",

@@ -76,7 +76,6 @@ const THEME_PREVIEW_STYLE: Record<DeckThemeId, { bg: string; fg: string; accent:
   vice_coast: { bg: "#150e2b", fg: "#fff6e7", accent: "#71f7ec" },
   blueprint: { bg: "#073574", fg: "#f6fcff", accent: "#73ecff" },
   pixel_grove: { bg: "#121629", fg: "#fff7d6", accent: "#b9fa80" },
-  meticulous: { bg: "#f5f4ef", fg: "#181819", accent: "#12644b" },
 };
 
 function MiniSimulatedPreview({ deck }: { readonly deck: DisplayDeck }) {
@@ -125,7 +124,7 @@ function MiniSimulatedPreview({ deck }: { readonly deck: DisplayDeck }) {
           fontWeight="700"
           fontFamily="system-ui, sans-serif"
         >
-          {deckViewFamily(viewSlug) === "meticulous" ? "93.2°C" : "42%"}
+          42%
         </text>
         <rect
           x="16"
@@ -570,7 +569,7 @@ export function DisplayDeckSetting({ supported }: { readonly supported: boolean 
                 className="flex-col items-stretch gap-y-2 sm:flex-row sm:items-center"
                 size="SM"
                 title="Activity Auto-Switch"
-                description="Switch temporarily for espresso readiness, 3D prints, homelab alerts, and viewers"
+                description="Switch temporarily for 3D prints, homelab alerts, and viewers"
               >
                 <SelectMenuBasic
                   size="SM"

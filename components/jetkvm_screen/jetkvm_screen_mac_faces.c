@@ -92,24 +92,6 @@ uint8_t jetkvm_mac_face_from_name(const char *name)
     if (strcmp(name, "home_net_bands") == 0 || strcmp(name, "wifi_bands") == 0) {
         return JETKVM_NET_FACE_BANDS;
     }
-    if (strcmp(name, "meticulous_machine") == 0 || strcmp(name, "espresso") == 0) {
-        return JETKVM_METIC_FACE_MACHINE;
-    }
-    if (strcmp(name, "meticulous_dial") == 0 || strcmp(name, "brew_dial") == 0) {
-        return JETKVM_METIC_FACE_DIAL;
-    }
-    if (strcmp(name, "meticulous_cover") == 0 || strcmp(name, "profile_art") == 0) {
-        return JETKVM_METIC_FACE_COVER;
-    }
-    if (strcmp(name, "meticulous_graph") == 0 || strcmp(name, "shot_graph") == 0) {
-        return JETKVM_METIC_FACE_GRAPH;
-    }
-    if (strcmp(name, "meticulous_scale") == 0 || strcmp(name, "cup_scale") == 0) {
-        return JETKVM_METIC_FACE_SCALE;
-    }
-    if (strcmp(name, "meticulous_glance") == 0 || strcmp(name, "at_a_glance") == 0) {
-        return JETKVM_METIC_FACE_GLANCE;
-    }
     return JETKVM_MAC_FACE_NONE;
 }
 
@@ -136,12 +118,6 @@ const char *jetkvm_mac_face_name(uint8_t layout)
     case JETKVM_UNRAID_FACE_STRIP_CHART: return "unraid_strip_chart";
     case JETKVM_NET_FACE_OVERVIEW: return "home_net_overview";
     case JETKVM_NET_FACE_BANDS: return "home_net_bands";
-    case JETKVM_METIC_FACE_MACHINE: return "meticulous_machine";
-    case JETKVM_METIC_FACE_DIAL: return "meticulous_dial";
-    case JETKVM_METIC_FACE_COVER: return "meticulous_cover";
-    case JETKVM_METIC_FACE_GRAPH: return "meticulous_graph";
-    case JETKVM_METIC_FACE_SCALE: return "meticulous_scale";
-    case JETKVM_METIC_FACE_GLANCE: return "meticulous_glance";
     default: return "none";
     }
 }
@@ -162,9 +138,6 @@ void jetkvm_face_family_bounds(uint8_t layout, uint8_t *first_out, uint8_t *last
     } else if (jetkvm_is_network_face(layout)) {
         first = JETKVM_NET_FACE_OVERVIEW;
         last = JETKVM_NET_FACE_BANDS;
-    } else if (jetkvm_is_meticulous_face(layout)) {
-        first = JETKVM_METIC_FACE_MACHINE;
-        last = JETKVM_METIC_FACE_GLANCE;
     }
     if (first_out != NULL) *first_out = first;
     if (last_out != NULL) *last_out = last;
@@ -1649,12 +1622,6 @@ void jetkvm_fd_icon(uint16_t *fb, jetkvm_fd_icon_t kind, float x, float y,
         draw_dot_aa(fb, x + 6.0f * s, y + 17.5f * s, 1.1f * s, hex);
         draw_dot_aa(fb, x + 9.0f * s, y + 17.5f * s, 1.1f * s, hex);
         break;
-    case JETKVM_FD_ICON_ESPRESSO:
-        HL(4, 9, 17, 9); HL(17, 9, 15, 19); HL(15, 19, 6, 19); HL(6, 19, 4, 9);
-        draw_arc_aa(fb, x + 17.0f * s, y + 13.5f * s, 3.0f * s, sw, -90.0f, 180.0f, hex);
-        HL(3, 21, 18, 21);
-        HL(8, 6, 8, 3); HL(12, 6, 12, 3);
-        break;
     case JETKVM_FD_ICON_HDMI:
         HL(3, 7, 21, 7); HL(21, 7, 21, 14); HL(21, 14, 18, 17);
         HL(18, 17, 6, 17); HL(6, 17, 3, 14); HL(3, 14, 3, 7);
@@ -2107,9 +2074,6 @@ void jetkvm_screen_mac_face_render(uint16_t *fb_rgb565,
     bool used_modern_renderer = false;
     if (t->theme_id >= 2U && t->theme_id <= 7U) {
         jetkvm_screen_themed_face_render(fb_rgb565, t, show_port_bar);
-        used_modern_renderer = true;
-    } else if (jetkvm_is_meticulous_face(t->layout)) {
-        jetkvm_screen_meticulous_render(fb_rgb565, t, show_port_bar);
         used_modern_renderer = true;
     } else if (jetkvm_is_network_face(t->layout)) {
         jetkvm_screen_network_face_render(fb_rgb565, t, show_port_bar);

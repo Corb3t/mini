@@ -37,8 +37,6 @@ add_library(jetkvm_ui STATIC
     "${COMPONENT_DIR}/jetkvm_screen_mac_faces.c"
     "${COMPONENT_DIR}/jetkvm_screen_homelab_faces.c"
     "${COMPONENT_DIR}/jetkvm_screen_themes.c"
-    "${COMPONENT_DIR}/jetkvm_screen_meticulous.c"
-    "${COMPONENT_DIR}/assets/meticulous_covers.c"
     "${COMPONENT_DIR}/regulatory.c"
     "${UI_DIR}/actions.c"
     "${UI_DIR}/images.c"
