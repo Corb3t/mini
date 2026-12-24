@@ -2097,7 +2097,7 @@ static void handle_status_snapshot(osvc_session_t *s, const uint8_t *payload,
 {
     if (length < OSVC_STATUS_SNAPSHOT_HEADER_LEN ||
         length - OSVC_STATUS_SNAPSHOT_HEADER_LEN > OSVC_STATUS_JSON_MAX ||
-        payload[4] > OSVC_STATUS_FAILED ||
+        payload[4] > OSVC_STATUS_BUSY ||
         (payload[5] | payload[6] | payload[7]) != 0U) {
         fault_service(s, OSVC_SERVICE_STATUS, "invalid status.snapshot");
         return;
