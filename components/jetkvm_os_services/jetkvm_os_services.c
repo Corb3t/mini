@@ -1452,48 +1452,52 @@ static void ingest_host_status_to_display(const char *json, size_t length)
     s_osvc.status_hist.up_tenths[idx] =
         (uint16_t)(u_t > 65535.0 ? 65535U : (unsigned)u_t);
 
-    char card[1024];
-    int pos = snprintf(card, sizeof(card),
+    const size_t card_cap = 1024U;
+    char *card = heap_caps_malloc(card_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (card == NULL) {
+        return;
+    }
+    int pos = snprintf(card, card_cap,
                        "{\"layout\":\"pulse\",\"activate\":false,"
                        "\"ttl_sec\":45,\"age_sec\":%" PRIu32
                        ",\"telemetry\":{",
                        age_sec);
     bool first = true;
-    if (cpu >= 0 && pos > 0 && (size_t)pos < sizeof(card)) {
-        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+    if (cpu >= 0 && pos > 0 && (size_t)pos < card_cap) {
+        pos += snprintf(card + pos, card_cap - (size_t)pos,
                         "%s\"cpu\":%d", first ? "" : ",", cpu);
         first = false;
     }
-    if (ram >= 0 && pos > 0 && (size_t)pos < sizeof(card)) {
-        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+    if (ram >= 0 && pos > 0 && (size_t)pos < card_cap) {
+        pos += snprintf(card + pos, card_cap - (size_t)pos,
                         "%s\"ram\":%d", first ? "" : ",", ram);
         first = false;
     }
-    if (down_mbps >= 0.0 && pos > 0 && (size_t)pos < sizeof(card)) {
-        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+    if (down_mbps >= 0.0 && pos > 0 && (size_t)pos < card_cap) {
+        pos += snprintf(card + pos, card_cap - (size_t)pos,
                         "%s\"down\":%.1f", first ? "" : ",", down_mbps);
         first = false;
     }
-    if (up_mbps >= 0.0 && pos > 0 && (size_t)pos < sizeof(card)) {
-        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+    if (up_mbps >= 0.0 && pos > 0 && (size_t)pos < card_cap) {
+        pos += snprintf(card + pos, card_cap - (size_t)pos,
                         "%s\"up\":%.1f", first ? "" : ",", up_mbps);
         first = false;
     }
-    if (pos > 0 && (size_t)pos < sizeof(card)) {
-        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+    if (pos > 0 && (size_t)pos < card_cap) {
+        pos += snprintf(card + pos, card_cap - (size_t)pos,
                         "%s\"history\":{", first ? "" : ",");
-        append_u8_array(card, sizeof(card), &pos, "cpu",
+        append_u8_array(card, card_cap, &pos, "cpu",
                         s_osvc.status_hist.cpu, s_osvc.status_hist.count, true);
-        append_u8_array(card, sizeof(card), &pos, "ram",
+        append_u8_array(card, card_cap, &pos, "ram",
                         s_osvc.status_hist.ram, s_osvc.status_hist.count,
                         false);
-        append_tenths_array(card, sizeof(card), &pos, "down",
+        append_tenths_array(card, card_cap, &pos, "down",
                             s_osvc.status_hist.down_tenths,
                             s_osvc.status_hist.count, false);
-        append_tenths_array(card, sizeof(card), &pos, "up",
+        append_tenths_array(card, card_cap, &pos, "up",
                             s_osvc.status_hist.up_tenths,
                             s_osvc.status_hist.count, false);
-        if (pos > 0 && (size_t)pos + 4U < sizeof(card)) {
+        if (pos > 0 && (size_t)pos + 4U < card_cap) {
             card[pos++] = '}';
             card[pos++] = '}';
             card[pos++] = '}';
@@ -1501,6 +1505,7 @@ static void ingest_host_status_to_display(const char *json, size_t length)
             (void)webrtc_transport_ingest_display_card_json(card, (size_t)pos);
         }
     }
+    heap_caps_free(card);
 }
 
 static void start_status(void)
