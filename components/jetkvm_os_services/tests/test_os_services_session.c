@@ -5290,8 +5290,13 @@ static void status_snapshot_cb(void *ctx, uint32_t request_id,
 
 static void test_status_service(void)
 {
-    setup_open_session();
+    fake_platform_init(&s_fake, &s_platform);
     s_platform.status_snapshot = status_snapshot_cb;
+    osvc_settings_t settings = default_settings();
+    osvc_session_init(&s_session, &s_platform, &settings, s_payload_buffer,
+                      sizeof(s_payload_buffer));
+    uint8_t token[OSVC_TOKEN_LEN];
+    open_session(token);
     s_status_calls = 0U;
     s_status_req_id = 0U;
     s_status_res = OSVC_STATUS_FAILED;
