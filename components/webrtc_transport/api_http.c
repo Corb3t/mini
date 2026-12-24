@@ -2064,6 +2064,317 @@ static void format_deck_families_json(uint8_t fmask, char *buf, size_t cap)
     buf[pos] = '\0';
 }
 
+static void populate_mac_telemetry_from_json(const cJSON *root,
+                                             uint8_t mac_layout,
+                                             bool default_activate,
+                                             bool req_force_activate,
+                                             bool req_auto_switch,
+                                             jetkvm_screen_mac_telemetry_t *mt)
+{
+    const cJSON *src = cJSON_GetObjectItemCaseSensitive(root, "telemetry");
+    if (!cJSON_IsObject(src)) {
+        src = root;
+    }
+    mt->layout = mac_layout;
+    mt->present_mask = JETKVM_TELEM_PRESENCE_TRACKED;
+    const cJSON *miss = cJSON_GetObjectItemCaseSensitive(src, "missing");
+    mt->missing = cJSON_IsBool(miss) && cJSON_IsTrue(miss);
+    const cJSON *tag_it = cJSON_GetObjectItemCaseSensitive(root, "tag");
+    mt->use_local_mcp =
+        !(cJSON_IsString(tag_it) && tag_it->valuestring != NULL &&
+          strcmp(tag_it->valuestring, "SIM") == 0);
+    const cJSON *ttl_it = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
+    mt->ttl_sec = (cJSON_IsNumber(ttl_it) && ttl_it->valueint >= 5 &&
+                   ttl_it->valueint <= 3600) ?
+                      (uint16_t)ttl_it->valueint :
+                      30U;
+    const cJSON *age_it = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
+    if (!cJSON_IsNumber(age_it) && src != root) {
+        age_it = cJSON_GetObjectItemCaseSensitive(src, "age_sec");
+    }
+    if (cJSON_IsNumber(age_it) && age_it->valueint >= 0) {
+        mt->age_sec = age_it->valueint > 604800 ? 604800U :
+                                                  (uint32_t)age_it->valueint;
+    }
+    const cJSON *act_it = cJSON_GetObjectItemCaseSensitive(root, "activate");
+    mt->activate = default_activate ?
+                       (cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true) :
+                       false;
+    mt->force_activate = mt->activate && req_force_activate;
+    mt->auto_switch = mt->activate && req_auto_switch;
+    const cJSON *stale_it = cJSON_GetObjectItemCaseSensitive(src, "stale");
+    if (stale_it == NULL && src != root) {
+        stale_it = cJSON_GetObjectItemCaseSensitive(root, "stale");
+    }
+    if (!mt->use_local_mcp) {
+        const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
+        const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
+        const cJSON *sess_it =
+            cJSON_GetObjectItemCaseSensitive(src, "sessions");
+        if (hdmi_it != NULL || usb_it != NULL || sess_it != NULL ||
+            stale_it != NULL) {
+            mt->port_status_set = true;
+            mt->hdmi_state =
+                cJSON_IsBool(hdmi_it) ? (cJSON_IsTrue(hdmi_it) ? 1 : 0) : -1;
+            mt->usb_state =
+                cJSON_IsBool(usb_it) ? (cJSON_IsTrue(usb_it) ? 1 : 0) : -1;
+            if (cJSON_IsNumber(sess_it) && sess_it->valueint >= 0) {
+                int sv = sess_it->valueint;
+                mt->sessions = (int16_t)(sv > 99 ? 99 : sv);
+            } else {
+                mt->sessions = -1;
+            }
+            if (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
+                strcmp(stale_it->valuestring, "offline") == 0) {
+                mt->link_issue = JETKVM_LINK_ISSUE_OFFLINE;
+            } else if ((cJSON_IsBool(stale_it) && cJSON_IsTrue(stale_it)) ||
+                       (cJSON_IsString(stale_it) &&
+                        stale_it->valuestring != NULL &&
+                        strcmp(stale_it->valuestring, "stale") == 0)) {
+                mt->link_issue = JETKVM_LINK_ISSUE_STALE;
+            } else {
+                mt->link_issue = JETKVM_LINK_ISSUE_NONE;
+            }
+        }
+    } else if (stale_it != NULL) {
+        if (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
+            strcmp(stale_it->valuestring, "offline") == 0) {
+            mt->link_issue = JETKVM_LINK_ISSUE_OFFLINE;
+            mt->missing = true;
+        } else if ((cJSON_IsBool(stale_it) && cJSON_IsTrue(stale_it)) ||
+                   (cJSON_IsString(stale_it) &&
+                    stale_it->valuestring != NULL &&
+                    strcmp(stale_it->valuestring, "stale") == 0)) {
+            mt->link_issue = JETKVM_LINK_ISSUE_STALE;
+            mt->missing = true;
+        }
+    }
+    if (jetkvm_is_bambu_face(mac_layout)) {
+        parse_bambu_telemetry(src, &mt->bambu, &mt->present_mask);
+    } else if (jetkvm_is_unraid_face(mac_layout)) {
+        parse_unraid_telemetry(src, &mt->unraid, &mt->present_mask);
+    } else if (jetkvm_is_network_face(mac_layout)) {
+        parse_network_telemetry(src, &mt->net, &mt->present_mask);
+    } else {
+        const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(src, "cpu");
+        if (cJSON_IsNumber(cpu_it)) {
+            int v = cpu_it->valueint;
+            mt->cpu = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
+            mt->present_mask |= JETKVM_TELEM_MAC_CPU;
+        }
+        const cJSON *ram_it = cJSON_GetObjectItemCaseSensitive(src, "ram");
+        if (cJSON_IsNumber(ram_it)) {
+            int v = ram_it->valueint;
+            mt->ram = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
+            mt->present_mask |= JETKVM_TELEM_MAC_RAM;
+        }
+        const cJSON *dn_it = cJSON_GetObjectItemCaseSensitive(src, "down");
+        if (cJSON_IsNumber(dn_it)) {
+            mt->present_mask |= JETKVM_TELEM_MAC_NET;
+            if (dn_it->valuedouble > 0.0) {
+                mt->down_tenths = clamp_tenths_u16(dn_it->valuedouble);
+            }
+        }
+        const cJSON *up_it = cJSON_GetObjectItemCaseSensitive(src, "up");
+        if (cJSON_IsNumber(up_it)) {
+            mt->present_mask |= JETKVM_TELEM_MAC_NET;
+            if (up_it->valuedouble > 0.0) {
+                mt->up_tenths = clamp_tenths_u16(up_it->valuedouble);
+            }
+        }
+        const cJSON *ag_it = cJSON_GetObjectItemCaseSensitive(src, "agents");
+        if (cJSON_IsNumber(ag_it)) {
+            mt->present_mask |= JETKVM_TELEM_MAC_MCP;
+            if (ag_it->valueint > 0) {
+                mt->agents =
+                    (uint8_t)(ag_it->valueint > 99 ? 99 : ag_it->valueint);
+            }
+        }
+        const cJSON *ca_it = cJSON_GetObjectItemCaseSensitive(src, "calls");
+        if (cJSON_IsNumber(ca_it)) {
+            mt->present_mask |= JETKVM_TELEM_MAC_MCP;
+            if (ca_it->valueint > 0) {
+                mt->calls =
+                    (uint16_t)(ca_it->valueint > 9999 ? 9999 : ca_it->valueint);
+            }
+        }
+        const cJSON *hist = cJSON_GetObjectItemCaseSensitive(src, "history");
+        if (cJSON_IsObject(hist)) {
+            const cJSON *hc = cJSON_GetObjectItemCaseSensitive(hist, "cpu");
+            const cJSON *hr = cJSON_GetObjectItemCaseSensitive(hist, "ram");
+            const cJSON *hd = cJSON_GetObjectItemCaseSensitive(hist, "down");
+            const cJSON *hu = cJSON_GetObjectItemCaseSensitive(hist, "up");
+            const cJSON *ha = cJSON_GetObjectItemCaseSensitive(hist, "agents");
+            const cJSON *hl = cJSON_GetObjectItemCaseSensitive(hist, "calls");
+            size_t n = json_array_count_bounded(hc, JETKVM_MAC_HIST_LEN);
+            if (n > 0U) {
+                mt->present_mask |= JETKVM_TELEM_MAC_CPU;
+            }
+            if (json_array_count_bounded(hr, JETKVM_MAC_HIST_LEN) > 0U) {
+                mt->present_mask |= JETKVM_TELEM_MAC_RAM;
+            }
+            mt->hist_count = (uint8_t)n;
+            fill_u8_clamped_series(hc, mt->hist_cpu, n, mt->cpu, 100);
+            fill_u8_clamped_series(hr, mt->hist_ram, n, mt->ram, 100);
+            fill_tenths_series(hd, mt->hist_down_tenths, n, 0U);
+            fill_tenths_series(hu, mt->hist_up_tenths, n, 0U);
+            fill_u8_clamped_series(ha, mt->hist_agents, n, mt->agents, 99);
+            fill_u8_clamped_series(hl, mt->hist_calls, n, 0U, 255);
+        }
+    }
+    if ((mt->present_mask & ~JETKVM_TELEM_PRESENCE_TRACKED) == 0U) {
+        mt->missing = true;
+    }
+}
+
+static void populate_desk_card_from_json(const cJSON *root,
+                                         bool default_activate,
+                                         bool req_force_activate,
+                                         bool req_auto_switch,
+                                         jetkvm_screen_desk_card_t *card)
+{
+    copy_json_str(root, "title", card->title, sizeof(card->title));
+    copy_json_str(root, "tag", card->tag, sizeof(card->tag));
+    copy_json_str(root, "value", card->value, sizeof(card->value));
+
+    const cJSON *tone = cJSON_GetObjectItemCaseSensitive(root, "tone");
+    if (cJSON_IsNumber(tone) && tone->valueint >= 1 && tone->valueint <= 5) {
+        card->tone = (uint8_t)tone->valueint;
+    } else {
+        card->tone = 2U;
+    }
+
+    const cJSON *ttl = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
+    if (cJSON_IsNumber(ttl) && ttl->valueint >= 5 && ttl->valueint <= 3600) {
+        card->ttl_sec = (uint16_t)ttl->valueint;
+    } else {
+        card->ttl_sec = 30U;
+    }
+
+    const cJSON *age = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
+    if (cJSON_IsNumber(age) && age->valueint >= 0 && age->valueint <= 604800) {
+        card->age_sec = (uint32_t)age->valueint;
+    }
+
+    const cJSON *activate_it =
+        cJSON_GetObjectItemCaseSensitive(root, "activate");
+    card->activate =
+        default_activate ?
+            (cJSON_IsBool(activate_it) ? cJSON_IsTrue(activate_it) : true) :
+            false;
+    card->force_activate = card->activate && req_force_activate;
+    card->auto_switch = card->activate && req_auto_switch;
+
+    const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
+    if (cJSON_IsArray(bars)) {
+        size_t n = json_array_count_bounded(bars, JETKVM_DESK_CARD_BARS_MAX);
+        fill_u8_clamped_series(bars, card->bars, n, 0U, 100);
+        card->bar_count = (uint8_t)n;
+    }
+
+    const cJSON *rows = cJSON_GetObjectItemCaseSensitive(root, "rows");
+    if (cJSON_IsArray(rows)) {
+        uint8_t out_i = 0U;
+        for (const cJSON *pair = rows->child;
+             pair != NULL && out_i < JETKVM_DESK_CARD_ROWS_MAX;
+             pair = pair->next) {
+            if (!cJSON_IsArray(pair) || pair->child == NULL ||
+                pair->child->next == NULL) {
+                continue;
+            }
+            const cJSON *k = pair->child;
+            const cJSON *v = k->next;
+            if (cJSON_IsString(k) && k->valuestring != NULL) {
+                copy_utf8_str(k->valuestring, card->row_keys[out_i],
+                              sizeof(card->row_keys[out_i]));
+            }
+            if (cJSON_IsString(v) && v->valuestring != NULL) {
+                copy_utf8_str(v->valuestring, card->row_vals[out_i],
+                              sizeof(card->row_vals[out_i]));
+            }
+            out_i++;
+        }
+        card->row_count = out_i;
+    }
+}
+
+esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
+                                                    size_t length)
+{
+    if (json == NULL || length == 0U || length > API_DISPLAY_CARD_BODY_MAX ||
+        json_has_embedded_nul(json, length)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000LL);
+    bool viewer_streaming = false;
+    bool kvm_busy = webrtc_activity_is_kvm_busy(now_ms, &viewer_streaming);
+    if (kvm_busy) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (viewer_streaming) {
+        bool throttled = false;
+        portENTER_CRITICAL(&s_lock);
+        throttled = s_last_display_accept_ms != 0U &&
+                    now_ms >= s_last_display_accept_ms &&
+                    (now_ms - s_last_display_accept_ms) <
+                        API_DISPLAY_STREAM_INTERVAL_MS;
+        portEXIT_CRITICAL(&s_lock);
+        if (throttled) {
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+
+    cJSON *root = cJSON_ParseWithLength(json, length);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const cJSON *layout_item = cJSON_GetObjectItemCaseSensitive(root, "layout");
+    uint8_t mac_layout = JETKVM_MAC_FACE_NONE;
+    if (layout_item != NULL) {
+        if (!cJSON_IsString(layout_item) || layout_item->valuestring == NULL) {
+            cJSON_Delete(root);
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (layout_item->valuestring[0] != '\0' &&
+            strcmp(layout_item->valuestring, "none") != 0) {
+            mac_layout = jetkvm_mac_face_from_name(layout_item->valuestring);
+            if (mac_layout == JETKVM_MAC_FACE_NONE) {
+                cJSON_Delete(root);
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+    }
+
+    display_card_work_t *work =
+        jetkvm_memory_policy_control_alloc(sizeof(*work));
+    if (work == NULL) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    memset(work, 0, sizeof(*work));
+
+    if (mac_layout != JETKVM_MAC_FACE_NONE) {
+        populate_mac_telemetry_from_json(root, mac_layout, false, false, false,
+                                         &work->u.mt);
+        cJSON_Delete(root);
+        portENTER_CRITICAL(&s_lock);
+        s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        portEXIT_CRITICAL(&s_lock);
+        jetkvm_screen_set_mac_telemetry(&work->u.mt);
+    } else {
+        populate_desk_card_from_json(root, false, false, false, &work->u.card);
+        cJSON_Delete(root);
+        portENTER_CRITICAL(&s_lock);
+        s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        portEXIT_CRITICAL(&s_lock);
+        jetkvm_screen_set_desk_card(&work->u.card);
+    }
+    jetkvm_memory_policy_control_free(work);
+    return ESP_OK;
+}
+
 /* Handled outside s_queue so display widget pushes never occupy KVM/HID/MCP
  * worker slots and keep large structs off httpd's internal-RAM stack. */
 static esp_err_t api_display_card_handler(httpd_req_t *req)
@@ -2306,165 +2617,10 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
 
     if (mac_layout != JETKVM_MAC_FACE_NONE) {
-        const cJSON *src = cJSON_GetObjectItemCaseSensitive(root, "telemetry");
-        if (!cJSON_IsObject(src)) {
-            src = root;
-        }
         jetkvm_screen_mac_telemetry_t *mt = &work->u.mt;
-        mt->layout = mac_layout;
-        mt->present_mask = JETKVM_TELEM_PRESENCE_TRACKED;
-        const cJSON *miss = cJSON_GetObjectItemCaseSensitive(src, "missing");
-        mt->missing = cJSON_IsBool(miss) && cJSON_IsTrue(miss);
-        const cJSON *tag_it = cJSON_GetObjectItemCaseSensitive(root, "tag");
-        mt->use_local_mcp =
-            !(cJSON_IsString(tag_it) && tag_it->valuestring != NULL &&
-              strcmp(tag_it->valuestring, "SIM") == 0);
-        const cJSON *ttl_it = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
-        mt->ttl_sec = (cJSON_IsNumber(ttl_it) && ttl_it->valueint >= 5 &&
-                       ttl_it->valueint <= 3600) ?
-                          (uint16_t)ttl_it->valueint :
-                          30U;
-        const cJSON *age_it = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
-        if (!cJSON_IsNumber(age_it) && src != root) {
-            age_it = cJSON_GetObjectItemCaseSensitive(src, "age_sec");
-        }
-        if (cJSON_IsNumber(age_it) && age_it->valueint >= 0) {
-            mt->age_sec = age_it->valueint > 604800 ? 604800U :
-                                                      (uint32_t)age_it->valueint;
-        }
-        const cJSON *act_it =
-            cJSON_GetObjectItemCaseSensitive(root, "activate");
-        mt->activate = cJSON_IsBool(act_it) ? cJSON_IsTrue(act_it) : true;
-        mt->force_activate = mt->activate && req_force_activate;
-        mt->auto_switch = mt->activate && req_auto_switch;
-        const cJSON *stale_it = cJSON_GetObjectItemCaseSensitive(src, "stale");
-        if (stale_it == NULL && src != root) {
-            stale_it = cJSON_GetObjectItemCaseSensitive(root, "stale");
-        }
-        if (!mt->use_local_mcp) {
-            const cJSON *hdmi_it = cJSON_GetObjectItemCaseSensitive(src, "hdmi");
-            const cJSON *usb_it = cJSON_GetObjectItemCaseSensitive(src, "usb");
-            const cJSON *sess_it =
-                cJSON_GetObjectItemCaseSensitive(src, "sessions");
-            if (hdmi_it != NULL || usb_it != NULL || sess_it != NULL ||
-                stale_it != NULL) {
-                mt->port_status_set = true;
-                mt->hdmi_state =
-                    cJSON_IsBool(hdmi_it) ? (cJSON_IsTrue(hdmi_it) ? 1 : 0) : -1;
-                mt->usb_state =
-                    cJSON_IsBool(usb_it) ? (cJSON_IsTrue(usb_it) ? 1 : 0) : -1;
-                if (cJSON_IsNumber(sess_it) && sess_it->valueint >= 0) {
-                    int sv = sess_it->valueint;
-                    mt->sessions = (int16_t)(sv > 99 ? 99 : sv);
-                } else {
-                    mt->sessions = -1;
-                }
-                if (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
-                    strcmp(stale_it->valuestring, "offline") == 0) {
-                    mt->link_issue = JETKVM_LINK_ISSUE_OFFLINE;
-                } else if ((cJSON_IsBool(stale_it) && cJSON_IsTrue(stale_it)) ||
-                           (cJSON_IsString(stale_it) &&
-                            stale_it->valuestring != NULL &&
-                            strcmp(stale_it->valuestring, "stale") == 0)) {
-                    mt->link_issue = JETKVM_LINK_ISSUE_STALE;
-                } else {
-                    mt->link_issue = JETKVM_LINK_ISSUE_NONE;
-                }
-            }
-        } else if (stale_it != NULL) {
-            if (cJSON_IsString(stale_it) && stale_it->valuestring != NULL &&
-                strcmp(stale_it->valuestring, "offline") == 0) {
-                mt->link_issue = JETKVM_LINK_ISSUE_OFFLINE;
-                mt->missing = true;
-            } else if ((cJSON_IsBool(stale_it) && cJSON_IsTrue(stale_it)) ||
-                       (cJSON_IsString(stale_it) &&
-                        stale_it->valuestring != NULL &&
-                        strcmp(stale_it->valuestring, "stale") == 0)) {
-                mt->link_issue = JETKVM_LINK_ISSUE_STALE;
-                mt->missing = true;
-            }
-        }
-        if (jetkvm_is_bambu_face(mac_layout)) {
-            parse_bambu_telemetry(src, &mt->bambu, &mt->present_mask);
-        } else if (jetkvm_is_unraid_face(mac_layout)) {
-            parse_unraid_telemetry(src, &mt->unraid, &mt->present_mask);
-        } else if (jetkvm_is_network_face(mac_layout)) {
-            parse_network_telemetry(src, &mt->net, &mt->present_mask);
-        } else {
-            const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(src, "cpu");
-            if (cJSON_IsNumber(cpu_it)) {
-                int v = cpu_it->valueint;
-                mt->cpu = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
-                mt->present_mask |= JETKVM_TELEM_MAC_CPU;
-            }
-            const cJSON *ram_it = cJSON_GetObjectItemCaseSensitive(src, "ram");
-            if (cJSON_IsNumber(ram_it)) {
-                int v = ram_it->valueint;
-                mt->ram = (uint8_t)(v < 0 ? 0 : (v > 100 ? 100 : v));
-                mt->present_mask |= JETKVM_TELEM_MAC_RAM;
-            }
-            const cJSON *dn_it = cJSON_GetObjectItemCaseSensitive(src, "down");
-            if (cJSON_IsNumber(dn_it)) {
-                mt->present_mask |= JETKVM_TELEM_MAC_NET;
-                if (dn_it->valuedouble > 0.0) {
-                    mt->down_tenths = clamp_tenths_u16(dn_it->valuedouble);
-                }
-            }
-            const cJSON *up_it = cJSON_GetObjectItemCaseSensitive(src, "up");
-            if (cJSON_IsNumber(up_it)) {
-                mt->present_mask |= JETKVM_TELEM_MAC_NET;
-                if (up_it->valuedouble > 0.0) {
-                    mt->up_tenths = clamp_tenths_u16(up_it->valuedouble);
-                }
-            }
-            const cJSON *ag_it =
-                cJSON_GetObjectItemCaseSensitive(src, "agents");
-            if (cJSON_IsNumber(ag_it)) {
-                mt->present_mask |= JETKVM_TELEM_MAC_MCP;
-                if (ag_it->valueint > 0) {
-                    mt->agents =
-                        (uint8_t)(ag_it->valueint > 99 ? 99 : ag_it->valueint);
-                }
-            }
-            const cJSON *ca_it = cJSON_GetObjectItemCaseSensitive(src, "calls");
-            if (cJSON_IsNumber(ca_it)) {
-                mt->present_mask |= JETKVM_TELEM_MAC_MCP;
-                if (ca_it->valueint > 0) {
-                    mt->calls =
-                        (uint16_t)(ca_it->valueint > 9999 ? 9999 : ca_it->valueint);
-                }
-            }
-            const cJSON *hist =
-                cJSON_GetObjectItemCaseSensitive(src, "history");
-            if (cJSON_IsObject(hist)) {
-                const cJSON *hc = cJSON_GetObjectItemCaseSensitive(hist, "cpu");
-                const cJSON *hr = cJSON_GetObjectItemCaseSensitive(hist, "ram");
-                const cJSON *hd =
-                    cJSON_GetObjectItemCaseSensitive(hist, "down");
-                const cJSON *hu = cJSON_GetObjectItemCaseSensitive(hist, "up");
-                const cJSON *ha =
-                    cJSON_GetObjectItemCaseSensitive(hist, "agents");
-                const cJSON *hl =
-                    cJSON_GetObjectItemCaseSensitive(hist, "calls");
-                size_t n = json_array_count_bounded(hc, JETKVM_MAC_HIST_LEN);
-                if (n > 0U) {
-                    mt->present_mask |= JETKVM_TELEM_MAC_CPU;
-                }
-                if (json_array_count_bounded(hr, JETKVM_MAC_HIST_LEN) > 0U) {
-                    mt->present_mask |= JETKVM_TELEM_MAC_RAM;
-                }
-                mt->hist_count = (uint8_t)n;
-                fill_u8_clamped_series(hc, mt->hist_cpu, n, mt->cpu, 100);
-                fill_u8_clamped_series(hr, mt->hist_ram, n, mt->ram, 100);
-                fill_tenths_series(hd, mt->hist_down_tenths, n, 0U);
-                fill_tenths_series(hu, mt->hist_up_tenths, n, 0U);
-                fill_u8_clamped_series(ha, mt->hist_agents, n, mt->agents, 99);
-                fill_u8_clamped_series(hl, mt->hist_calls, n, 0U, 255);
-            }
-        }
-        if ((mt->present_mask & ~JETKVM_TELEM_PRESENCE_TRACKED) == 0U) {
-            mt->missing = true;
-        }
+        populate_mac_telemetry_from_json(root, mac_layout, true,
+                                         req_force_activate, req_auto_switch,
+                                         mt);
         bool activate = mt->activate;
         cJSON_Delete(root);
         portENTER_CRITICAL(&s_lock);
@@ -2534,67 +2690,8 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
 
     jetkvm_screen_desk_card_t *card = &work->u.card;
-    copy_json_str(root, "title", card->title, sizeof(card->title));
-    copy_json_str(root, "tag", card->tag, sizeof(card->tag));
-    copy_json_str(root, "value", card->value, sizeof(card->value));
-
-    const cJSON *tone = cJSON_GetObjectItemCaseSensitive(root, "tone");
-    if (cJSON_IsNumber(tone) && tone->valueint >= 1 && tone->valueint <= 5) {
-        card->tone = (uint8_t)tone->valueint;
-    } else {
-        card->tone = 2U;
-    }
-
-    const cJSON *ttl = cJSON_GetObjectItemCaseSensitive(root, "ttl_sec");
-    if (cJSON_IsNumber(ttl) && ttl->valueint >= 5 && ttl->valueint <= 3600) {
-        card->ttl_sec = (uint16_t)ttl->valueint;
-    } else {
-        card->ttl_sec = 30U;
-    }
-
-    const cJSON *age = cJSON_GetObjectItemCaseSensitive(root, "age_sec");
-    if (cJSON_IsNumber(age) && age->valueint >= 0 && age->valueint <= 604800) {
-        card->age_sec = (uint32_t)age->valueint;
-    }
-
-    const cJSON *activate_it =
-        cJSON_GetObjectItemCaseSensitive(root, "activate");
-    card->activate =
-        cJSON_IsBool(activate_it) ? cJSON_IsTrue(activate_it) : true;
-    card->force_activate = card->activate && req_force_activate;
-    card->auto_switch = card->activate && req_auto_switch;
-
-    const cJSON *bars = cJSON_GetObjectItemCaseSensitive(root, "bars");
-    if (cJSON_IsArray(bars)) {
-        size_t n = json_array_count_bounded(bars, JETKVM_DESK_CARD_BARS_MAX);
-        fill_u8_clamped_series(bars, card->bars, n, 0U, 100);
-        card->bar_count = (uint8_t)n;
-    }
-
-    const cJSON *rows = cJSON_GetObjectItemCaseSensitive(root, "rows");
-    if (cJSON_IsArray(rows)) {
-        uint8_t out_i = 0U;
-        for (const cJSON *pair = rows->child;
-             pair != NULL && out_i < JETKVM_DESK_CARD_ROWS_MAX;
-             pair = pair->next) {
-            if (!cJSON_IsArray(pair) || pair->child == NULL ||
-                pair->child->next == NULL) {
-                continue;
-            }
-            const cJSON *k = pair->child;
-            const cJSON *v = k->next;
-            if (cJSON_IsString(k) && k->valuestring != NULL) {
-                copy_utf8_str(k->valuestring, card->row_keys[out_i],
-                              sizeof(card->row_keys[out_i]));
-            }
-            if (cJSON_IsString(v) && v->valuestring != NULL) {
-                copy_utf8_str(v->valuestring, card->row_vals[out_i],
-                              sizeof(card->row_vals[out_i]));
-            }
-            out_i++;
-        }
-        card->row_count = out_i;
-    }
+    populate_desk_card_from_json(root, true, req_force_activate,
+                                 req_auto_switch, card);
 
     bool activate = card->activate;
     char dedup_title[28];

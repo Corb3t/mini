@@ -285,6 +285,23 @@ static bool current_topic(const char *suffix, char *output,
     return ok;
 }
 
+static bool fleet_topic(const char *suffix, char *output,
+                        size_t output_capacity)
+{
+    jetkvm_mqtt_config_t config;
+    char device_id[JETKVM_DEVICE_ID_CAPACITY];
+    bool ok = false;
+    if (suffix != NULL &&
+        config_snapshot(&config, device_id, sizeof(device_id)) &&
+        config.base_topic[0] != '\0') {
+        int written = snprintf(output, output_capacity, "%s/%s",
+                               config.base_topic, suffix);
+        ok = written >= 0 && (size_t)written < output_capacity;
+    }
+    jetkvm_mqtt_secure_zero(&config, sizeof(config));
+    return ok;
+}
+
 static bool publish_current_topic(const char *topic, const char *payload,
                                   size_t payload_length, bool retained)
 {
@@ -1250,6 +1267,16 @@ static bool topic_equals(const esp_mqtt_event_t *event, const char *suffix)
            memcmp(event->topic, expected, (size_t)event->topic_len) == 0;
 }
 
+static bool fleet_topic_equals(const esp_mqtt_event_t *event,
+                               const char *suffix)
+{
+    char expected[MQTT_TOPIC_CAPACITY];
+    return event != NULL && event->topic != NULL && event->topic_len >= 0 &&
+           fleet_topic(suffix, expected, sizeof(expected)) &&
+           strlen(expected) == (size_t)event->topic_len &&
+           memcmp(event->topic, expected, (size_t)event->topic_len) == 0;
+}
+
 static bool actions_allowed(void)
 {
     if (!runtime_ready()) {
@@ -1501,18 +1528,38 @@ static void handle_reboot_command(void)
     }
 }
 
+static void handle_display_card_command(const esp_mqtt_event_t *event)
+{
+    if (event == NULL || event->retain || event->data == NULL ||
+        event->data_len <= 0 || event->total_data_len != event->data_len ||
+        event->current_data_offset != 0 || event->data_len > 8192) {
+        return;
+    }
+    esp_err_t err = webrtc_transport_ingest_display_card_json(
+        event->data, (size_t)event->data_len);
+    if (err == ESP_ERR_INVALID_ARG) {
+        xSemaphoreTake(s_mqtt.lock, portMAX_DELAY);
+        s_mqtt.status.commands_rejected++;
+        xSemaphoreGive(s_mqtt.lock);
+    }
+}
+
 static void subscribe_commands(esp_mqtt_client_handle_t client)
 {
     char jiggler[MQTT_TOPIC_CAPACITY];
     char reboot[MQTT_TOPIC_CAPACITY];
     char virtual_media[MQTT_TOPIC_CAPACITY];
     char keyboard_macro[MQTT_TOPIC_CAPACITY];
+    char display_card[MQTT_TOPIC_CAPACITY];
+    char display_card_fleet[MQTT_TOPIC_CAPACITY];
     if (!current_topic("jiggler/set", jiggler, sizeof(jiggler)) ||
         !current_topic("reboot/set", reboot, sizeof(reboot)) ||
         !current_topic("virtual_media/set", virtual_media,
                        sizeof(virtual_media)) ||
         !current_topic("keyboard_macro/set", keyboard_macro,
-                       sizeof(keyboard_macro))) {
+                       sizeof(keyboard_macro)) ||
+        !current_topic("display/card/set", display_card,
+                       sizeof(display_card))) {
         return;
     }
     /* keyboard_macro/set is QoS 0, as in Go. The session is persistent, and
@@ -1520,14 +1567,21 @@ static void subscribe_commands(esp_mqtt_client_handle_t client)
      * offline and sends them on reconnect; a macro must not type into the
      * host then. A broker set to queue QoS 0 for offline sessions can still
      * do that. The handler drops retained messages. */
-    const esp_mqtt_topic_t topics[] = {
+    esp_mqtt_topic_t topics[6] = {
         {.filter = jiggler, .qos = 1},
         {.filter = reboot, .qos = 1},
         {.filter = virtual_media, .qos = 1},
         {.filter = keyboard_macro, .qos = 0},
+        {.filter = display_card, .qos = 0},
     };
-    (void)esp_mqtt_client_subscribe_multiple(
-        client, topics, (int)(sizeof(topics) / sizeof(topics[0])));
+    int count = 5;
+    if (fleet_topic("display/card/set", display_card_fleet,
+                    sizeof(display_card_fleet)) &&
+        strcmp(display_card_fleet, display_card) != 0) {
+        topics[count++] =
+            (esp_mqtt_topic_t){.filter = display_card_fleet, .qos = 0};
+    }
+    (void)esp_mqtt_client_subscribe_multiple(client, topics, count);
 }
 
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
@@ -1602,6 +1656,9 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
             handle_reboot_command();
         } else if (topic_equals(event, "keyboard_macro/set")) {
             handle_keyboard_macro_command(event);
+        } else if (topic_equals(event, "display/card/set") ||
+                   fleet_topic_equals(event, "display/card/set")) {
+            handle_display_card_command(event);
         }
         break;
     default:
