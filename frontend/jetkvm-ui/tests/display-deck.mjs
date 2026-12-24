@@ -7,6 +7,7 @@ import {
   DECK_VIEW_CATALOG,
   deckHideView,
   deckMoveView,
+  deckMoveViewToIndex,
   deckSelectActive,
   deckSetDefaultTheme,
   deckSetOptions,
@@ -74,6 +75,13 @@ test("moving, showing, and hiding views preserve active selection and min-1 guar
   assert.equal(movedDown.activeSlot, 1);
   assert.equal(movedDown.activeView, "unraid_array_bay");
   assert.equal(movedDown.customized, true);
+
+  const draggedToEnd = deckMoveViewToIndex(BASE_DECK, 0, 2);
+  assert.deepEqual(draggedToEnd.views, ["unraid_container_wall", "overview", "unraid_array_bay"]);
+  assert.equal(draggedToEnd.activeSlot, 2);
+  assert.equal(draggedToEnd.activeView, "unraid_array_bay");
+  assert.equal(deckMoveViewToIndex(BASE_DECK, 1, 1), BASE_DECK);
+  assert.equal(deckMoveViewToIndex(BASE_DECK, -1, 2), BASE_DECK);
 
   const crossFamily = deckShowView(movedDown, "bambu_build_plate");
   assert.deepEqual(crossFamily.enabledFamilies, ["bambu", "unraid"]);

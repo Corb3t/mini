@@ -322,14 +322,19 @@ export function deckSelectActive(deck: DisplayDeck, slug: string): DisplayDeck {
   return next;
 }
 
-export function deckMoveView(deck: DisplayDeck, index: number, delta: -1 | 1): DisplayDeck {
+export function deckMoveViewToIndex(
+  deck: DisplayDeck,
+  fromIndex: number,
+  toIndex: number,
+): DisplayDeck {
   const count = deck.views.length;
-  if (count < 2 || index < 0 || index >= count) return deck;
-  const target = index + delta;
-  if (target < 0 || target >= count) return deck;
+  if (count < 2 || fromIndex < 0 || fromIndex >= count || toIndex < 0 || toIndex >= count) {
+    return deck;
+  }
+  if (fromIndex === toIndex) return deck;
   const views = [...deck.views];
-  const [moved] = views.splice(index, 1);
-  views.splice(target, 0, moved);
+  const [moved] = views.splice(fromIndex, 1);
+  views.splice(toIndex, 0, moved);
   const activeSlot = Math.max(0, views.indexOf(deck.activeView));
   return {
     ...deck,
@@ -338,6 +343,10 @@ export function deckMoveView(deck: DisplayDeck, index: number, delta: -1 | 1): D
     activeView: views[activeSlot],
     views,
   };
+}
+
+export function deckMoveView(deck: DisplayDeck, index: number, delta: -1 | 1): DisplayDeck {
+  return deckMoveViewToIndex(deck, index, index + delta);
 }
 
 export function deckHideView(deck: DisplayDeck, slug: string): DisplayDeck {
