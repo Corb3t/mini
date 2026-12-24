@@ -5342,7 +5342,7 @@ static void test_status_service(void)
     uint32_t id2 = osvc_session_status_request(&s_session, 0U, &st);
     assert(id2 != 0U && st == OSVC_STATUS_OK);
     expect_message(OSVC_SERVICE_STATUS, OSVC_STATUS_GET);
-    s_fake.now_ms += OSVC_STATUS_TIMEOUT_MS + 1;
+    s_fake.now += OSVC_STATUS_TIMEOUT_MS + 1;
     osvc_session_tick(&s_session);
     assert(s_status_calls == 3U);
     assert(s_status_req_id == id2);
