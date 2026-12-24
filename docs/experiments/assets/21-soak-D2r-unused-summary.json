@@ -1,0 +1,216 @@
+{
+  "label": "exp21-D2r",
+  "url": "http://192.168.1.111",
+  "seconds": 1800.083,
+  "deskHub": [
+    {
+      "name": "jetkvm-desk-hub",
+      "lastUsedAtStart": "2026-12-23T16:23:08Z",
+      "lastUsedAtEnd": "2026-12-23T16:23:08Z",
+      "advanced": false
+    }
+  ],
+  "state": {
+    "versionStart": {
+      "sku": "jetkvm-mini-wireless",
+      "systemVersion": "0.5.27-exp21d.2"
+    },
+    "wifiSettingsStart": {
+      "band": "5ghz",
+      "channel": 100,
+      "rssi": -74,
+      "connected": true,
+      "applying": false,
+      "apply_failed": false
+    },
+    "tailscaleStart": {
+      "running": true,
+      "backendState": "Running",
+      "loggedIn": true
+    },
+    "deviceHealthStart": {
+      "uptimeSeconds": 46,
+      "resetReason": "software",
+      "wifiRssi": -74
+    },
+    "apiTokensStart": [
+      {
+        "name": "claude-code",
+        "client": "api",
+        "role": "control",
+        "lastUsedAt": "2026-12-23T02:32:02Z"
+      },
+      {
+        "name": "codex",
+        "client": "api",
+        "role": "view",
+        "lastUsedAt": "2026-12-16T17:34:12Z"
+      },
+      {
+        "name": "anti-gravity",
+        "client": "api",
+        "role": "view",
+        "lastUsedAt": "2026-12-23T16:18:35Z"
+      },
+      {
+        "name": "monitor",
+        "client": "api",
+        "role": "view",
+        "lastUsedAt": "2026-12-11T16:35:42Z"
+      },
+      {
+        "name": "antigravity-admin",
+        "client": "antigravity",
+        "role": "admin",
+        "lastUsedAt": "2026-12-22T19:26:05Z"
+      },
+      {
+        "name": "jetkvm-command",
+        "client": "api",
+        "role": "admin",
+        "lastUsedAt": "2026-12-17T02:39:34Z"
+      },
+      {
+        "name": "jetkvm-desk-hub",
+        "client": "daemon",
+        "role": "control",
+        "lastUsedAt": "2026-12-23T16:23:08Z"
+      },
+      {
+        "name": "jetkvm-command-center",
+        "client": "daemon",
+        "role": "admin",
+        "lastUsedAt": "2026-12-23T04:00:37Z"
+      }
+    ],
+    "versionEnd": {
+      "sku": "jetkvm-mini-wireless",
+      "systemVersion": "0.5.27-exp21d.2"
+    },
+    "wifiSettingsEnd": {
+      "band": "5ghz",
+      "channel": 100,
+      "rssi": -72,
+      "connected": true,
+      "applying": false,
+      "apply_failed": false
+    },
+    "tailscaleEnd": {
+      "running": true,
+      "backendState": "Running",
+      "loggedIn": true
+    },
+    "deviceHealthEnd": {
+      "uptimeSeconds": 1847,
+      "resetReason": "software",
+      "wifiRssi": -72
+    },
+    "apiTokensEnd": [
+      {
+        "name": "claude-code",
+        "client": "api",
+        "role": "control",
+        "lastUsedAt": "2026-12-23T02:32:02Z"
+      },
+      {
+        "name": "codex",
+        "client": "api",
+        "role": "view",
+        "lastUsedAt": "2026-12-16T17:34:12Z"
+      },
+      {
+        "name": "anti-gravity",
+        "client": "api",
+        "role": "view",
+        "lastUsedAt": "2026-12-23T16:18:35Z"
+      },
+      {
+        "name": "monitor",
+        "client": "api",
+        "role": "view",
+        "lastUsedAt": "2026-12-11T16:35:42Z"
+      },
+      {
+        "name": "antigravity-admin",
+        "client": "antigravity",
+        "role": "admin",
+        "lastUsedAt": "2026-12-22T19:26:05Z"
+      },
+      {
+        "name": "jetkvm-command",
+        "client": "api",
+        "role": "admin",
+        "lastUsedAt": "2026-12-17T02:39:34Z"
+      },
+      {
+        "name": "jetkvm-desk-hub",
+        "client": "daemon",
+        "role": "control",
+        "lastUsedAt": "2026-12-23T16:23:08Z"
+      },
+      {
+        "name": "jetkvm-command-center",
+        "client": "daemon",
+        "role": "admin",
+        "lastUsedAt": "2026-12-23T04:00:37Z"
+      }
+    ]
+  },
+  "samples": 1801,
+  "deviceSamples": 1796,
+  "devicePollErrors": 5,
+  "healthSamples": 1793,
+  "reboots": 0,
+  "uptimeFirst": 47,
+  "uptimeLast": 1846,
+  "deltas": {
+    "accessUnitsNoSlot": 743,
+    "accessUnitsSent": 38866,
+    "accessUnitsStalled": null,
+    "rtpRetransmits": 4475,
+    "nackCount": null,
+    "pliCount": null,
+    "disconnects": 0,
+    "linkRefreshFailures": 0
+  },
+  "peerTaskStackHighWatermarkMin": 8320,
+  "encoderFpsMean": 30,
+  "rssiDbm": {
+    "min": -75,
+    "median": -73
+  },
+  "channels": [
+    100
+  ],
+  "disconnectReasons": [
+    0
+  ],
+  "missingRuleFields": [],
+  "hdmi": {
+    "samples": 1796,
+    "badSamples": 0,
+    "firstBadT": null
+  },
+  "viewer": {
+    "samples": 1801,
+    "failedSamples": 0,
+    "peerConnections": 11,
+    "reconnects": 10,
+    "decodedFpsMean": 31.569881147243052,
+    "decodedFpsP5": 19.047619047619047,
+    "decodedFpsMedian": 29.411764705882355,
+    "secondsBelow29_5": 913,
+    "negativeFpsSamples": 0,
+    "framesDecoded": 33740,
+    "framesDropped": 9,
+    "packetsLost": 534,
+    "freezeCount": 32,
+    "maxClosedGapSec": 255.595,
+    "openGapAtEndSec": 0.083,
+    "maxNoDecodeGapSec": 255.595,
+    "viewerStopped": false
+  },
+  "validity": [
+    "viewer-reconnected"
+  ]
+}
