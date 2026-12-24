@@ -5334,6 +5334,21 @@ static void test_status_service(void)
     assert(s_status_calls == 2U);
     assert(s_status_req_id == 0U);
 
+    /* status.config wire encoding */
+    assert(osvc_session_status_set_config(&s_session, 15U, 0U));
+    expect_message(OSVC_SERVICE_STATUS, OSVC_STATUS_CONFIG);
+
+    /* Timeout fails open status.get without closing the session */
+    uint32_t id2 = osvc_session_status_request(&s_session, 0U, &st);
+    assert(id2 != 0U && st == OSVC_STATUS_OK);
+    expect_message(OSVC_SERVICE_STATUS, OSVC_STATUS_GET);
+    s_fake.now_ms += OSVC_STATUS_TIMEOUT_MS + 1;
+    osvc_session_tick(&s_session);
+    assert(s_status_calls == 3U);
+    assert(s_status_req_id == id2);
+    assert(s_status_res == OSVC_STATUS_FAILED);
+    assert(s_session.link == OSVC_LINK_OPEN);
+
     /* Invalid snapshot faults only Service 7, session stays open */
     uint8_t bad[4] = {0, 0, 0, 0};
     send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, bad, sizeof(bad));
