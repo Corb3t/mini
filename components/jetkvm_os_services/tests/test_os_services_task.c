@@ -213,11 +213,17 @@ void webrtc_transport_set_guest_video_source(bool (*source)(cJSON *object))
 {
     (void)source;
 }
+static char s_ingested_card[1024];
+static unsigned s_ingest_calls;
+
 esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
                                                     size_t length)
 {
-    (void)json;
-    (void)length;
+    s_ingest_calls++;
+    size_t n = length < sizeof(s_ingested_card) - 1U ?
+                   length : sizeof(s_ingested_card) - 1U;
+    memcpy(s_ingested_card, json, n);
+    s_ingested_card[n] = '\0';
     return ESP_OK;
 }
 
@@ -713,6 +719,30 @@ static void test_screen_elements_behind_held_output(void)
     heap_caps_free(text);
 }
 
+static void test_host_status_display_ingest(void)
+{
+    s_ingest_calls = 0U;
+    s_ingested_card[0] = '\0';
+    memset(&s_osvc.status_hist, 0, sizeof(s_osvc.status_hist));
+
+    const char *snap1 =
+        "{\"cpuPct\":34,\"memUsedBytes\":8589934592,\"memTotalBytes\":17179869184,"
+        "\"rxBps\":12500000,\"txBps\":2500000,\"sampleAgeMs\":2000}";
+    platform_status_snapshot(NULL, 0U, OSVC_STATUS_OK, snap1, strlen(snap1));
+    assert(s_ingest_calls == 1U);
+    assert(strstr(s_ingested_card, "\"age_sec\":2") != NULL);
+    assert(strstr(s_ingested_card, "\"cpu\":34") != NULL);
+    assert(strstr(s_ingested_card, "\"ram\":50") != NULL);
+    assert(strstr(s_ingested_card, "\"down\":100.0") != NULL);
+    assert(strstr(s_ingested_card, "\"up\":20.0") != NULL);
+    assert(strstr(s_ingested_card, "\"history\":{\"cpu\":[34]") != NULL);
+
+    const char *snap2 = "{\"cpuPct\":41,\"memUsedBytes\":100,\"memTotalBytes\":200}";
+    platform_status_snapshot(NULL, 0U, OSVC_STATUS_OK, snap2, strlen(snap2));
+    assert(s_ingest_calls == 2U);
+    assert(strstr(s_ingested_card, "\"cpu\":[34,41]") != NULL);
+}
+
 int main(void)
 {
     assert(jetkvm_os_services_init() == ESP_OK);
@@ -728,6 +758,7 @@ int main(void)
     test_guest_screenshot();
     test_screen_elements();
     test_screen_elements_behind_held_output();
+    test_host_status_display_ingest();
     printf("os_services task tests passed\n");
     return 0;
 }

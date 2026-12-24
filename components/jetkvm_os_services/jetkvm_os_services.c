@@ -131,6 +131,7 @@ typedef struct {
     char video_error[OSVC_VIDEO_ERROR_CAPACITY];
     bool terminal;
     bool file_receive;
+    bool status;
     bool sender;
     char version[OSVC_INFO_VERSION_MAX + 1U];
     /* NUL-separated. */
@@ -267,6 +268,13 @@ static struct {
     elements_call_t elements;
     status_call_t host_status;
     bool status_push_configured;
+    struct {
+        uint8_t cpu[24];
+        uint8_t ram[24];
+        uint16_t down_tenths[24];
+        uint16_t up_tenths[24];
+        uint8_t count;
+    } status_hist;
     /* Under view_lock. */
     screen_t screen;
 
@@ -492,6 +500,7 @@ static void fill_view(view_t *view)
              session->video_error);
     view->terminal = osvc_session_terminal_available(session);
     view->file_receive = osvc_session_file_available(session);
+    view->status = osvc_session_status_available(session);
     view->sender = view->connected && session->sender_info_valid;
     if (view->sender) {
         memcpy(view->version, session->sender_version, sizeof(view->version));
@@ -504,6 +513,15 @@ static void fill_view(view_t *view)
 
 static void refresh_view(void)
 {
+    if (osvc_session_status_available(s_osvc.session)) {
+        if (!s_osvc.status_push_configured) {
+            s_osvc.status_push_configured =
+                osvc_session_status_set_config(s_osvc.session, 15U, 0U);
+        }
+    } else if (s_osvc.status_push_configured || s_osvc.status_hist.count > 0U) {
+        s_osvc.status_push_configured = false;
+        memset(&s_osvc.status_hist, 0, sizeof(s_osvc.status_hist));
+    }
     fill_view(s_osvc.candidate);
     xSemaphoreTake(s_osvc.view_lock, portMAX_DELAY);
     const bool changed =
@@ -598,6 +616,7 @@ bool jetkvm_os_services_add_video_state(cJSON *object, void *ctx)
                cJSON_AddStringToObject(bridge, "videoError",
                                        view->video_error) != NULL) &&
               cJSON_AddBoolToObject(bridge, "clipboard", view->clipboard) &&
+              cJSON_AddBoolToObject(bridge, "status", view->status) &&
               cJSON_AddBoolToObject(bridge, "approvalPending",
                                     view->approval_pending) &&
               cJSON_AddStringToObject(bridge, "fingerprint",
@@ -1333,6 +1352,44 @@ char *jetkvm_os_services_screen_elements(uint16_t picture_width,
 
 /* --- Host status (Service 7) -------------------------------------------- */
 
+static void append_u8_array(char *buf, size_t cap, int *pos, const char *key,
+                            const uint8_t *vals, uint8_t count, bool first)
+{
+    if (*pos < 0 || (size_t)*pos >= cap) {
+        return;
+    }
+    *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s\"%s\":[",
+                     first ? "" : ",", key);
+    for (uint8_t i = 0U; i < count && *pos > 0 && (size_t)*pos < cap; ++i) {
+        *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s%u",
+                         i == 0U ? "" : ",", (unsigned)vals[i]);
+    }
+    if (*pos > 0 && (size_t)*pos + 2U < cap) {
+        buf[(*pos)++] = ']';
+        buf[*pos] = '\0';
+    }
+}
+
+static void append_tenths_array(char *buf, size_t cap, int *pos,
+                                const char *key, const uint16_t *vals,
+                                uint8_t count, bool first)
+{
+    if (*pos < 0 || (size_t)*pos >= cap) {
+        return;
+    }
+    *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s\"%s\":[",
+                     first ? "" : ",", key);
+    for (uint8_t i = 0U; i < count && *pos > 0 && (size_t)*pos < cap; ++i) {
+        *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s%u.%u",
+                         i == 0U ? "" : ",", (unsigned)(vals[i] / 10U),
+                         (unsigned)(vals[i] % 10U));
+    }
+    if (*pos > 0 && (size_t)*pos + 2U < cap) {
+        buf[(*pos)++] = ']';
+        buf[*pos] = '\0';
+    }
+}
+
 static void ingest_host_status_to_display(const char *json, size_t length)
 {
     cJSON *root = cJSON_ParseWithLength(json, length);
@@ -1344,6 +1401,7 @@ static void ingest_host_status_to_display(const char *json, size_t length)
     int ram = -1;
     double down_mbps = -1.0;
     double up_mbps = -1.0;
+    uint32_t age_sec = 0U;
 
     const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(root, "cpuPct");
     if (cJSON_IsNumber(cpu_it)) {
@@ -1364,15 +1422,42 @@ static void ingest_host_status_to_display(const char *json, size_t length)
     if (cJSON_IsNumber(tx) && tx->valuedouble >= 0.0) {
         up_mbps = (tx->valuedouble * 8.0) / 1000000.0;
     }
+    const cJSON *age_it = cJSON_GetObjectItemCaseSensitive(root, "sampleAgeMs");
+    if (cJSON_IsNumber(age_it) && age_it->valuedouble > 0.0) {
+        double secs = age_it->valuedouble / 1000.0;
+        age_sec = secs > 604800.0 ? 604800U : (uint32_t)(secs + 0.5);
+    }
     cJSON_Delete(root);
 
     if (cpu < 0 && ram < 0 && down_mbps < 0.0 && up_mbps < 0.0) {
         return;
     }
-    char card[256];
+
+    if (s_osvc.status_hist.count >= 24U) {
+        memmove(s_osvc.status_hist.cpu, s_osvc.status_hist.cpu + 1, 23U);
+        memmove(s_osvc.status_hist.ram, s_osvc.status_hist.ram + 1, 23U);
+        memmove(s_osvc.status_hist.down_tenths,
+                s_osvc.status_hist.down_tenths + 1, 23U * sizeof(uint16_t));
+        memmove(s_osvc.status_hist.up_tenths,
+                s_osvc.status_hist.up_tenths + 1, 23U * sizeof(uint16_t));
+        s_osvc.status_hist.count = 23U;
+    }
+    const uint8_t idx = s_osvc.status_hist.count++;
+    s_osvc.status_hist.cpu[idx] = (uint8_t)(cpu >= 0 ? cpu : 0);
+    s_osvc.status_hist.ram[idx] = (uint8_t)(ram >= 0 ? ram : 0);
+    double d_t = down_mbps > 0.0 ? down_mbps * 10.0 + 0.5 : 0.0;
+    double u_t = up_mbps > 0.0 ? up_mbps * 10.0 + 0.5 : 0.0;
+    s_osvc.status_hist.down_tenths[idx] =
+        (uint16_t)(d_t > 65535.0 ? 65535U : (unsigned)d_t);
+    s_osvc.status_hist.up_tenths[idx] =
+        (uint16_t)(u_t > 65535.0 ? 65535U : (unsigned)u_t);
+
+    char card[1024];
     int pos = snprintf(card, sizeof(card),
                        "{\"layout\":\"pulse\",\"activate\":false,"
-                       "\"ttl_sec\":45,\"age_sec\":0,\"telemetry\":{");
+                       "\"ttl_sec\":45,\"age_sec\":%" PRIu32
+                       ",\"telemetry\":{",
+                       age_sec);
     bool first = true;
     if (cpu >= 0 && pos > 0 && (size_t)pos < sizeof(card)) {
         pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
@@ -1392,12 +1477,29 @@ static void ingest_host_status_to_display(const char *json, size_t length)
     if (up_mbps >= 0.0 && pos > 0 && (size_t)pos < sizeof(card)) {
         pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
                         "%s\"up\":%.1f", first ? "" : ",", up_mbps);
+        first = false;
     }
-    if (pos > 0 && (size_t)pos + 3U < sizeof(card)) {
-        card[pos++] = '}';
-        card[pos++] = '}';
-        card[pos] = '\0';
-        (void)webrtc_transport_ingest_display_card_json(card, (size_t)pos);
+    if (pos > 0 && (size_t)pos < sizeof(card)) {
+        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+                        "%s\"history\":{", first ? "" : ",");
+        append_u8_array(card, sizeof(card), &pos, "cpu",
+                        s_osvc.status_hist.cpu, s_osvc.status_hist.count, true);
+        append_u8_array(card, sizeof(card), &pos, "ram",
+                        s_osvc.status_hist.ram, s_osvc.status_hist.count,
+                        false);
+        append_tenths_array(card, sizeof(card), &pos, "down",
+                            s_osvc.status_hist.down_tenths,
+                            s_osvc.status_hist.count, false);
+        append_tenths_array(card, sizeof(card), &pos, "up",
+                            s_osvc.status_hist.up_tenths,
+                            s_osvc.status_hist.count, false);
+        if (pos > 0 && (size_t)pos + 4U < sizeof(card)) {
+            card[pos++] = '}';
+            card[pos++] = '}';
+            card[pos++] = '}';
+            card[pos] = '\0';
+            (void)webrtc_transport_ingest_display_card_json(card, (size_t)pos);
+        }
     }
 }
 
