@@ -5267,6 +5267,80 @@ static void test_elements_text(void)
     assert(strlen(text) + 1U == one_line);
 }
 
+static uint32_t s_status_req_id;
+static osvc_status_result_t s_status_res;
+static char s_status_json[256];
+static unsigned s_status_calls;
+
+static void status_snapshot_cb(void *ctx, uint32_t request_id,
+                               osvc_status_result_t status, const char *json,
+                               size_t length)
+{
+    (void)ctx;
+    s_status_calls++;
+    s_status_req_id = request_id;
+    s_status_res = status;
+    size_t n = length < sizeof(s_status_json) - 1U ? length :
+                                                     sizeof(s_status_json) - 1U;
+    if (json != NULL && n > 0U) {
+        memcpy(s_status_json, json, n);
+    }
+    s_status_json[n] = '\0';
+}
+
+static void test_status_service(void)
+{
+    fake_platform_init(&s_fake, &s_platform);
+    s_platform.status_snapshot = status_snapshot_cb;
+    osvc_settings_t settings = default_settings();
+    osvc_session_init(&s_session, &s_platform, &settings, s_payload_buffer,
+                      sizeof(s_payload_buffer));
+    uint8_t token[OSVC_TOKEN_LEN];
+    open_session(token);
+    s_status_calls = 0U;
+    s_status_req_id = 0U;
+    s_status_res = OSVC_STATUS_FAILED;
+    s_status_json[0] = '\0';
+
+    assert(!osvc_session_status_available(&s_session));
+
+    uint8_t caps[4];
+    osvc_put_u32(caps, OSVC_STATUS_FLAG_SNAPSHOT);
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_CAPABILITIES, caps,
+                 sizeof(caps));
+    assert(osvc_session_status_available(&s_session));
+
+    osvc_status_result_t st = OSVC_STATUS_FAILED;
+    uint32_t id = osvc_session_status_request(&s_session, 0U, &st);
+    assert(id != 0U);
+    assert(st == OSVC_STATUS_OK);
+    expect_message(OSVC_SERVICE_STATUS, OSVC_STATUS_GET);
+
+    const char *body = "{\"cpuPct\":42}";
+    uint8_t snap[8 + 13];
+    osvc_put_u32(snap, id);
+    snap[4] = OSVC_STATUS_OK;
+    snap[5] = snap[6] = snap[7] = 0U;
+    memcpy(snap + 8, body, 13U);
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, snap, sizeof(snap));
+    assert(s_status_calls == 1U);
+    assert(s_status_req_id == id);
+    assert(s_status_res == OSVC_STATUS_OK);
+    assert(strcmp(s_status_json, body) == 0);
+
+    /* Push snapshot (request_id == 0) */
+    osvc_put_u32(snap, 0U);
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, snap, sizeof(snap));
+    assert(s_status_calls == 2U);
+    assert(s_status_req_id == 0U);
+
+    /* Invalid snapshot faults only Service 7, session stays open */
+    uint8_t bad[4] = {0, 0, 0, 0};
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, bad, sizeof(bad));
+    assert(s_session.link == OSVC_LINK_OPEN);
+    assert(!osvc_session_status_available(&s_session));
+}
+
 int main(void)
 {
     test_wire_helpers();
@@ -5283,6 +5357,7 @@ int main(void)
     test_approval_pending();
     test_clipboard();
     test_clipboard_primary_flag();
+    test_status_service();
     test_clipboard_faults_and_settings();
     test_video_registration_is_answered();
     test_other_registrations();

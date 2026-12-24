@@ -116,6 +116,7 @@ typedef enum {
     COMMAND_FILE_DROP,
     COMMAND_SNAPSHOT,
     COMMAND_ELEMENTS,
+    COMMAND_STATUS,
 } command_t;
 
 /* What the browser reads, copied from the session by the task. */
@@ -222,6 +223,20 @@ typedef struct {
     osvc_snapshot_image_t image;
 } snapshot_call_t;
 
+typedef struct {
+    SemaphoreHandle_t serial;
+    SemaphoreHandle_t lock;
+    SemaphoreHandle_t done;
+    bool active;
+    bool finished;
+    uint32_t group_mask;
+    uint32_t request_id;
+    osvc_status_result_t result;
+    char *json;
+    size_t capacity;
+    size_t length;
+} status_call_t;
+
 static struct {
     /* Set once everything below exists; read from any task. */
     bool started;
@@ -250,6 +265,8 @@ static struct {
     drop_call_t drop;
     snapshot_call_t snapshot;
     elements_call_t elements;
+    status_call_t host_status;
+    bool status_push_configured;
     /* Under view_lock. */
     screen_t screen;
 
@@ -1314,6 +1331,170 @@ char *jetkvm_os_services_screen_elements(uint16_t picture_width,
     return text;
 }
 
+/* --- Host status (Service 7) -------------------------------------------- */
+
+static void ingest_host_status_to_display(const char *json, size_t length)
+{
+    cJSON *root = cJSON_ParseWithLength(json, length);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return;
+    }
+    int cpu = -1;
+    int ram = -1;
+    double down_mbps = -1.0;
+    double up_mbps = -1.0;
+
+    const cJSON *cpu_it = cJSON_GetObjectItemCaseSensitive(root, "cpuPct");
+    if (cJSON_IsNumber(cpu_it)) {
+        int v = (int)(cpu_it->valuedouble + 0.5);
+        cpu = v < 0 ? 0 : (v > 100 ? 100 : v);
+    }
+    const cJSON *mu = cJSON_GetObjectItemCaseSensitive(root, "memUsedBytes");
+    const cJSON *mt = cJSON_GetObjectItemCaseSensitive(root, "memTotalBytes");
+    if (cJSON_IsNumber(mu) && cJSON_IsNumber(mt) && mt->valuedouble > 0.0) {
+        int v = (int)((mu->valuedouble / mt->valuedouble) * 100.0 + 0.5);
+        ram = v < 0 ? 0 : (v > 100 ? 100 : v);
+    }
+    const cJSON *rx = cJSON_GetObjectItemCaseSensitive(root, "rxBps");
+    const cJSON *tx = cJSON_GetObjectItemCaseSensitive(root, "txBps");
+    if (cJSON_IsNumber(rx) && rx->valuedouble >= 0.0) {
+        down_mbps = (rx->valuedouble * 8.0) / 1000000.0;
+    }
+    if (cJSON_IsNumber(tx) && tx->valuedouble >= 0.0) {
+        up_mbps = (tx->valuedouble * 8.0) / 1000000.0;
+    }
+    cJSON_Delete(root);
+
+    if (cpu < 0 && ram < 0 && down_mbps < 0.0 && up_mbps < 0.0) {
+        return;
+    }
+    char card[256];
+    int pos = snprintf(card, sizeof(card),
+                       "{\"layout\":\"pulse\",\"activate\":false,"
+                       "\"ttl_sec\":45,\"age_sec\":0,\"telemetry\":{");
+    bool first = true;
+    if (cpu >= 0 && pos > 0 && (size_t)pos < sizeof(card)) {
+        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+                        "%s\"cpu\":%d", first ? "" : ",", cpu);
+        first = false;
+    }
+    if (ram >= 0 && pos > 0 && (size_t)pos < sizeof(card)) {
+        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+                        "%s\"ram\":%d", first ? "" : ",", ram);
+        first = false;
+    }
+    if (down_mbps >= 0.0 && pos > 0 && (size_t)pos < sizeof(card)) {
+        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+                        "%s\"down\":%.1f", first ? "" : ",", down_mbps);
+        first = false;
+    }
+    if (up_mbps >= 0.0 && pos > 0 && (size_t)pos < sizeof(card)) {
+        pos += snprintf(card + pos, sizeof(card) - (size_t)pos,
+                        "%s\"up\":%.1f", first ? "" : ",", up_mbps);
+    }
+    if (pos > 0 && (size_t)pos + 3U < sizeof(card)) {
+        card[pos++] = '}';
+        card[pos++] = '}';
+        card[pos] = '\0';
+        (void)webrtc_transport_ingest_display_card_json(card, (size_t)pos);
+    }
+}
+
+static void start_status(void)
+{
+    status_call_t *call = &s_osvc.host_status;
+    xSemaphoreTakeRecursive(call->lock, portMAX_DELAY);
+    if (call->active && !call->finished && call->request_id == 0U) {
+        osvc_session_t *session = s_osvc.session;
+        osvc_session_status_cancel(session, session->status.request_id);
+        const uint32_t id = osvc_session_status_request(
+            session, call->group_mask, &call->result);
+        if (id != 0U) {
+            call->request_id = id;
+        } else {
+            call->finished = true;
+            xSemaphoreGive(call->done);
+        }
+    }
+    xSemaphoreGiveRecursive(call->lock);
+}
+
+static void platform_status_snapshot(void *ctx, uint32_t request_id,
+                                     osvc_status_result_t status,
+                                     const char *json, size_t length)
+{
+    (void)ctx;
+    if (status == OSVC_STATUS_OK && json != NULL && length > 0U) {
+        ingest_host_status_to_display(json, length);
+    }
+    if (request_id == 0U) {
+        return;
+    }
+    status_call_t *call = &s_osvc.host_status;
+    xSemaphoreTakeRecursive(call->lock, portMAX_DELAY);
+    if (call->active && !call->finished && call->request_id == request_id) {
+        call->result = status;
+        if (status == OSVC_STATUS_OK && json != NULL && call->json != NULL &&
+            length < call->capacity) {
+            memcpy(call->json, json, length);
+            call->json[length] = '\0';
+            call->length = length;
+        }
+        call->finished = true;
+        xSemaphoreGive(call->done);
+    }
+    xSemaphoreGiveRecursive(call->lock);
+}
+
+char *jetkvm_os_services_host_status(uint32_t group_mask)
+{
+    if (!started()) {
+        return NULL;
+    }
+    if (xSemaphoreTake(s_osvc.host_status.serial, 0) != pdTRUE) {
+        return NULL;
+    }
+    const size_t cap = OSVC_STATUS_JSON_MAX + 1U;
+    char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        xSemaphoreGive(s_osvc.host_status.serial);
+        return NULL;
+    }
+    status_call_t *call = &s_osvc.host_status;
+    xSemaphoreTakeRecursive(call->lock, portMAX_DELAY);
+    call->active = true;
+    call->finished = false;
+    call->group_mask = group_mask;
+    call->request_id = 0U;
+    call->result = OSVC_STATUS_FAILED;
+    call->json = buf;
+    call->capacity = cap;
+    call->length = 0U;
+    (void)xSemaphoreTake(call->done, 0);
+    xSemaphoreGiveRecursive(call->lock);
+
+    send_command(COMMAND_STATUS);
+    (void)xSemaphoreTake(call->done, pdMS_TO_TICKS(OSVC_STATUS_TIMEOUT_MS));
+
+    xSemaphoreTakeRecursive(call->lock, portMAX_DELAY);
+    call->active = false;
+    call->json = NULL;
+    const bool ok = call->finished && call->result == OSVC_STATUS_OK &&
+                    call->length > 0U;
+    const size_t len = call->length;
+    xSemaphoreGiveRecursive(call->lock);
+    xSemaphoreGive(s_osvc.host_status.serial);
+
+    if (!ok) {
+        heap_caps_free(buf);
+        return NULL;
+    }
+    char *fitted = heap_caps_realloc(buf, len + 1U,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return fitted != NULL ? fitted : buf;
+}
+
 /* --- Channels ------------------------------------------------------------ */
 
 static void channels_lock(void *ctx)
@@ -1969,6 +2150,9 @@ static void handle_commands(void)
         case COMMAND_ELEMENTS:
             start_elements();
             break;
+        case COMMAND_STATUS:
+            start_status();
+            break;
         }
     }
 }
@@ -2073,6 +2257,9 @@ esp_err_t jetkvm_os_services_init(void)
     s_osvc.elements.serial = xSemaphoreCreateMutex();
     s_osvc.elements.lock = xSemaphoreCreateRecursiveMutex();
     s_osvc.elements.done = xSemaphoreCreateBinary();
+    s_osvc.host_status.serial = xSemaphoreCreateMutex();
+    s_osvc.host_status.lock = xSemaphoreCreateRecursiveMutex();
+    s_osvc.host_status.done = xSemaphoreCreateBinary();
     s_osvc.channels_lock = xSemaphoreCreateMutex();
     s_osvc.channels = heap_caps_calloc(1U, sizeof(osvc_channels_t), psram);
     s_osvc.commands = xQueueCreate(COMMAND_QUEUE_LENGTH, sizeof(command_t));
@@ -2087,6 +2274,8 @@ esp_err_t jetkvm_os_services_init(void)
         s_osvc.snapshot.lock == NULL || s_osvc.snapshot.done == NULL ||
         s_osvc.elements.serial == NULL || s_osvc.elements.lock == NULL ||
         s_osvc.elements.done == NULL ||
+        s_osvc.host_status.serial == NULL || s_osvc.host_status.lock == NULL ||
+        s_osvc.host_status.done == NULL ||
         s_osvc.channels_lock == NULL || s_osvc.channels == NULL ||
         s_osvc.commands == NULL ||
         s_osvc.session == NULL || s_osvc.payload == NULL ||
@@ -2142,6 +2331,7 @@ esp_err_t jetkvm_os_services_init(void)
         .snapshot_done = platform_snapshot_done,
         .accessibility_record = platform_accessibility_record,
         .accessibility_done = platform_accessibility_done,
+        .status_snapshot = platform_status_snapshot,
     };
     osvc_settings_t session_settings;
     osvc_bridge_settings_session(&s_osvc.settings, &session_settings);

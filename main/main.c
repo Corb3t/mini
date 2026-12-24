@@ -978,6 +978,7 @@ static void start_os_services(void)
     };
     webrtc_transport_set_api_terminal(&terminal);
     webrtc_transport_set_screen_elements(jetkvm_os_services_screen_elements);
+    webrtc_transport_set_host_status(jetkvm_os_services_host_status);
 }
 #endif
 

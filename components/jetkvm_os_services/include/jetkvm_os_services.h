@@ -129,6 +129,13 @@ char *jetkvm_os_services_screen_elements(uint16_t picture_width,
                                          bool kvm_display);
 
 /*
+ * Target-host telemetry JSON over USB via OS Services (Service 7). Returns
+ * NULL when Service 7 is unavailable; else a NUL-terminated JSON string in
+ * PSRAM that the caller frees with heap_caps_free().
+ */
+char *jetkvm_os_services_host_status(uint32_t group_mask);
+
+/*
  * The browser's "guest-terminal" and "guestfile_<drop>" data channels, for
  * the WebRTC transport, which calls these from its task. channel is the
  * transport's ID for a channel: never 0, and not reused while the channel is

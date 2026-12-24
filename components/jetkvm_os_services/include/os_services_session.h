@@ -405,6 +405,12 @@ typedef struct {
                                  const osvc_accessibility_record_t *record);
     void (*accessibility_done)(void *ctx, uint32_t request_id,
                                const osvc_accessibility_tree_t *tree);
+
+    /* Host status snapshots (Service 7): called for both status.get answers
+     * (request_id != 0) and push snapshots (request_id == 0). */
+    void (*status_snapshot)(void *ctx, uint32_t request_id,
+                            osvc_status_result_t status, const char *json,
+                            size_t length);
 } osvc_platform_t;
 
 typedef enum {
@@ -778,6 +784,15 @@ typedef struct osvc_session {
     } accessibility;
     uint32_t next_accessibility_id;
 
+    /* Status service (Service 7): registration and open status.get. */
+    bool status_registered;
+    uint32_t status_flags;
+    struct {
+        uint32_t request_id;
+        int64_t deadline_ms;
+    } status;
+    uint32_t next_status_id;
+
     osvc_counters_t counters;
     char last_end_reason[96];
 } osvc_session_t;
@@ -921,6 +936,15 @@ uint32_t osvc_session_accessibility_request(
  * follows, and a late answer is ignored. */
 void osvc_session_accessibility_cancel(osvc_session_t *session,
                                        uint32_t request_id);
+
+bool osvc_session_status_available(const osvc_session_t *session);
+uint32_t osvc_session_status_request(osvc_session_t *session,
+                                     uint32_t group_mask,
+                                     osvc_status_result_t *status);
+void osvc_session_status_cancel(osvc_session_t *session, uint32_t request_id);
+bool osvc_session_status_set_config(osvc_session_t *session,
+                                    uint32_t interval_sec,
+                                    uint32_t group_mask);
 
 bool osvc_session_open(const osvc_session_t *session);
 /* Clipboard gestures reach the target: a sender with clipboard access is

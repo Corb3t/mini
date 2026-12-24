@@ -211,6 +211,14 @@ void webrtc_transport_set_video_switching(bool switching)
 }
 void webrtc_transport_set_guest_video_source(bool (*source)(cJSON *object))
 {
+    (void)source;
+}
+esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
+                                                    size_t length)
+{
+    (void)json;
+    (void)length;
+    return ESP_OK;
 }
 
 /* A change the browser makes while the task is stalled in a USB write,

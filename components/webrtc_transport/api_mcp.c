@@ -83,11 +83,17 @@ typedef struct {
 typedef bool (*tool_fn)(tool_run_t *run);
 
 static webrtc_transport_screen_elements_t s_screen_elements;
+static webrtc_transport_host_status_t s_host_status;
 
 void webrtc_transport_set_screen_elements(
     webrtc_transport_screen_elements_t elements)
 {
     s_screen_elements = elements;
+}
+
+void webrtc_transport_set_host_status(webrtc_transport_host_status_t status)
+{
+    s_host_status = status;
 }
 
 /* area is in pixels of a picture of picture_width x picture_height; four
@@ -1202,6 +1208,24 @@ static void attach_view_rpc(tool_run_t *run, cJSON *root, const char *key,
     }
 }
 
+static bool tool_host_status(tool_run_t *run)
+{
+    if (s_host_status == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "OS Services host status (Service 7) is not wired in this build.");
+        return false;
+    }
+    char *json = s_host_status(0U);
+    if (json == NULL) {
+        snprintf(run->result->text, sizeof(run->result->text),
+                 "Target host status unavailable: OS Services Service 7 is not connected or did not answer.");
+        return false;
+    }
+    snprintf(run->result->text, sizeof(run->result->text), "%s", json);
+    heap_caps_free(json);
+    return true;
+}
+
 static bool tool_device_status(tool_run_t *run)
 {
     cJSON *root = cJSON_CreateObject();
@@ -1415,6 +1439,13 @@ static const tool_t TOOLS[] = {
         .description = "Read JetKVM firmware version, uptime, reset reason, "
             "Wi-Fi RSSI, memory headroom, HDMI video state, USB state, "
             "virtual media mount, and MicroSD storage space.",
+    },
+    {
+        .name = "host_status", .role = JETKVM_API_ROLE_VIEW,
+        .run = tool_host_status,
+        .description = "Read live target-host telemetry (CPU, memory, disk, "
+            "network, power, thermal state, session lock) directly over USB "
+            "via OS Services (Service 7) without screenshots or shell access.",
     },
     {
         .name = "click", .role = JETKVM_API_ROLE_CONTROL, .input = true,

@@ -27,6 +27,10 @@ typedef char *(*webrtc_transport_screen_elements_t)(uint16_t picture_width,
 void webrtc_transport_set_screen_elements(
     webrtc_transport_screen_elements_t elements);
 
+typedef char *(*webrtc_transport_host_status_t)(uint32_t group_mask);
+
+void webrtc_transport_set_host_status(webrtc_transport_host_status_t status);
+
 #ifdef __cplusplus
 }
 #endif

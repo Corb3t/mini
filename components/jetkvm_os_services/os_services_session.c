@@ -109,6 +109,18 @@ static void fail_accessibility(osvc_session_t *s)
     }
 }
 
+static void fail_status(osvc_session_t *s)
+{
+    if (s->status.request_id != 0U) {
+        const uint32_t request_id = s->status.request_id;
+        memset(&s->status, 0, sizeof(s->status));
+        if (s->platform.status_snapshot != NULL) {
+            s->platform.status_snapshot(s->platform.ctx, request_id,
+                                        OSVC_STATUS_FAILED, NULL, 0U);
+        }
+    }
+}
+
 static void fail_clipboard_requests(osvc_session_t *s,
                                     osvc_clipboard_status_t status)
 {
@@ -319,6 +331,8 @@ static void clear_registrations(osvc_session_t *s)
     s->update_install = false;
     s->update_package[0] = '\0';
     s->accessibility_registered = false;
+    s->status_registered = false;
+    s->status_flags = 0U;
     clear_video(s);
     memset(s->service_faulted, 0, sizeof(s->service_faulted));
 }
@@ -380,6 +394,7 @@ static void end_session(osvc_session_t *s, const char *reason)
                false);
     fail_snapshot(s);
     fail_accessibility(s);
+    fail_status(s);
     clear_registrations(s);
     s->sender_info_valid = false;
     s->sender_version[0] = '\0';
@@ -463,7 +478,8 @@ static bool send_session_config(osvc_session_t *s)
                   NULL &&
               /* This KVM takes the snapshot flag in video.capabilities
                * (OSVC_VIDEO_FLAG_SNAPSHOT). */
-              cJSON_AddBoolToObject(config, "video_snapshot", true) != NULL;
+              cJSON_AddBoolToObject(config, "video_snapshot", true) != NULL &&
+              cJSON_AddBoolToObject(config, "status", true) != NULL;
     if (ok) {
         text = cJSON_PrintUnformatted(config);
         ok = text != NULL;
@@ -616,6 +632,11 @@ static void fault_service(osvc_session_t *s, uint16_t service,
     case OSVC_SERVICE_ACCESSIBILITY:
         s->accessibility_registered = false;
         fail_accessibility(s);
+        break;
+    case OSVC_SERVICE_STATUS:
+        s->status_registered = false;
+        s->status_flags = 0U;
+        fail_status(s);
         break;
     case OSVC_SERVICE_VIDEO: {
         fail_snapshot(s);
@@ -2071,6 +2092,73 @@ static void handle_accessibility(osvc_session_t *s, const uint8_t *payload,
     }
 }
 
+static void handle_status_snapshot(osvc_session_t *s, const uint8_t *payload,
+                                   size_t length)
+{
+    if (length < OSVC_STATUS_SNAPSHOT_HEADER_LEN ||
+        length - OSVC_STATUS_SNAPSHOT_HEADER_LEN > OSVC_STATUS_JSON_MAX ||
+        payload[4] > OSVC_STATUS_FAILED ||
+        (payload[5] | payload[6] | payload[7]) != 0U) {
+        fault_service(s, OSVC_SERVICE_STATUS, "invalid status.snapshot");
+        return;
+    }
+    const uint32_t request_id = osvc_get_u32(payload);
+    const osvc_status_result_t status = (osvc_status_result_t)payload[4];
+    const uint8_t *body = payload + OSVC_STATUS_SNAPSHOT_HEADER_LEN;
+    const size_t body_len = length - OSVC_STATUS_SNAPSHOT_HEADER_LEN;
+    if (body_len > 0U) {
+        if (memchr(body, '\0', body_len) != NULL ||
+            !osvc_utf8_valid(body, body_len)) {
+            fault_service(s, OSVC_SERVICE_STATUS,
+                          "invalid UTF-8 in status.snapshot");
+            return;
+        }
+    }
+    if (request_id != 0U) {
+        if (request_id != s->status.request_id) {
+            return;
+        }
+        memset(&s->status, 0, sizeof(s->status));
+    }
+    if (s->platform.status_snapshot != NULL) {
+        s->platform.status_snapshot(s->platform.ctx, request_id, status,
+                                    (const char *)body, body_len);
+    }
+}
+
+static void handle_status(osvc_session_t *s, const uint8_t *payload,
+                          size_t length)
+{
+    switch (s->kind) {
+    case OSVC_STATUS_CAPABILITIES:
+        if (length != 4U) {
+            fault_service(s, OSVC_SERVICE_STATUS,
+                          "invalid status.capabilities");
+            return;
+        }
+        s->service_faulted[OSVC_SERVICE_STATUS] = false;
+        s->status_flags = osvc_get_u32(payload);
+        s->status_registered =
+            (s->status_flags & OSVC_STATUS_FLAG_SNAPSHOT) != 0U;
+        if (!s->status_registered) {
+            fail_status(s);
+        }
+        notify_state(s);
+        return;
+    case OSVC_STATUS_SNAPSHOT:
+        handle_status_snapshot(s, payload, length);
+        return;
+    case OSVC_STATUS_GET:
+    case OSVC_STATUS_CONFIG:
+        fault_service(s, OSVC_SERVICE_STATUS,
+                      "a KVM-to-sender status message from the sender");
+        return;
+    default:
+        s->counters.messages_skipped++;
+        return;
+    }
+}
+
 static void handle_video(osvc_session_t *s, const uint8_t *payload,
                          size_t length)
 {
@@ -2671,6 +2759,9 @@ static void dispatch(osvc_session_t *s, const uint8_t *payload, size_t length)
     case OSVC_SERVICE_ACCESSIBILITY:
         handle_accessibility(s, payload, length);
         break;
+    case OSVC_SERVICE_STATUS:
+        handle_status(s, payload, length);
+        break;
     default:
         s->counters.messages_skipped++;
         break;
@@ -2703,6 +2794,9 @@ static bool keeps_payload(uint16_t service, uint16_t kind)
     case OSVC_SERVICE_ACCESSIBILITY:
         return kind >= OSVC_ACCESSIBILITY_CAPABILITIES &&
                kind <= OSVC_ACCESSIBILITY_TREE;
+    case OSVC_SERVICE_STATUS:
+        return kind >= OSVC_STATUS_CAPABILITIES &&
+               kind <= OSVC_STATUS_SNAPSHOT;
     default:
         return false;
     }
@@ -3089,6 +3183,9 @@ void osvc_session_tick(osvc_session_t *s)
         now >= s->accessibility.deadline_ms) {
         fail_accessibility(s);
     }
+    if (s->status.request_id != 0U && now >= s->status.deadline_ms) {
+        fail_status(s);
+    }
     /* An answer that never came may still have started a shell, so the
      * timeout closes it on the sender too. */
     for (size_t i = 0U; i < OSVC_TERMINAL_SESSIONS_MAX; ++i) {
@@ -3358,6 +3455,61 @@ void osvc_session_accessibility_cancel(osvc_session_t *s, uint32_t request_id)
     if (request_id != 0U && s->accessibility.request_id == request_id) {
         memset(&s->accessibility, 0, sizeof(s->accessibility));
     }
+}
+
+bool osvc_session_status_available(const osvc_session_t *s)
+{
+    return s->link == OSVC_LINK_OPEN && s->status_registered &&
+           s->platform.status_snapshot != NULL;
+}
+
+uint32_t osvc_session_status_request(osvc_session_t *s, uint32_t group_mask,
+                                     osvc_status_result_t *status)
+{
+    if (!osvc_session_status_available(s)) {
+        *status = OSVC_STATUS_UNAVAILABLE;
+        return 0U;
+    }
+    if (s->status.request_id != 0U) {
+        *status = OSVC_STATUS_BUSY;
+        return 0U;
+    }
+    *status = OSVC_STATUS_FAILED;
+    if (++s->next_status_id == 0U) {
+        s->next_status_id = 1U;
+    }
+    const uint32_t id = s->next_status_id;
+    uint8_t payload[OSVC_STATUS_GET_LEN];
+    osvc_put_u32(payload, id);
+    osvc_put_u32(payload + 4U, group_mask);
+    if (!send_message(s, OSVC_SERVICE_STATUS, OSVC_STATUS_GET, payload,
+                      sizeof(payload))) {
+        return 0U;
+    }
+    s->status.request_id = id;
+    s->status.deadline_ms = now_ms(s) + OSVC_STATUS_TIMEOUT_MS;
+    *status = OSVC_STATUS_OK;
+    return id;
+}
+
+void osvc_session_status_cancel(osvc_session_t *s, uint32_t request_id)
+{
+    if (request_id != 0U && s->status.request_id == request_id) {
+        memset(&s->status, 0, sizeof(s->status));
+    }
+}
+
+bool osvc_session_status_set_config(osvc_session_t *s, uint32_t interval_sec,
+                                    uint32_t group_mask)
+{
+    if (!osvc_session_status_available(s)) {
+        return false;
+    }
+    uint8_t payload[OSVC_STATUS_CONFIG_LEN];
+    osvc_put_u32(payload, interval_sec);
+    osvc_put_u32(payload + 4U, group_mask);
+    return send_message(s, OSVC_SERVICE_STATUS, OSVC_STATUS_CONFIG, payload,
+                        sizeof(payload));
 }
 
 bool osvc_session_open(const osvc_session_t *s)

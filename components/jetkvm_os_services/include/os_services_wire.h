@@ -56,7 +56,8 @@ typedef enum {
     OSVC_SERVICE_FILE = 4,
     OSVC_SERVICE_UPDATE = 5,
     OSVC_SERVICE_ACCESSIBILITY = 6,
-    OSVC_SERVICE_COUNT = 7,
+    OSVC_SERVICE_STATUS = 7,
+    OSVC_SERVICE_COUNT = 8,
 } osvc_service_t;
 
 enum {
@@ -157,6 +158,27 @@ enum {
 #define OSVC_ELEMENT_SELECTED (1U << 2)
 #define OSVC_ELEMENT_CHECKED (1U << 3)
 #define OSVC_ELEMENT_PASSWORD (1U << 4)
+
+/* Status service (Service ID 7). */
+enum {
+    OSVC_STATUS_CAPABILITIES = 1,
+    OSVC_STATUS_GET = 2,
+    OSVC_STATUS_CONFIG = 3,
+    OSVC_STATUS_SNAPSHOT = 4,
+};
+#define OSVC_STATUS_FLAG_SNAPSHOT (1U << 0)
+#define OSVC_STATUS_GET_LEN 8U
+#define OSVC_STATUS_CONFIG_LEN 8U
+#define OSVC_STATUS_SNAPSHOT_HEADER_LEN 8U
+#define OSVC_STATUS_JSON_MAX 4096U
+#define OSVC_STATUS_TIMEOUT_MS 5000LL
+
+typedef enum {
+    OSVC_STATUS_OK = 0,
+    OSVC_STATUS_UNAVAILABLE = 1,
+    OSVC_STATUS_FAILED = 2,
+    OSVC_STATUS_BUSY = 3,
+} osvc_status_result_t;
 
 typedef enum {
     OSVC_ACCESSIBILITY_OK = 0,
