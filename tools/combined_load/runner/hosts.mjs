@@ -415,20 +415,19 @@ const MACOS_CLOSE_PAGE =
 const MACOS_PAGE_PID =
   `launchctl print gui/$(id -u)/${MACOS_PAGE_LABEL} 2>/dev/null | ` +
   'sed -n "s/^[[:space:]]*pid = \\([0-9][0-9]*\\).*/\\1/p" | head -1';
-// macOS 27 gives Accessibility only to assistive apps, so an SSH session cannot read or raise
-// windows through System Events. AppKit activation and lsappinfo need no permission.
 const MACOS_PAGE_TO_FRONT_SCRIPT = [
   'ObjC.import("AppKit"); ObjC.import("CoreGraphics");',
   'function run(argv) {',
   'const pid = parseInt(argv[0], 10);',
   'const shell = Application.currentApplication(); shell.includeStandardAdditions = true;',
   'for (let i = 0; i < 150; i++) {',
+  'const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);',
+  'if (!app.isNil()) {',
+  'app.activateWithOptions($.NSApplicationActivateAllWindows | $.NSApplicationActivateIgnoringOtherApps);',
   'const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(',
   '$.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID))) || [];',
-  'const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);',
-  'if (!app.isNil() && windows.some(w => w.kCGWindowOwnerPID === pid && w.kCGWindowLayer === 0)) {',
-  'app.activateWithOptions($.NSApplicationActivateAllWindows);',
-  'if (shell.doShellScript("lsappinfo info -only pid \\"$(lsappinfo front)\\"").replace(/\\D/g, "") === String(pid)) return;',
+  'if (windows.some(w => w.kCGWindowOwnerPID === pid && w.kCGWindowLayer === 0) &&',
+  'shell.doShellScript("lsappinfo info -only pid \\"$(lsappinfo front)\\"").replace(/\\D/g, "") === String(pid)) return;',
   '}',
   'delay(0.1);',
   '}',
