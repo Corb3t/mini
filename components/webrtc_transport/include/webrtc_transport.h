@@ -912,6 +912,15 @@ bool webrtc_transport_rpc_session_remote(void);
 bool webrtc_transport_mount_storage_image(const char *filename,
                                           bool cdrom_image);
 
+/**
+ * Ingest a display card or telemetry face JSON payload from a non-HTTP
+ * caller such as MQTT. Never activates or forces a layout switch over a
+ * customized deck, and returns ESP_ERR_INVALID_STATE when deferred during
+ * active KVM traffic.
+ */
+esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
+                                                    size_t length);
+
 #ifdef __cplusplus
 }
 #endif
