@@ -14,7 +14,7 @@ def between(start, end):
 helpers = between("static void copy_utf8_str(", "static void copy_json_str(")
 nul_check = between("static bool json_has_embedded_nul(", "static uint32_t parse_hex_color_u32(")
 act_mode = between("static int json_top_level_activate_mode(", "static bool drain_request_body_bounded(")
-card_cache = between("static uint64_t external_display_card_hold_ms(", "static esp_err_t ingest_display_card_json_internal(")
+card_cache = between("static bool json_has_trailing_nonspace(", "static esp_err_t ingest_display_card_json_internal(")
 sd_flush = between("static void api_flush_audit_locked(", "static void audit_sd_task(")
 
 harness = r'''
@@ -41,6 +41,10 @@ static int s_audit_io_mutex_obj;
 static int *s_audit_io_mutex = &s_audit_io_mutex_obj;
 static int s_display_card_cache_mutex_obj;
 static int *s_display_card_cache_mutex = &s_display_card_cache_mutex_obj;
+static int s_lock;
+#define portENTER_CRITICAL(l) ((void)(l))
+#define portEXIT_CRITICAL(l) ((void)(l))
+static uint64_t s_external_display_card_until_ms;
 static char *s_last_display_card_json;
 static size_t s_last_display_card_len;
 static uint64_t s_last_display_card_at_ms;
@@ -182,16 +186,24 @@ int main(void)
     assert(external_display_card_hold_ms(10, 25) == 5000ULL);
     assert(external_display_card_hold_ms(3600, 0) == 3600000ULL);
 
-    cache_accepted_display_card(NULL, 5, 1000ULL);
+    const char *ws = "  \t\r\n";
+    assert(!json_has_trailing_nonspace(ws, ws + strlen(ws)));
+    const char *inj = "},\"injected\":true";
+    assert(json_has_trailing_nonspace(inj, inj + strlen(inj)));
+
+    cache_accepted_display_card(NULL, 5, 1000ULL, false);
     assert(s_last_display_card_len == 0U);
-    cache_accepted_display_card(clean, 0, 1000ULL);
+    cache_accepted_display_card(clean, 0, 1000ULL, false);
     assert(s_last_display_card_len == 0U);
-    cache_accepted_display_card(clean, strlen(clean), 1234ULL);
+    cache_accepted_display_card(clean, strlen(clean), 1234ULL, false);
     assert(s_last_display_card_json != NULL);
     assert(s_last_display_card_len == strlen(clean));
     assert(strcmp(s_last_display_card_json, clean) == 0);
     assert(s_last_display_card_at_ms == 1234ULL);
-    cache_accepted_display_card("ignored", API_DISPLAY_CARD_BODY_MAX + 1U, 2000ULL);
+    s_external_display_card_until_ms = 5000ULL;
+    cache_accepted_display_card("{\"layout\":\"pulse\"}", 18, 2000ULL, true);
+    assert(strcmp(s_last_display_card_json, clean) == 0);
+    cache_accepted_display_card("ignored", API_DISPLAY_CARD_BODY_MAX + 1U, 2000ULL, false);
     assert(s_last_display_card_len == strlen(clean));
     assert(strcmp(s_last_display_card_json, clean) == 0);
     free(s_last_display_card_json);

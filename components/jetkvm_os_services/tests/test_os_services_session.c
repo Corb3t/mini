@@ -5367,6 +5367,33 @@ static void test_status_service(void)
     send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, bad, sizeof(bad));
     assert(s_session.link == OSVC_LINK_OPEN);
     assert(!osvc_session_status_available(&s_session));
+
+    /* Snapshots arriving while Service 7 is withdrawn are ignored */
+    osvc_put_u32(snap, 0U);
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, snap, sizeof(snap));
+    assert(s_status_calls == 4U);
+
+    /* Non-empty non-OK snapshot faults only Service 7 */
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_CAPABILITIES, caps,
+                 sizeof(caps));
+    assert(osvc_session_status_available(&s_session));
+    uint8_t bad_busy[10] = {0};
+    bad_busy[4] = OSVC_STATUS_BUSY;
+    bad_busy[8] = '{';
+    bad_busy[9] = '}';
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, bad_busy,
+                 sizeof(bad_busy));
+    assert(s_session.link == OSVC_LINK_OPEN);
+    assert(!osvc_session_status_available(&s_session));
+    assert(s_status_calls == 4U);
+
+    /* Reserved capability bit faults only Service 7 */
+    uint8_t bad_caps[4];
+    osvc_put_u32(bad_caps, OSVC_STATUS_FLAG_SNAPSHOT | 0x2U);
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_CAPABILITIES, bad_caps,
+                 sizeof(bad_caps));
+    assert(s_session.link == OSVC_LINK_OPEN);
+    assert(!osvc_session_status_available(&s_session));
 }
 
 int main(void)

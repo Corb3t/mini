@@ -1358,16 +1358,28 @@ static void append_u8_array(char *buf, size_t cap, int *pos, const char *key,
     if (*pos < 0 || (size_t)*pos >= cap) {
         return;
     }
-    *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s\"%s\":[",
+    int n = snprintf(buf + *pos, cap - (size_t)*pos, "%s\"%s\":[",
                      first ? "" : ",", key);
-    for (uint8_t i = 0U; i < count && *pos > 0 && (size_t)*pos < cap; ++i) {
-        *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s%u",
-                         i == 0U ? "" : ",", (unsigned)vals[i]);
+    if (n < 0 || (size_t)n >= cap - (size_t)*pos) {
+        *pos = -1;
+        return;
     }
-    if (*pos > 0 && (size_t)*pos + 2U < cap) {
-        buf[(*pos)++] = ']';
-        buf[*pos] = '\0';
+    *pos += n;
+    for (uint8_t i = 0U; i < count; ++i) {
+        n = snprintf(buf + *pos, cap - (size_t)*pos, "%s%u",
+                     i == 0U ? "" : ",", (unsigned)vals[i]);
+        if (n < 0 || (size_t)n >= cap - (size_t)*pos) {
+            *pos = -1;
+            return;
+        }
+        *pos += n;
     }
+    if ((size_t)*pos + 2U >= cap) {
+        *pos = -1;
+        return;
+    }
+    buf[(*pos)++] = ']';
+    buf[*pos] = '\0';
 }
 
 static void append_tenths_array(char *buf, size_t cap, int *pos,
@@ -1377,17 +1389,29 @@ static void append_tenths_array(char *buf, size_t cap, int *pos,
     if (*pos < 0 || (size_t)*pos >= cap) {
         return;
     }
-    *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s\"%s\":[",
+    int n = snprintf(buf + *pos, cap - (size_t)*pos, "%s\"%s\":[",
                      first ? "" : ",", key);
-    for (uint8_t i = 0U; i < count && *pos > 0 && (size_t)*pos < cap; ++i) {
-        *pos += snprintf(buf + *pos, cap - (size_t)*pos, "%s%u.%u",
-                         i == 0U ? "" : ",", (unsigned)(vals[i] / 10U),
-                         (unsigned)(vals[i] % 10U));
+    if (n < 0 || (size_t)n >= cap - (size_t)*pos) {
+        *pos = -1;
+        return;
     }
-    if (*pos > 0 && (size_t)*pos + 2U < cap) {
-        buf[(*pos)++] = ']';
-        buf[*pos] = '\0';
+    *pos += n;
+    for (uint8_t i = 0U; i < count; ++i) {
+        n = snprintf(buf + *pos, cap - (size_t)*pos, "%s%u.%u",
+                     i == 0U ? "" : ",", (unsigned)(vals[i] / 10U),
+                     (unsigned)(vals[i] % 10U));
+        if (n < 0 || (size_t)n >= cap - (size_t)*pos) {
+            *pos = -1;
+            return;
+        }
+        *pos += n;
     }
+    if ((size_t)*pos + 2U >= cap) {
+        *pos = -1;
+        return;
+    }
+    buf[(*pos)++] = ']';
+    buf[*pos] = '\0';
 }
 
 static void ingest_host_status_to_display(const char *json, size_t length)
@@ -1433,24 +1457,36 @@ static void ingest_host_status_to_display(const char *json, size_t length)
         return;
     }
 
-    if (s_osvc.status_hist.count >= 24U) {
-        memmove(s_osvc.status_hist.cpu, s_osvc.status_hist.cpu + 1, 23U);
-        memmove(s_osvc.status_hist.ram, s_osvc.status_hist.ram + 1, 23U);
-        memmove(s_osvc.status_hist.down_tenths,
-                s_osvc.status_hist.down_tenths + 1, 23U * sizeof(uint16_t));
-        memmove(s_osvc.status_hist.up_tenths,
-                s_osvc.status_hist.up_tenths + 1, 23U * sizeof(uint16_t));
-        s_osvc.status_hist.count = 23U;
+    if (cpu >= 0 && ram >= 0) {
+        if (s_osvc.status_hist.count >= 24U) {
+            memmove(s_osvc.status_hist.cpu, s_osvc.status_hist.cpu + 1, 23U);
+            memmove(s_osvc.status_hist.ram, s_osvc.status_hist.ram + 1, 23U);
+            memmove(s_osvc.status_hist.down_tenths,
+                    s_osvc.status_hist.down_tenths + 1, 23U * sizeof(uint16_t));
+            memmove(s_osvc.status_hist.up_tenths,
+                    s_osvc.status_hist.up_tenths + 1, 23U * sizeof(uint16_t));
+            s_osvc.status_hist.count = 23U;
+        }
+        const uint8_t idx = s_osvc.status_hist.count++;
+        s_osvc.status_hist.cpu[idx] = (uint8_t)cpu;
+        s_osvc.status_hist.ram[idx] = (uint8_t)ram;
+        uint16_t prev_d = idx > 0U ? s_osvc.status_hist.down_tenths[idx - 1U] : 0U;
+        uint16_t prev_u = idx > 0U ? s_osvc.status_hist.up_tenths[idx - 1U] : 0U;
+        if (down_mbps >= 0.0) {
+            double d_t = down_mbps * 10.0 + 0.5;
+            s_osvc.status_hist.down_tenths[idx] =
+                (uint16_t)(d_t > 65535.0 ? 65535U : (unsigned)d_t);
+        } else {
+            s_osvc.status_hist.down_tenths[idx] = prev_d;
+        }
+        if (up_mbps >= 0.0) {
+            double u_t = up_mbps * 10.0 + 0.5;
+            s_osvc.status_hist.up_tenths[idx] =
+                (uint16_t)(u_t > 65535.0 ? 65535U : (unsigned)u_t);
+        } else {
+            s_osvc.status_hist.up_tenths[idx] = prev_u;
+        }
     }
-    const uint8_t idx = s_osvc.status_hist.count++;
-    s_osvc.status_hist.cpu[idx] = (uint8_t)(cpu >= 0 ? cpu : 0);
-    s_osvc.status_hist.ram[idx] = (uint8_t)(ram >= 0 ? ram : 0);
-    double d_t = down_mbps > 0.0 ? down_mbps * 10.0 + 0.5 : 0.0;
-    double u_t = up_mbps > 0.0 ? up_mbps * 10.0 + 0.5 : 0.0;
-    s_osvc.status_hist.down_tenths[idx] =
-        (uint16_t)(d_t > 65535.0 ? 65535U : (unsigned)d_t);
-    s_osvc.status_hist.up_tenths[idx] =
-        (uint16_t)(u_t > 65535.0 ? 65535U : (unsigned)u_t);
 
     const size_t card_cap = 1024U;
     char *card = heap_caps_malloc(card_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

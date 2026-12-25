@@ -2304,6 +2304,20 @@ static void populate_desk_card_from_json(const cJSON *root,
     }
 }
 
+static bool json_has_trailing_nonspace(const char *end, const char *limit)
+{
+    if (end == NULL || limit == NULL || end > limit) {
+        return true;
+    }
+    while (end < limit) {
+        char c = *end++;
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            return true;
+        }
+    }
+    return false;
+}
+
 static uint64_t external_display_card_hold_ms(uint16_t ttl_sec,
                                               uint32_t age_sec)
 {
@@ -2319,7 +2333,7 @@ static uint64_t external_display_card_hold_ms(uint16_t ttl_sec,
 }
 
 static void cache_accepted_display_card(const char *json, size_t len,
-                                        uint64_t now_ms)
+                                        uint64_t now_ms, bool fallback_only)
 {
     if (json == NULL || len == 0U || len > API_DISPLAY_CARD_BODY_MAX ||
         s_display_card_cache_mutex == NULL) {
@@ -2328,6 +2342,16 @@ static void cache_accepted_display_card(const char *json, size_t len,
     if (xSemaphoreTake(s_display_card_cache_mutex, pdMS_TO_TICKS(50)) !=
         pdTRUE) {
         return;
+    }
+    if (fallback_only) {
+        bool ext_active = false;
+        portENTER_CRITICAL(&s_lock);
+        ext_active = s_external_display_card_until_ms > now_ms;
+        portEXIT_CRITICAL(&s_lock);
+        if (ext_active) {
+            (void)xSemaphoreGive(s_display_card_cache_mutex);
+            return;
+        }
     }
     if (s_last_display_card_json == NULL) {
         s_last_display_card_json =
@@ -2378,8 +2402,10 @@ static esp_err_t ingest_display_card_json_internal(const char *json,
         }
     }
 
-    cJSON *root = cJSON_ParseWithLength(json, length);
-    if (!cJSON_IsObject(root)) {
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(json, length, &parse_end, false);
+    if (!cJSON_IsObject(root) ||
+        json_has_trailing_nonspace(parse_end, json + length)) {
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
@@ -2413,29 +2439,45 @@ static esp_err_t ingest_display_card_json_internal(const char *json,
         populate_mac_telemetry_from_json(root, mac_layout, false, false, false,
                                          &work->u.mt);
         cJSON_Delete(root);
+        bool preempted = false;
         portENTER_CRITICAL(&s_lock);
-        s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
-        if (!fallback_only) {
-            s_external_display_card_until_ms =
-                now_ms + external_display_card_hold_ms(work->u.mt.ttl_sec,
-                                                       work->u.mt.age_sec);
+        preempted = fallback_only && s_external_display_card_until_ms > now_ms;
+        if (!preempted) {
+            s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+            if (!fallback_only) {
+                s_external_display_card_until_ms =
+                    now_ms + external_display_card_hold_ms(work->u.mt.ttl_sec,
+                                                           work->u.mt.age_sec);
+            }
         }
         portEXIT_CRITICAL(&s_lock);
+        if (preempted) {
+            jetkvm_memory_policy_control_free(work);
+            return ESP_ERR_INVALID_STATE;
+        }
         jetkvm_screen_set_mac_telemetry(&work->u.mt);
-        cache_accepted_display_card(json, length, now_ms);
+        cache_accepted_display_card(json, length, now_ms, fallback_only);
     } else {
         populate_desk_card_from_json(root, false, false, false, &work->u.card);
         cJSON_Delete(root);
+        bool preempted = false;
         portENTER_CRITICAL(&s_lock);
-        s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
-        if (!fallback_only) {
-            s_external_display_card_until_ms =
-                now_ms + external_display_card_hold_ms(work->u.card.ttl_sec,
-                                                       work->u.card.age_sec);
+        preempted = fallback_only && s_external_display_card_until_ms > now_ms;
+        if (!preempted) {
+            s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+            if (!fallback_only) {
+                s_external_display_card_until_ms =
+                    now_ms + external_display_card_hold_ms(work->u.card.ttl_sec,
+                                                           work->u.card.age_sec);
+            }
         }
         portEXIT_CRITICAL(&s_lock);
+        if (preempted) {
+            jetkvm_memory_policy_control_free(work);
+            return ESP_ERR_INVALID_STATE;
+        }
         jetkvm_screen_set_desk_card(&work->u.card);
-        cache_accepted_display_card(json, length, now_ms);
+        cache_accepted_display_card(json, length, now_ms, fallback_only);
     }
     jetkvm_memory_policy_control_free(work);
     return ESP_OK;
@@ -2719,8 +2761,11 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    cJSON *root = cJSON_ParseWithLength(work->body, received);
-    if (!cJSON_IsObject(root)) {
+    const char *parse_end = NULL;
+    cJSON *root =
+        cJSON_ParseWithLengthOpts(work->body, received, &parse_end, false);
+    if (!cJSON_IsObject(root) ||
+        json_has_trailing_nonspace(parse_end, work->body + received)) {
         cJSON_Delete(root);
         jetkvm_memory_policy_control_free(work);
         const jetkvm_api_error_t err = make_error(
@@ -2808,7 +2853,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_mac_telemetry(mt);
-        cache_accepted_display_card(work->body, received, now_ms);
+        cache_accepted_display_card(work->body, received, now_ms, false);
         jetkvm_screen_deck_snapshot_t deck_snap;
         jetkvm_screen_deck_get_snapshot(&deck_snap);
         uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
@@ -2886,7 +2931,7 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     }
     portEXIT_CRITICAL(&s_lock);
     jetkvm_screen_set_desk_card(card);
-    cache_accepted_display_card(work->body, received, now_ms);
+    cache_accepted_display_card(work->body, received, now_ms, false);
     jetkvm_screen_deck_snapshot_t deck_snap;
     jetkvm_screen_deck_get_snapshot(&deck_snap);
     uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
