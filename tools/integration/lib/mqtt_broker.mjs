@@ -107,7 +107,8 @@ export async function startMqttBroker({ host, credentials = null, secure = false
       const qos = Math.min(message.qos, Math.max(...granted));
       const topic = Buffer.from(message.topic);
       packetId = (packetId % 0xffff) + 1;
-      session.socket.write(packet(0x30 | (qos << 1), Buffer.concat([
+      const retainBit = message.origin === 'broker' && message.retain ? 1 : 0;
+      session.socket.write(packet(0x30 | (qos << 1) | retainBit, Buffer.concat([
         Buffer.from([topic.length >> 8, topic.length & 0xff]), topic,
         qos ? Buffer.from([packetId >> 8, packetId & 0xff]) : Buffer.alloc(0), Buffer.from(message.payload),
       ])));
@@ -238,7 +239,8 @@ export async function startMqttBroker({ host, credentials = null, secure = false
       const session = [...sessions].find(one => one.clientId === clientId);
       return session && Object.fromEntries(session.subscriptions);
     },
-    publish: (topic, payload) => route({ topic, payload, qos: 1, retain: false, clientId: null, origin: 'broker' }),
+    publish: (topic, payload, { qos = 1, retain = false } = {}) =>
+      route({ topic, payload, qos, retain, clientId: null, origin: 'broker' }),
     drop: clientId => {
       const session = [...sessions].find(one => one.clientId === clientId);
       session?.socket.destroy();
