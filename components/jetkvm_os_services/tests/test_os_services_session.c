@@ -5349,6 +5349,19 @@ static void test_status_service(void)
     assert(s_status_res == OSVC_STATUS_FAILED);
     assert(s_session.link == OSVC_LINK_OPEN);
 
+    uint32_t id3 = osvc_session_status_request(&s_session, 0x7fU, &st);
+    assert(id3 != 0U && st == OSVC_STATUS_OK);
+    expect_message(OSVC_SERVICE_STATUS, OSVC_STATUS_GET);
+    uint8_t busy_snap[8] = {0};
+    osvc_put_u32(busy_snap, id3);
+    busy_snap[4] = OSVC_STATUS_BUSY;
+    send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, busy_snap,
+                 sizeof(busy_snap));
+    assert(s_status_calls == 4U);
+    assert(s_status_req_id == id3);
+    assert(s_status_res == OSVC_STATUS_BUSY);
+    assert(osvc_session_status_available(&s_session));
+
     /* Invalid snapshot faults only Service 7, session stays open */
     uint8_t bad[4] = {0, 0, 0, 0};
     send_message(OSVC_SERVICE_STATUS, OSVC_STATUS_SNAPSHOT, bad, sizeof(bad));
