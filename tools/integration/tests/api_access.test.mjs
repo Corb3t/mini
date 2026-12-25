@@ -62,7 +62,7 @@ test('a token calls the methods of its role without a browser session, until a p
   assert.deepEqual(refusal(await control.rpc('noSuchMethod')), [200, NO_METHOD]);
 
   const tools = async token => (await token.mcp('tools/list')).json.result.tools.map(tool => tool.name);
-  assert.deepEqual(await tools(view), ['screenshot', 'zoom'], 'the tools of the View role');
+  assert.deepEqual(await tools(view), ['screenshot', 'zoom', 'network_summary', 'device_status', 'host_status'], 'the tools of the View role');
   const controlTools = await tools(control);
   assert.ok(controlTools.includes('type_text') && !controlTools.includes('call_method'),
     `the Control role has type_text and not call_method: ${controlTools.join(', ')}`);
