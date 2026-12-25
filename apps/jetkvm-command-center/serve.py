@@ -2605,6 +2605,25 @@ class LiveFleetHub:
         rx_bps = int(snap.get("netRxBps") if snap.get("netRxBps") is not None else (dev.get("netRxBps") or 0))
         field = parts[1] if len(parts) >= 2 else pid
         dev_name = str(dev.get("name") or "JetKVM Mini")
+        if parts[0] == "host":
+            if field == "cpu":
+                cpu = snap.get("hostCpuPct") if snap.get("hostCpuPct") is not None else dev.get("hostCpuPct")
+                val = f"{int(round(float(cpu)))}%" if isinstance(cpu, (int, float)) else "--"
+                return {"label": "Host CPU", "value": val, "tone": 4 if (isinstance(cpu, (int, float)) and cpu >= 85) else 1, "bars": rtt_bars, "sourceTitle": dev_name}
+            if field == "ram":
+                ram = snap.get("hostMemPct") if snap.get("hostMemPct") is not None else dev.get("hostMemPct")
+                val = f"{int(ram)}%" if isinstance(ram, (int, float)) else "--"
+                return {"label": "Host RAM", "value": val, "tone": 4 if (isinstance(ram, (int, float)) and ram >= 90) else 1, "bars": rtt_bars, "sourceTitle": dev_name}
+            if field == "load":
+                load1 = snap.get("hostLoad1m") if snap.get("hostLoad1m") is not None else dev.get("hostLoad1m")
+                val = f"{float(load1):.1f}" if isinstance(load1, (int, float)) else "--"
+                return {"label": "Load 1m", "value": val, "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
+            if field == "lock":
+                sens = snap.get("hostSensitiveContext") if "hostSensitiveContext" in snap else dev.get("hostSensitiveContext")
+                locked = snap.get("hostSessionLocked") if "hostSessionLocked" in snap else dev.get("hostSessionLocked")
+                val = "Secure input" if sens is True else ("Locked" if locked is True else ("Unlocked" if locked is False else "--"))
+                return {"label": "Session", "value": val, "tone": 4 if (sens is True or locked is True) else 1, "bars": [], "sourceTitle": dev_name}
+            return None
         if field == "res":
             res = str(snap.get("resolutionLabel") or dev.get("resolutionLabel") or "").strip() or "No HDMI"
             return {"label": "Video", "value": res, "tone": 2 if res not in ("No HDMI", "—") else 4, "bars": rtt_bars, "sourceTitle": dev_name}
@@ -5112,6 +5131,22 @@ def run_self_test() -> None:
                 "Mac mini",
             )
             assert parsed_dc is not None and parsed_dc["layout"] == "pulse" and parsed_dc["ageSec"] == 6 and parsed_dc["mode"] == "macface"
+            host_recipe = hub._evaluate_widget_recipe(
+                {
+                    "preset": "composite:custom",
+                    "title": "Host Svc 7",
+                    "tone": 0,
+                    "primaryPoint": "host:cpu",
+                    "sparkSource": "kvm:rtt",
+                    "rows": [{"point": "host:ram", "label": ""}, {"point": "host:load", "label": ""}, {"point": "host:lock", "label": ""}],
+                },
+                save_snippet_obj["fleet"]["devices"][0],
+                {},
+                "composite",
+                "composite",
+            )
+            assert host_recipe["value"] == "22%"
+            assert host_recipe["rows"] == [["Host RAM", "39%"], ["Load 1m", "1.4"], ["Session", "Unlocked"]]
             assert save_snippet_obj["fleet"]["devices"][0]["viewerSource"] == "tailscale"
             assert save_snippet_obj["fleet"]["devices"][0]["viewerPeer"] == "100.64.0.1"
             assert save_snippet_obj["fleet"]["devices"][0]["viewerConnectedMs"] == 12000
