@@ -72,10 +72,21 @@ actor JetKVMDeviceSession {
     private var cachedWOLDevices: [LiveWOLDevice] = []
     private var cachedOsVideoEnabledSetting: Bool = false
     private var cachedOsCaptureDisplay: String?
+    private var cachedDeviceDeskCard: DeskCardWidget?
+    private var cachedHostCpuPct: Double?
+    private var cachedHostMemPct: Int?
+    private var cachedHostLoad1m: Double?
+    private var cachedHostThermalState: Int?
+    private var cachedHostOnAc: Bool?
+    private var cachedHostBatteryPct: Int?
+    private var cachedHostSessionLocked: Bool?
+    private var cachedHostSensitiveContext: Bool?
     private var cachedMedia: [LiveMediaItem] = []
     private var cachedLastShotWidth: Int?
     private var cachedLastShotHeight: Int?
     private var lastMediaRefresh: Date = .distantPast
+    private var lastDisplayCardRefresh: Date = .distantPast
+    private var lastHostStatusRefresh: Date = .distantPast
 
     private var supportsDeviceHealth: Bool?
     private var supportsActivityState: Bool?
@@ -121,6 +132,8 @@ actor JetKVMDeviceSession {
         cachedTokenHash = nil
         cachedRole = nil
         lastMediaRefresh = .distantPast
+        lastDisplayCardRefresh = .distantPast
+        lastHostStatusRefresh = .distantPast
         busyBackoffUntil = nil
         lastNoSignalWakeAt = nil
     }
@@ -158,6 +171,17 @@ actor JetKVMDeviceSession {
         cachedJigglerEnabled = false
         cachedForce1080p60 = nil
         cachedPersonControlUntil = nil
+        cachedDeviceDeskCard = nil
+        cachedHostCpuPct = nil
+        cachedHostMemPct = nil
+        cachedHostLoad1m = nil
+        cachedHostThermalState = nil
+        cachedHostOnAc = nil
+        cachedHostBatteryPct = nil
+        cachedHostSessionLocked = nil
+        cachedHostSensitiveContext = nil
+        lastDisplayCardRefresh = .distantPast
+        lastHostStatusRefresh = .distantPast
         cachedViewerConnected = false
         cachedViewerSource = nil
         cachedViewerPeer = nil
@@ -296,7 +320,8 @@ actor JetKVMDeviceSession {
                         "getNetworkState", "getWifiSettings", "getWifiAccessPoint", "getCloudState",
                         "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
                         "getLocalAccess", "getTailscaleOnlyAccess", "getDeviceCapabilities", "getForce1080p60Capture", "getOsServicesSettings",
-                        "listStorageFiles", "getStorageMount", "screenshot", "display_card"
+                        "listStorageFiles", "getStorageMount", "screenshot", "display_card",
+                        "host_status", "Read host status"
                     ]
                     let agentsArr = (aDict["agents"] as? [[String: Any]]) ?? []
                     cachedLiveAgents = agentsArr.compactMap { item in
@@ -418,6 +443,7 @@ actor JetKVMDeviceSession {
                 snap.guestTerminalReady = (dict["guestTerminal"] as? Bool) ?? false
                 if let osObj = dict["osServices"] as? [String: Any] {
                     snap.osServicesConnected = (osObj["connected"] as? Bool) ?? false
+                    snap.osServicesStatusReady = (osObj["status"] as? Bool) ?? false
                     snap.osServicesVideoActive = (osObj["video"] as? Bool) ?? false
                     if let sender = osObj["sender"] as? [String: Any] {
                         snap.osServicesVersion = sender["version"] as? String
@@ -644,6 +670,29 @@ actor JetKVMDeviceSession {
             lastMediaRefresh = Date()
         }
 
+        if forceMetadata || Date().timeIntervalSince(lastDisplayCardRefresh) > 12 {
+            if let card = await fetchDisplayCard(token: token, fallbackTitle: deviceName) {
+                cachedDeviceDeskCard = card
+            }
+            lastDisplayCardRefresh = Date()
+        }
+
+        if snap.osServicesStatusReady {
+            if forceMetadata || Date().timeIntervalSince(lastHostStatusRefresh) > 30 {
+                await fetchHostStatus(token: token)
+                lastHostStatusRefresh = Date()
+            }
+        } else {
+            cachedHostCpuPct = nil
+            cachedHostMemPct = nil
+            cachedHostLoad1m = nil
+            cachedHostThermalState = nil
+            cachedHostOnAc = nil
+            cachedHostBatteryPct = nil
+            cachedHostSessionLocked = nil
+            cachedHostSensitiveContext = nil
+        }
+
         copyCachedFields(into: &snap)
         return snap
     }
@@ -694,6 +743,15 @@ actor JetKVMDeviceSession {
         snap.wolDevices = cachedWOLDevices
         snap.osServicesVideoEnabledSetting = cachedOsVideoEnabledSetting
         snap.osServicesCaptureDisplay = cachedOsCaptureDisplay
+        snap.deskCard = cachedDeviceDeskCard
+        snap.hostCpuPct = cachedHostCpuPct
+        snap.hostMemPct = cachedHostMemPct
+        snap.hostLoad1m = cachedHostLoad1m
+        snap.hostThermalState = cachedHostThermalState
+        snap.hostOnAc = cachedHostOnAc
+        snap.hostBatteryPct = cachedHostBatteryPct
+        snap.hostSessionLocked = cachedHostSessionLocked
+        snap.hostSensitiveContext = cachedHostSensitiveContext
         snap.media = cachedMedia
     }
 
@@ -1465,6 +1523,62 @@ actor JetKVMDeviceSession {
         if names.contains("press_key") { return "Control" }
         if names.contains("screenshot") { return "View" }
         return nil
+    }
+
+    private func fetchDisplayCard(token: String, fallbackTitle: String) async -> DeskCardWidget? {
+        guard let req = try? transport.buildDisplayCardGetRequest(baseURL: baseURL, bearerToken: token) else {
+            return nil
+        }
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        return DeskCardWidget.fromDeviceCardEnvelope(json, fallbackTitle: fallbackTitle)
+    }
+
+    private func fetchHostStatus(token: String) async {
+        guard let req = try? transport.buildMCPRequest(
+            baseURL: baseURL,
+            body: [
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": ["name": "host_status", "arguments": [:] as [String: Any]]
+            ],
+            bearerToken: token
+        ) else {
+            return
+        }
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let result = json["result"] as? [String: Any],
+              let content = result["content"] as? [[String: Any]],
+              let text = content.first?["text"] as? String,
+              let innerData = text.data(using: .utf8),
+              let inner = (try? JSONSerialization.jsonObject(with: innerData)) as? [String: Any] else {
+            return
+        }
+        let snapObj = (inner["snapshot"] as? [String: Any]) ?? inner
+        if let cpu = (snapObj["cpuPct"] as? NSNumber)?.doubleValue {
+            cachedHostCpuPct = cpu
+        }
+        if let used = (snapObj["memUsedBytes"] as? NSNumber)?.doubleValue,
+           let total = (snapObj["memTotalBytes"] as? NSNumber)?.doubleValue,
+           total > 0 {
+            cachedHostMemPct = max(0, min(100, Int((used / total * 100.0).rounded())))
+        }
+        cachedHostLoad1m = (snapObj["load1m"] as? NSNumber)?.doubleValue
+        if let thermal = snapObj["thermal"] as? [String: Any] {
+            cachedHostThermalState = (thermal["state"] as? NSNumber)?.intValue
+        }
+        if let power = snapObj["power"] as? [String: Any] {
+            cachedHostOnAc = power["onAc"] as? Bool
+            cachedHostBatteryPct = (power["batteryPct"] as? NSNumber)?.intValue
+        }
+        cachedHostSessionLocked = snapObj["sessionLocked"] as? Bool
+        cachedHostSensitiveContext = snapObj["sensitiveContext"] as? Bool
     }
 
     private func fetchStorageMedia(token: String) async -> [LiveMediaItem] {

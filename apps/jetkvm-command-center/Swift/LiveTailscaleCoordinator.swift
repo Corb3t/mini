@@ -2311,6 +2311,7 @@ final class LiveFleetCoordinator: ObservableObject {
             let wMode = ov?.widgetMode
             let wFace = ov?.widgetFaceId ?? "auto"
             let needsActivate = pendingDisplayActivation.contains(dev.id)
+            let deviceIngestedCard = snap.deskCard
             var candidateCard: DeskCardWidget?
             var pushedThisTick = false
             if (wMode == "composite" || wMode == "ondevice"), let recipe = ov?.widgetRecipe {
@@ -2385,7 +2386,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     updatedOv.widgetFaceId = activeLayout
                     overrides[dev.id] = updatedOv
                 }
-                let baseCard = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"] ?? ov?.customWidget
+                let baseCard = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"] ?? deviceIngestedCard ?? ov?.customWidget
                 if var c = baseCard {
                     c.layout = layoutId
                     c.mode = "macface"
@@ -2416,7 +2417,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     updatedOv.widgetFaceId = activeLayout
                     overrides[dev.id] = updatedOv
                 }
-                let baseCard = deskHubCards[layoutId] ?? deskHubCards[defaultLayout] ?? ov?.customWidget
+                let baseCard = deskHubCards[layoutId] ?? deskHubCards[defaultLayout] ?? deviceIngestedCard ?? ov?.customWidget
                 if var c = baseCard {
                     c.layout = layoutId
                     c.mode = wMode
@@ -2430,7 +2431,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 }
             } else if wMode == "deskhub" {
                 var baseCard = (wFace == "auto") ? activeDeskHubCard(for: dev) : (deskHubCards[wFace] ?? activeDeskHubCard(for: dev))
-                if baseCard == nil { baseCard = ov?.customWidget }
+                if baseCard == nil { baseCard = deviceIngestedCard ?? ov?.customWidget }
                 if var c = baseCard {
                     let customTitle = (ov?.widgetRecipe?.title ?? ov?.customWidget?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !customTitle.isEmpty {
@@ -2448,7 +2449,7 @@ final class LiveFleetCoordinator: ObservableObject {
                         pollSnapshots[dev.id] = snap
                     }
                 }
-            } else if let autoCard = activeDeskHubCard(for: dev) {
+            } else if let autoCard = activeDeskHubCard(for: dev) ?? deviceIngestedCard {
                 candidateCard = autoCard
                 if !needsActivate {
                     snap.deskCard = autoCard
