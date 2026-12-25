@@ -152,10 +152,12 @@ export function Tools({ d, go, pendingOps = {}, opErrors = {} }) {
       ${hasHeldHidKeys(d) && canControlLive(d) && html`
         <button class="subtle lcd-pill warn-pill" disabled=${!!pendingOps[d.id + ':releaseKeys']} onClick=${() => go('releaseKeys', d.id)} title="Held USB HID keys detected — click to release all keys">Release keys</button>
       `}
+      ${d.isLive && d.hostSessionLocked && html`<span class="subtle lcd-pill" title="Host OS screen is locked (keyboard input remains enabled to unlock)">Host locked</span>`}
+      ${d.isLive && d.hostSensitiveContext && html`<span class="subtle lcd-pill warn-pill" title="Host OS reports secure input active (password field or prompt)">Secure input</span>`}
       <span class="spacer"></span>
       ${!d.isLive && controlled(d)
         ? html`<button class="link" onClick=${() => go('agents')}>Take control</button>`
-        : html`<span>${platform(d)} · ${d.model}${resText ? ' · ' + resText : ''}${d.isLive && d.osServicesConnected ? ' · OS Svc' : ''}${d.isLive && d.tokenRole ? ' · ' + d.tokenRole : ''}${mountedCount ? ' · ISO' : ''}</span>`}
+        : html`<span>${platform(d)} · ${d.model}${resText ? ' · ' + resText : ''}${d.isLive && d.hostCpuPct != null ? ' · CPU ' + Math.round(d.hostCpuPct) + '%' + (d.hostMemPct != null ? ' · RAM ' + d.hostMemPct + '%' : '') : ''}${d.isLive && d.osServicesConnected ? ' · OS Svc' : ''}${d.isLive && d.tokenRole ? ' · ' + d.tokenRole : ''}${mountedCount ? ' · ISO' : ''}</span>`}
     </div>
     ${opErr
       ? html`<div class="row warning" style="margin-bottom:8px">${icon('warn')}<span>${opErr}</span><span class="spacer"></span><button class="subtle compact-btn" onClick=${() => go('clearOpError', d.id)}>Dismiss</button></div>`

@@ -1011,6 +1011,12 @@ export function DeviceSettings({
                 onClick=${() => onCallRpc('mountBuiltinInstaller', {}, 'Mounted OS Services installer ISO', 'media')}>Mount installer ISO</button>
             </div>
           <//>
+          <${SettingRow} label="Host telemetry (Service 7)"
+            hint=${(values.getVideoState?.osServices?.status || d.osServicesStatusReady)
+              ? ('Active over USB' + (d.hostCpuPct != null ? ' · CPU ' + Math.round(d.hostCpuPct) + '%' : '') + (d.hostMemPct != null ? ' · RAM ' + d.hostMemPct + '%' : '') + (d.hostSessionLocked ? ' · Host locked' : '') + (d.hostSensitiveContext ? ' · Secure input' : ''))
+              : 'Not advertised by the connected companion (requires Service ID 7)'}>
+            <span class="caption">${(values.getVideoState?.osServices?.status || d.osServicesStatusReady) ? 'Ready' : 'Off'}</span>
+          <//>
 
           <h3 class="ds-section-h3">Desktop capture & USB channels</h3>
           <${SettingRow} label="Capture desktop via OS Services" hint="Streams higher resolutions or headless hosts without HDMI">
@@ -1797,10 +1803,11 @@ export function DeviceSettings({
                 <label class="mask-toggle"><input type="checkbox" disabled=${!canAdmin || !mqttTls.value} checked=${mqttInsecure.value} onChange=${e => { mqttInsecure.value = e.currentTarget.checked }} /> Skip cert verify</label>
               </div>
             <//>
-            <${SettingRow} label="Home Assistant discovery & remote actions">
+            <${SettingRow} label="Home Assistant discovery & remote actions"
+              hint=${'Display cards subscribe to ' + (mqttTopic.value.trim() || 'jetkvm') + '/<device_id>/display/card/set and fleet ' + (mqttTopic.value.trim() || 'jetkvm') + '/display/card/set when remote actions are enabled'}>
               <div class="ds-inline ds-wrap">
                 <label class="mask-toggle"><input type="checkbox" disabled=${!canAdmin} checked=${mqttHa.value} onChange=${e => { mqttHa.value = e.currentTarget.checked }} /> HA Auto-Discovery</label>
-                <label class="mask-toggle"><input type="checkbox" disabled=${!canAdmin} checked=${mqttActions.value} onChange=${e => { mqttActions.value = e.currentTarget.checked }} /> Allow wake/jiggler actions</label>
+                <label class="mask-toggle"><input type="checkbox" disabled=${!canAdmin} checked=${mqttActions.value} onChange=${e => { mqttActions.value = e.currentTarget.checked }} /> Allow wake, jiggler & display cards</label>
                 <label class="mask-toggle"><input type="checkbox" disabled=${!canAdmin} checked=${mqttMacros.value} onChange=${e => { mqttMacros.value = e.currentTarget.checked }} /> Allow macro triggers</label>
               </div>
             <//>

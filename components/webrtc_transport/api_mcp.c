@@ -1211,18 +1211,38 @@ static void attach_view_rpc(tool_run_t *run, cJSON *root, const char *key,
 static bool tool_host_status(tool_run_t *run)
 {
     if (s_host_status == NULL) {
-        snprintf(run->result->text, sizeof(run->result->text),
-                 "OS Services host status (Service 7) is not wired in this build.");
-        return false;
+        return fail(run,
+                    "OS Services host status (Service 7) is not wired in this build.");
     }
-    char *json = s_host_status(0U);
+    uint32_t group_mask = 0U;
+    if (run->args != NULL) {
+        const cJSON *inc =
+            cJSON_GetObjectItemCaseSensitive(run->args, "include_top_procs");
+        if (inc != NULL) {
+            if (!cJSON_IsBool(inc)) {
+                return fail(run, "include_top_procs must be a boolean");
+            }
+            if (cJSON_IsTrue(inc)) {
+                group_mask = 0x7fU;
+            }
+        }
+    }
+    char *json = s_host_status(group_mask);
     if (json == NULL) {
-        snprintf(run->result->text, sizeof(run->result->text),
-                 "Target host status unavailable: OS Services Service 7 is not connected or did not answer.");
-        return false;
+        return fail(run,
+                    "Target host status unavailable: OS Services Service 7 is not connected or did not answer.");
     }
-    snprintf(run->result->text, sizeof(run->result->text), "%s", json);
+    const size_t len = strlen(json) + 1U;
+    char *out = cJSON_malloc(len);
+    if (out == NULL) {
+        heap_caps_free(json);
+        return fail(run, "the JetKVM has no memory free for this result");
+    }
+    memcpy(out, json, len);
     heap_caps_free(json);
+    run->result->long_text = out;
+    run->result->long_text_heap = out;
+    view_activity(run, "Read host status");
     return true;
 }
 
@@ -1446,6 +1466,11 @@ static const tool_t TOOLS[] = {
         .description = "Read live target-host telemetry (CPU, memory, disk, "
             "network, power, thermal state, session lock) directly over USB "
             "via OS Services (Service 7) without screenshots or shell access.",
+        .properties = {
+            { "include_top_procs", "boolean",
+              "Include top 3 processes by CPU/memory (basename only). Default: false.",
+              NULL, false },
+        },
     },
     {
         .name = "click", .role = JETKVM_API_ROLE_CONTROL, .input = true,

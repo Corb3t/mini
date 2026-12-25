@@ -89,6 +89,11 @@ static int64_t s_last_audit_flush_ms;
 static bool s_sd_hydrated;
 static StaticSemaphore_t s_audit_io_mutex_buf;
 static SemaphoreHandle_t s_audit_io_mutex;
+static StaticSemaphore_t s_display_card_cache_mutex_buf;
+static SemaphoreHandle_t s_display_card_cache_mutex;
+static char *s_last_display_card_json;
+static size_t s_last_display_card_len;
+static uint64_t s_last_display_card_at_ms;
 static TaskHandle_t s_audit_task;
 static bool s_audit_export_running;
 typedef struct {
@@ -97,6 +102,7 @@ typedef struct {
 } display_audit_dedup_t;
 static display_audit_dedup_t s_display_audit_dedup[4];
 static uint64_t s_last_display_accept_ms;
+static uint64_t s_external_display_card_until_ms;
 static uint64_t s_last_busy_activate_ms;
 static uint8_t s_last_busy_activate_layout = 0xFFU;
 static bool s_prev_state_valid;
@@ -2298,14 +2304,86 @@ static void populate_desk_card_from_json(const cJSON *root,
     }
 }
 
-esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
-                                                    size_t length)
+static bool json_has_trailing_nonspace(const char *end, const char *limit)
+{
+    if (end == NULL || limit == NULL || end > limit) {
+        return true;
+    }
+    while (end < limit) {
+        char c = *end++;
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint64_t external_display_card_hold_ms(uint16_t ttl_sec,
+                                              uint32_t age_sec)
+{
+    uint32_t rem_sec =
+        (uint32_t)ttl_sec > age_sec ? ((uint32_t)ttl_sec - age_sec) : 5U;
+    if (rem_sec < 5U) {
+        rem_sec = 5U;
+    }
+    if (rem_sec > 3600U) {
+        rem_sec = 3600U;
+    }
+    return (uint64_t)rem_sec * 1000ULL;
+}
+
+static void cache_accepted_display_card(const char *json, size_t len,
+                                        uint64_t now_ms, bool fallback_only)
+{
+    if (json == NULL || len == 0U || len > API_DISPLAY_CARD_BODY_MAX ||
+        s_display_card_cache_mutex == NULL) {
+        return;
+    }
+    if (xSemaphoreTake(s_display_card_cache_mutex, pdMS_TO_TICKS(50)) !=
+        pdTRUE) {
+        return;
+    }
+    if (fallback_only) {
+        bool ext_active = false;
+        portENTER_CRITICAL(&s_lock);
+        ext_active = s_external_display_card_until_ms > now_ms;
+        portEXIT_CRITICAL(&s_lock);
+        if (ext_active) {
+            (void)xSemaphoreGive(s_display_card_cache_mutex);
+            return;
+        }
+    }
+    if (s_last_display_card_json == NULL) {
+        s_last_display_card_json =
+            jetkvm_memory_policy_control_alloc(API_DISPLAY_CARD_BODY_MAX + 1U);
+    }
+    if (s_last_display_card_json != NULL) {
+        memcpy(s_last_display_card_json, json, len);
+        s_last_display_card_json[len] = '\0';
+        s_last_display_card_len = len;
+        s_last_display_card_at_ms = now_ms > 0U ? now_ms : 1U;
+    }
+    (void)xSemaphoreGive(s_display_card_cache_mutex);
+}
+
+static esp_err_t ingest_display_card_json_internal(const char *json,
+                                                   size_t length,
+                                                   bool fallback_only)
 {
     if (json == NULL || length == 0U || length > API_DISPLAY_CARD_BODY_MAX ||
         json_has_embedded_nul(json, length)) {
         return ESP_ERR_INVALID_ARG;
     }
     uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000LL);
+    if (fallback_only) {
+        bool ext_active = false;
+        portENTER_CRITICAL(&s_lock);
+        ext_active = s_external_display_card_until_ms > now_ms;
+        portEXIT_CRITICAL(&s_lock);
+        if (ext_active) {
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
     bool viewer_streaming = false;
     bool kvm_busy = webrtc_activity_is_kvm_busy(now_ms, &viewer_streaming);
     if (kvm_busy) {
@@ -2324,8 +2402,10 @@ esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
         }
     }
 
-    cJSON *root = cJSON_ParseWithLength(json, length);
-    if (!cJSON_IsObject(root)) {
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(json, length, &parse_end, false);
+    if (!cJSON_IsObject(root) ||
+        json_has_trailing_nonspace(parse_end, json + length)) {
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
@@ -2359,19 +2439,156 @@ esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
         populate_mac_telemetry_from_json(root, mac_layout, false, false, false,
                                          &work->u.mt);
         cJSON_Delete(root);
+        bool preempted = false;
         portENTER_CRITICAL(&s_lock);
-        s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        preempted = fallback_only && s_external_display_card_until_ms > now_ms;
+        if (!preempted) {
+            s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+            if (!fallback_only) {
+                s_external_display_card_until_ms =
+                    now_ms + external_display_card_hold_ms(work->u.mt.ttl_sec,
+                                                           work->u.mt.age_sec);
+            }
+        }
         portEXIT_CRITICAL(&s_lock);
+        if (preempted) {
+            jetkvm_memory_policy_control_free(work);
+            return ESP_ERR_INVALID_STATE;
+        }
         jetkvm_screen_set_mac_telemetry(&work->u.mt);
+        cache_accepted_display_card(json, length, now_ms, fallback_only);
     } else {
         populate_desk_card_from_json(root, false, false, false, &work->u.card);
         cJSON_Delete(root);
+        bool preempted = false;
         portENTER_CRITICAL(&s_lock);
-        s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        preempted = fallback_only && s_external_display_card_until_ms > now_ms;
+        if (!preempted) {
+            s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+            if (!fallback_only) {
+                s_external_display_card_until_ms =
+                    now_ms + external_display_card_hold_ms(work->u.card.ttl_sec,
+                                                           work->u.card.age_sec);
+            }
+        }
         portEXIT_CRITICAL(&s_lock);
+        if (preempted) {
+            jetkvm_memory_policy_control_free(work);
+            return ESP_ERR_INVALID_STATE;
+        }
         jetkvm_screen_set_desk_card(&work->u.card);
+        cache_accepted_display_card(json, length, now_ms, fallback_only);
     }
     jetkvm_memory_policy_control_free(work);
+    return ESP_OK;
+}
+
+esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
+                                                    size_t length)
+{
+    return ingest_display_card_json_internal(json, length, false);
+}
+
+esp_err_t webrtc_transport_ingest_fallback_display_card_json(const char *json,
+                                                             size_t length)
+{
+    return ingest_display_card_json_internal(json, length, true);
+}
+
+static esp_err_t api_display_card_get_handler(httpd_req_t *req)
+{
+    if (jetkvm_access_check_host(req) != ESP_OK) {
+        return jetkvm_access_rejection_result(req);
+    }
+    int64_t start_us = esp_timer_get_time();
+    char authorization[160] = "Bearer -";
+    size_t length = httpd_req_get_hdr_value_len(req, "Authorization");
+    if (length == 0U) {
+        authorization[0] = '\0';
+    } else if (length < sizeof(authorization)) {
+        (void)httpd_req_get_hdr_value_str(req, "Authorization", authorization,
+                                          sizeof(authorization));
+    }
+    int sockfd = httpd_req_to_sockfd(req);
+    bool ts = jetkvm_access_socket_through_vpn(sockfd);
+    jetkvm_api_identity_t identity;
+    jetkvm_api_error_t error;
+    if (!jetkvm_api_authenticate(authorization, &identity, &error)) {
+        char peer[48] = { 0 };
+        peer_ip_fast(sockfd, peer, sizeof(peer));
+        webrtc_activity_record_auth_denied(
+            (uint64_t)(start_us / 1000LL), (int64_t)time(NULL), "api",
+            (uint16_t)error.status, ts ? "tailscale" : "lan", peer, NULL, NULL,
+            NULL,
+            error.status == 401 ? "Invalid or missing API token" :
+                                  "API access denied");
+        api_wake_audit_flusher(false);
+        api_send_error(req, NULL, &error, NULL);
+        return ESP_OK;
+    }
+    if (identity.role < JETKVM_API_ROLE_VIEW) {
+        const jetkvm_api_error_t denied = make_error(
+            403, JETKVM_API_ERROR_FORBIDDEN,
+            "View token required to read the local display card.");
+        api_send_error(req, NULL, &denied, NULL);
+        return ESP_OK;
+    }
+
+    static const char k_unavailable[] = "{\"available\":false}";
+    if (s_display_card_cache_mutex == NULL ||
+        xSemaphoreTake(s_display_card_cache_mutex, pdMS_TO_TICKS(50)) !=
+            pdTRUE) {
+        api_set_json_headers(req, 200);
+        (void)httpd_resp_send(req, k_unavailable,
+                              (ssize_t)(sizeof(k_unavailable) - 1U));
+        webrtc_activity_add_api_tx(sizeof(k_unavailable) - 1U);
+        return ESP_OK;
+    }
+    if (s_last_display_card_json == NULL || s_last_display_card_len == 0U) {
+        (void)xSemaphoreGive(s_display_card_cache_mutex);
+        api_set_json_headers(req, 200);
+        (void)httpd_resp_send(req, k_unavailable,
+                              (ssize_t)(sizeof(k_unavailable) - 1U));
+        webrtc_activity_add_api_tx(sizeof(k_unavailable) - 1U);
+        return ESP_OK;
+    }
+
+    uint64_t now_ms = (uint64_t)(start_us / 1000LL);
+    uint64_t elapsed_sec = now_ms >= s_last_display_card_at_ms ?
+                               (now_ms - s_last_display_card_at_ms) / 1000ULL :
+                               0ULL;
+    size_t card_len = s_last_display_card_len;
+    char *resp_buf = jetkvm_memory_policy_control_alloc(card_len + 96U);
+    if (resp_buf == NULL) {
+        (void)xSemaphoreGive(s_display_card_cache_mutex);
+        const jetkvm_api_error_t oom = make_error(
+            503, -32603,
+            "The JetKVM has no memory free for this call. Try again.");
+        api_send_error(req, NULL, &oom, NULL);
+        return ESP_OK;
+    }
+    int prefix_len = snprintf(
+        resp_buf, 96U, "{\"available\":true,\"elapsed_sec\":%" PRIu64 ",\"card\":",
+        elapsed_sec);
+    if (prefix_len <= 0 || (size_t)prefix_len >= 95U) {
+        (void)xSemaphoreGive(s_display_card_cache_mutex);
+        jetkvm_memory_policy_control_free(resp_buf);
+        api_set_json_headers(req, 200);
+        (void)httpd_resp_send(req, k_unavailable,
+                              (ssize_t)(sizeof(k_unavailable) - 1U));
+        webrtc_activity_add_api_tx(sizeof(k_unavailable) - 1U);
+        return ESP_OK;
+    }
+    memcpy(resp_buf + prefix_len, s_last_display_card_json, card_len);
+    resp_buf[(size_t)prefix_len + card_len] = '}';
+    size_t total_len = (size_t)prefix_len + card_len + 1U;
+    resp_buf[total_len] = '\0';
+    (void)xSemaphoreGive(s_display_card_cache_mutex);
+
+    api_set_json_headers(req, 200);
+    (void)httpd_resp_send(req, resp_buf, (ssize_t)total_len);
+    webrtc_activity_add_api_tx(total_len);
+    jetkvm_memory_policy_control_free(resp_buf);
     return ESP_OK;
 }
 
@@ -2544,8 +2761,11 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    cJSON *root = cJSON_ParseWithLength(work->body, received);
-    if (!cJSON_IsObject(root)) {
+    const char *parse_end = NULL;
+    cJSON *root =
+        cJSON_ParseWithLengthOpts(work->body, received, &parse_end, false);
+    if (!cJSON_IsObject(root) ||
+        json_has_trailing_nonspace(parse_end, work->body + received)) {
         cJSON_Delete(root);
         jetkvm_memory_policy_control_free(work);
         const jetkvm_api_error_t err = make_error(
@@ -2625,12 +2845,15 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_Delete(root);
         portENTER_CRITICAL(&s_lock);
         s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        s_external_display_card_until_ms =
+            now_ms + external_display_card_hold_ms(mt->ttl_sec, mt->age_sec);
         if (kvm_busy && activate) {
             s_last_busy_activate_ms = s_last_display_accept_ms;
             s_last_busy_activate_layout = mac_layout;
         }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_mac_telemetry(mt);
+        cache_accepted_display_card(work->body, received, now_ms, false);
         jetkvm_screen_deck_snapshot_t deck_snap;
         jetkvm_screen_deck_get_snapshot(&deck_snap);
         uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
@@ -2700,12 +2923,15 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     cJSON_Delete(root);
     portENTER_CRITICAL(&s_lock);
     s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+    s_external_display_card_until_ms =
+        now_ms + external_display_card_hold_ms(card->ttl_sec, card->age_sec);
     if (kvm_busy && activate) {
         s_last_busy_activate_ms = s_last_display_accept_ms;
         s_last_busy_activate_layout = 0U;
     }
     portEXIT_CRITICAL(&s_lock);
     jetkvm_screen_set_desk_card(card);
+    cache_accepted_display_card(work->body, received, now_ms, false);
     jetkvm_screen_deck_snapshot_t deck_snap;
     jetkvm_screen_deck_get_snapshot(&deck_snap);
     uint8_t active_v = deck_snap.active_view < JETKVM_DECK_VIEW_COUNT ?
@@ -3292,6 +3518,10 @@ esp_err_t api_server_register(httpd_handle_t server)
     if (!s_audit_io_mutex) {
         s_audit_io_mutex = xSemaphoreCreateMutexStatic(&s_audit_io_mutex_buf);
     }
+    if (!s_display_card_cache_mutex) {
+        s_display_card_cache_mutex =
+            xSemaphoreCreateMutexStatic(&s_display_card_cache_mutex_buf);
+    }
     if (!s_audit_task && s_audit_io_mutex != NULL) {
         (void)xTaskCreatePinnedToCoreWithCaps(
             audit_sd_task, "jk_audit_sd", API_AUDIT_BG_STACK, NULL, 1,
@@ -3309,6 +3539,8 @@ esp_err_t api_server_register(httpd_handle_t server)
           .handler = api_audit_export_handler, .user_ctx = NULL },
         { .uri = "/api/display/card", .method = HTTP_POST,
           .handler = api_display_card_handler, .user_ctx = NULL },
+        { .uri = "/api/display/card", .method = HTTP_GET,
+          .handler = api_display_card_get_handler, .user_ctx = NULL },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
         err = httpd_register_uri_handler(server, &routes[i]);

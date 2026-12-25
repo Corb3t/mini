@@ -14,6 +14,7 @@ def between(start, end):
 helpers = between("static void copy_utf8_str(", "static void copy_json_str(")
 nul_check = between("static bool json_has_embedded_nul(", "static uint32_t parse_hex_color_u32(")
 act_mode = between("static int json_top_level_activate_mode(", "static bool drain_request_body_bounded(")
+card_cache = between("static bool json_has_trailing_nonspace(", "static esp_err_t ingest_display_card_json_internal(")
 sd_flush = between("static void api_flush_audit_locked(", "static void audit_sd_task(")
 
 harness = r'''
@@ -31,12 +32,22 @@ typedef int esp_err_t;
 #define ESP_ERR_NOT_FOUND -2
 #define pdTRUE 1
 #define pdMS_TO_TICKS(ms) (ms)
+#define API_DISPLAY_CARD_BODY_MAX 8192U
 #define JETKVM_AUDIT_OFFSET_TAIL UINT64_MAX
 
 static bool s_sd_hydrated;
 static int64_t s_last_audit_flush_ms;
 static int s_audit_io_mutex_obj;
 static int *s_audit_io_mutex = &s_audit_io_mutex_obj;
+static int s_display_card_cache_mutex_obj;
+static int *s_display_card_cache_mutex = &s_display_card_cache_mutex_obj;
+static int s_lock;
+#define portENTER_CRITICAL(l) ((void)(l))
+#define portEXIT_CRITICAL(l) ((void)(l))
+static uint64_t s_external_display_card_until_ms;
+static char *s_last_display_card_json;
+static size_t s_last_display_card_len;
+static uint64_t s_last_display_card_at_ms;
 
 static bool mock_card_avail = true;
 static const char *mock_tail = "";
@@ -129,7 +140,7 @@ static esp_err_t jetkvm_virtual_media_append_audit(
 }
 
 static void api_try_hydrate_from_sd_locked(void);
-''' + helpers + "\n" + nul_check + "\n" + act_mode + "\n" + sd_flush + r'''
+''' + helpers + "\n" + nul_check + "\n" + act_mode + "\n" + card_cache + "\n" + sd_flush + r'''
 
 int main(void)
 {
@@ -170,6 +181,33 @@ int main(void)
     assert(s_sd_hydrated);
     assert(mock_hydrate_calls == 1);
     assert(mock_consume_calls == 2);
+
+    assert(external_display_card_hold_ms(45, 5) == 40000ULL);
+    assert(external_display_card_hold_ms(10, 25) == 5000ULL);
+    assert(external_display_card_hold_ms(3600, 0) == 3600000ULL);
+
+    const char *ws = "  \t\r\n";
+    assert(!json_has_trailing_nonspace(ws, ws + strlen(ws)));
+    const char *inj = "},\"injected\":true";
+    assert(json_has_trailing_nonspace(inj, inj + strlen(inj)));
+
+    cache_accepted_display_card(NULL, 5, 1000ULL, false);
+    assert(s_last_display_card_len == 0U);
+    cache_accepted_display_card(clean, 0, 1000ULL, false);
+    assert(s_last_display_card_len == 0U);
+    cache_accepted_display_card(clean, strlen(clean), 1234ULL, false);
+    assert(s_last_display_card_json != NULL);
+    assert(s_last_display_card_len == strlen(clean));
+    assert(strcmp(s_last_display_card_json, clean) == 0);
+    assert(s_last_display_card_at_ms == 1234ULL);
+    s_external_display_card_until_ms = 5000ULL;
+    cache_accepted_display_card("{\"layout\":\"pulse\"}", 18, 2000ULL, true);
+    assert(strcmp(s_last_display_card_json, clean) == 0);
+    cache_accepted_display_card("ignored", API_DISPLAY_CARD_BODY_MAX + 1U, 2000ULL, false);
+    assert(s_last_display_card_len == strlen(clean));
+    assert(strcmp(s_last_display_card_json, clean) == 0);
+    free(s_last_display_card_json);
+    s_last_display_card_json = NULL;
 
     puts("Display card helpers & SD hot-swap flush tests: PASS");
     return 0;

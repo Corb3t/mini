@@ -67,6 +67,7 @@ _OWN_READ_METHODS = {
     "getDisplayRotation", "getBacklightSettings", "getUsbDebuggingState",
     "getLocalAccess", "getTailscaleOnlyAccess", "getDeviceCapabilities", "getForce1080p60Capture", "getOsServicesSettings",
     "listStorageFiles", "getStorageMount", "screenshot", "display_card",
+    "host_status", "Read host status",
 }
 
 
@@ -755,6 +756,61 @@ def sanitize_rpc_value(method: str, value: object) -> object:
     return value
 
 
+def _parse_device_display_card(root: object, fallback_title: str) -> dict | None:
+    if not isinstance(root, dict):
+        return None
+    if root.get("available") is False:
+        return None
+    elapsed_sec = max(0, int(root.get("elapsed_sec") or root.get("elapsedSec") or 0))
+    card = root.get("card") if isinstance(root.get("card"), dict) else (root if "available" not in root else None)
+    if not isinstance(card, dict):
+        return None
+    raw_layout = str(card.get("layout") or "").strip()
+    layout = raw_layout if (raw_layout and raw_layout != "none") else None
+    mac_layouts = ("pulse", "twin_dials", "channels", "traffic", "agent_watch", "mosaic")
+    bambu_layouts = ("bambu_build_plate", "bambu_time_dial", "bambu_thermals", "bambu_spool_rack", "bambu_layer_stack", "bambu_job_ticket")
+    unraid_layouts = ("unraid_array_bay", "unraid_container_wall", "unraid_airwaves", "unraid_load_rings", "unraid_topology", "unraid_strip_chart")
+    is_mac = layout in mac_layouts
+    is_bambu = layout in bambu_layouts
+    is_unraid = layout in unraid_layouts
+    is_homelab = is_bambu or is_unraid
+    ttl_raw = int(card.get("ttl_sec") or card.get("ttlSec") or 0)
+    age_raw = int(card.get("age_sec") or card.get("ageSec") or 0)
+    ttl_sec = ttl_raw if ttl_raw > 0 else (900 if is_unraid else 45)
+    age_sec = max(0, age_raw + elapsed_sec)
+    title = str(card.get("title") or "").strip() or (fallback_title or layout or "Display Card")
+    tag = str(card.get("tag") or "").strip() or "LIVE"
+    tel = card.get("telemetry") if isinstance(card.get("telemetry"), dict) else None
+    raw_val = str(card.get("value") or "").strip()
+    if raw_val:
+        value = raw_val
+    elif tel is not None and not is_homelab and not tel.get("missing") and isinstance(tel.get("cpu"), (int, float)):
+        value = f"{int(round(float(tel['cpu'])))}% CPU"
+    else:
+        value = "--"
+    tone = max(1, min(5, int(card.get("tone") or 1)))
+    bars = [int(x) for x in (card.get("bars") or []) if isinstance(x, (int, float))]
+    rows = [r for r in (card.get("rows") or []) if isinstance(r, list) and len(r) >= 2]
+    mode = "macface" if is_mac else ("bambuface" if is_bambu else ("unraidface" if is_unraid else "deskhub"))
+    out: dict[str, object] = {
+        "title": title,
+        "tag": tag,
+        "value": value,
+        "tone": tone,
+        "bars": bars,
+        "rows": rows,
+        "ttlSec": ttl_sec,
+        "ageSec": age_sec,
+        "mode": mode,
+        "faceId": layout,
+    }
+    if layout:
+        out["layout"] = layout
+    if tel is not None:
+        out["telemetry"] = tel
+    return out
+
+
 class JetKVMDeviceSession:
     """Serializes all HTTP/RPC/MCP calls per Mini to respect ESP32-P4 httpd queue depth 2."""
 
@@ -790,6 +846,15 @@ class JetKVMDeviceSession:
         self._wol_devices: list[dict] = []
         self._os_video_enabled_setting = False
         self._os_capture_display: str | None = None
+        self._device_desk_card: dict | None = None
+        self._host_cpu_pct: float | None = None
+        self._host_mem_pct: int | None = None
+        self._host_load_1m: float | None = None
+        self._host_thermal_state: int | None = None
+        self._host_on_ac: bool | None = None
+        self._host_battery_pct: int | None = None
+        self._host_session_locked: bool | None = None
+        self._host_sensitive_context: bool | None = None
         self._media: list[dict] = []
         self._uptime_seconds: int | None = None
         self._reset_reason: str | None = None
@@ -812,6 +877,8 @@ class JetKVMDeviceSession:
         self._supports_activity_state: bool | None = None
         self._supports_tailscale_only_rpc: bool | None = None
         self._last_meta_refresh = 0.0
+        self._last_display_card_refresh = 0.0
+        self._last_host_status_refresh = 0.0
         self._widget_busy_until = 0.0
         self._last_no_signal_wake_at = 0.0
 
@@ -820,6 +887,8 @@ class JetKVMDeviceSession:
             self._token_digest = None
             self._role = None
             self._last_meta_refresh = 0.0
+            self._last_display_card_refresh = 0.0
+            self._last_host_status_refresh = 0.0
             self._last_no_signal_wake_at = 0.0
 
     def _reset_cache_unlocked(self, digest: str) -> None:
@@ -851,6 +920,17 @@ class JetKVMDeviceSession:
         self._wol_devices = []
         self._os_video_enabled_setting = False
         self._os_capture_display = None
+        self._device_desk_card = None
+        self._host_cpu_pct = None
+        self._host_mem_pct = None
+        self._host_load_1m = None
+        self._host_thermal_state = None
+        self._host_on_ac = None
+        self._host_battery_pct = None
+        self._host_session_locked = None
+        self._host_sensitive_context = None
+        self._last_display_card_refresh = 0.0
+        self._last_host_status_refresh = 0.0
         self._media = []
         self._uptime_seconds = None
         self._reset_reason = None
@@ -1092,6 +1172,7 @@ class JetKVMDeviceSession:
                 "guestClipboardReady": False,
                 "guestTerminalReady": False,
                 "osServicesConnected": False,
+                "osServicesStatusReady": False,
                 "osServicesVersion": None,
                 "osServicesVideoActive": False,
                 "osServicesAvailableDisplays": [],
@@ -1246,6 +1327,7 @@ class JetKVMDeviceSession:
                 os_obj = vid_val.get("osServices")
                 if isinstance(os_obj, dict):
                     snap["osServicesConnected"] = bool(os_obj.get("connected", False))
+                    snap["osServicesStatusReady"] = bool(os_obj.get("status", False))
                     snap["osServicesVideoActive"] = bool(os_obj.get("video", False))
                     sender = os_obj.get("sender")
                     if isinstance(sender, dict):
@@ -1380,7 +1462,103 @@ class JetKVMDeviceSession:
                 self._media = self._fetch_storage_media_unlocked(token)
                 self._last_meta_refresh = now
 
+            if force_metadata or (now - self._last_display_card_refresh) > 12.0:
+                card = self._fetch_display_card_unlocked(token)
+                if card is not None:
+                    self._device_desk_card = card
+                self._last_display_card_refresh = now
+
+            if snap.get("osServicesStatusReady"):
+                if force_metadata or (now - self._last_host_status_refresh) > 30.0:
+                    self._fetch_host_status_unlocked(token)
+                    self._last_host_status_refresh = now
+            else:
+                self._host_cpu_pct = None
+                self._host_mem_pct = None
+                self._host_load_1m = None
+                self._host_thermal_state = None
+                self._host_on_ac = None
+                self._host_battery_pct = None
+                self._host_session_locked = None
+                self._host_sensitive_context = None
+
             return self._attach_cached_unlocked(snap)
+
+    def _fetch_display_card_unlocked(self, token: str) -> dict | None:
+        status, _, raw, _ = self._http_request("GET", "/api/display/card", token, None, timeout=4.0)
+        if status != 200 or not raw:
+            return None
+        try:
+            body = json.loads(raw.decode("utf-8", errors="replace"))
+        except Exception:
+            return None
+        if not isinstance(body, dict):
+            return None
+        return _parse_device_display_card(body, self.host)
+
+    def _fetch_host_status_unlocked(self, token: str) -> None:
+        status, _, raw, _ = self._http_request(
+            "POST",
+            "/api/mcp",
+            token,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "host_status", "arguments": {}},
+            },
+            timeout=6.0,
+        )
+        if status != 200 or not raw:
+            return
+        try:
+            body = json.loads(raw.decode("utf-8", errors="replace"))
+        except Exception:
+            return
+        if not isinstance(body, dict):
+            return
+        res = body.get("result")
+        if not isinstance(res, dict):
+            return
+        content = res.get("content")
+        if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+            return
+        text = content[0].get("text")
+        if not isinstance(text, str):
+            return
+        try:
+            inner = json.loads(text)
+        except Exception:
+            return
+        if not isinstance(inner, dict):
+            return
+        snap_obj = inner.get("snapshot") if isinstance(inner.get("snapshot"), dict) else inner
+        cpu = snap_obj.get("cpuPct")
+        if isinstance(cpu, (int, float)):
+            self._host_cpu_pct = float(cpu)
+        used = snap_obj.get("memUsedBytes")
+        total = snap_obj.get("memTotalBytes")
+        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            self._host_mem_pct = max(0, min(100, int(round(float(used) / float(total) * 100.0))))
+        load1 = snap_obj.get("load1m")
+        self._host_load_1m = float(load1) if isinstance(load1, (int, float)) else None
+        thermal = snap_obj.get("thermal")
+        if isinstance(thermal, dict) and isinstance(thermal.get("state"), (int, float)):
+            self._host_thermal_state = int(thermal["state"])
+        else:
+            self._host_thermal_state = None
+        power = snap_obj.get("power")
+        if isinstance(power, dict):
+            self._host_on_ac = power.get("onAc") if isinstance(power.get("onAc"), bool) else None
+            bp = power.get("batteryPct")
+            self._host_battery_pct = int(bp) if isinstance(bp, (int, float)) else None
+        else:
+            self._host_on_ac = None
+            self._host_battery_pct = None
+        sl = snap_obj.get("sessionLocked")
+        self._host_session_locked = sl if isinstance(sl, bool) else None
+        sc = snap_obj.get("sensitiveContext")
+        self._host_sensitive_context = sc if isinstance(sc, bool) else None
 
     def _attach_cached_unlocked(self, snap: dict) -> dict:
         snap["tokenRole"] = self._role
@@ -1410,6 +1588,15 @@ class JetKVMDeviceSession:
         snap["wolDevices"] = list(self._wol_devices)
         snap["osServicesVideoEnabledSetting"] = self._os_video_enabled_setting
         snap["osServicesCaptureDisplay"] = self._os_capture_display
+        snap["deskCard"] = dict(self._device_desk_card) if isinstance(self._device_desk_card, dict) else None
+        snap["hostCpuPct"] = self._host_cpu_pct
+        snap["hostMemPct"] = self._host_mem_pct
+        snap["hostLoad1m"] = self._host_load_1m
+        snap["hostThermalState"] = self._host_thermal_state
+        snap["hostOnAc"] = self._host_on_ac
+        snap["hostBatteryPct"] = self._host_battery_pct
+        snap["hostSessionLocked"] = self._host_session_locked
+        snap["hostSensitiveContext"] = self._host_sensitive_context
         snap["media"] = list(self._media)
         snap["uptimeSeconds"] = self._uptime_seconds
         snap["resetReason"] = self._reset_reason
@@ -2418,6 +2605,25 @@ class LiveFleetHub:
         rx_bps = int(snap.get("netRxBps") if snap.get("netRxBps") is not None else (dev.get("netRxBps") or 0))
         field = parts[1] if len(parts) >= 2 else pid
         dev_name = str(dev.get("name") or "JetKVM Mini")
+        if parts[0] == "host":
+            if field == "cpu":
+                cpu = snap.get("hostCpuPct") if snap.get("hostCpuPct") is not None else dev.get("hostCpuPct")
+                val = f"{int(round(float(cpu)))}%" if isinstance(cpu, (int, float)) else "--"
+                return {"label": "Host CPU", "value": val, "tone": 4 if (isinstance(cpu, (int, float)) and cpu >= 85) else 1, "bars": rtt_bars, "sourceTitle": dev_name}
+            if field == "ram":
+                ram = snap.get("hostMemPct") if snap.get("hostMemPct") is not None else dev.get("hostMemPct")
+                val = f"{int(ram)}%" if isinstance(ram, (int, float)) else "--"
+                return {"label": "Host RAM", "value": val, "tone": 4 if (isinstance(ram, (int, float)) and ram >= 90) else 1, "bars": rtt_bars, "sourceTitle": dev_name}
+            if field == "load":
+                load1 = snap.get("hostLoad1m") if snap.get("hostLoad1m") is not None else dev.get("hostLoad1m")
+                val = f"{float(load1):.1f}" if isinstance(load1, (int, float)) else "--"
+                return {"label": "Load 1m", "value": val, "tone": 2, "bars": rtt_bars, "sourceTitle": dev_name}
+            if field == "lock":
+                sens = snap.get("hostSensitiveContext") if "hostSensitiveContext" in snap else dev.get("hostSensitiveContext")
+                locked = snap.get("hostSessionLocked") if "hostSessionLocked" in snap else dev.get("hostSessionLocked")
+                val = "Secure input" if sens is True else ("Locked" if locked is True else ("Unlocked" if locked is False else "--"))
+                return {"label": "Session", "value": val, "tone": 4 if (sens is True or locked is True) else 1, "bars": [], "sourceTitle": dev_name}
+            return None
         if field == "res":
             res = str(snap.get("resolutionLabel") or dev.get("resolutionLabel") or "").strip() or "No HDMI"
             return {"label": "Video", "value": res, "tone": 2 if res not in ("No HDMI", "—") else 4, "bars": rtt_bars, "sourceTitle": dev_name}
@@ -2913,6 +3119,7 @@ class LiveFleetHub:
                         and (now_mono - last_push) < 10.0
                     )
                     can_push = (not kvm_actively_busy) if needs_activate else (not kvm_busy_snap)
+                    device_ingested_card = dict(snap["deskCard"]) if isinstance(snap.get("deskCard"), dict) else None
                     candidate_card: dict | None = None
                     queued_this_tick = False
                     if wmode in ("composite", "ondevice") and recipe:
@@ -2956,7 +3163,7 @@ class LiveFleetHub:
                             ov_mut = dict(self.overrides.get(did) or {})
                             ov_mut["widgetFaceId"] = layout_id
                             self.overrides[did] = ov_mut
-                        base_card = dict(self.desk_hub_cards.get(f"mac_{layout_id}") or self.desk_hub_cards.get("mac_pulse") or custom or {})
+                        base_card = dict(self.desk_hub_cards.get(f"mac_{layout_id}") or self.desk_hub_cards.get("mac_pulse") or device_ingested_card or custom or {})
                         if base_card:
                             base_card["layout"] = layout_id
                             base_card["mode"] = "macface"
@@ -2979,7 +3186,7 @@ class LiveFleetHub:
                             ov_mut = dict(self.overrides.get(did) or {})
                             ov_mut["widgetFaceId"] = layout_id
                             self.overrides[did] = ov_mut
-                        base_card = dict(self.desk_hub_cards.get(layout_id) or self.desk_hub_cards.get(valid_set[0]) or custom or {})
+                        base_card = dict(self.desk_hub_cards.get(layout_id) or self.desk_hub_cards.get(valid_set[0]) or device_ingested_card or custom or {})
                         if base_card:
                             base_card["layout"] = layout_id
                             base_card["mode"] = wmode
@@ -2995,6 +3202,8 @@ class LiveFleetHub:
                             if wface == "auto"
                             else (dict(self.desk_hub_cards[wface]) if wface in self.desk_hub_cards else self._active_desk_hub_card(dev))
                         )
+                        if not base_card and device_ingested_card:
+                            base_card = dict(device_ingested_card)
                         if not base_card and custom:
                             base_card = dict(custom)
                         if base_card:
@@ -3009,7 +3218,7 @@ class LiveFleetHub:
                                 snap["deskCard"] = base_card
                         self.poll_snapshots[did] = snap
                     else:
-                        auto_card = self._active_desk_hub_card(dev)
+                        auto_card = self._active_desk_hub_card(dev) or device_ingested_card
                         if auto_card:
                             candidate_card = auto_card
                             if not needs_activate:
@@ -3301,6 +3510,7 @@ class LiveFleetHub:
             "usbState": snap.get("usbState"),
             "firmware": snap.get("firmware"),
             "osServicesConnected": bool(snap.get("osServicesConnected", False)),
+            "osServicesStatusReady": bool(snap.get("osServicesStatusReady", False)),
             "osServicesVersion": snap.get("osServicesVersion"),
             "osServicesVideoActive": bool(snap.get("osServicesVideoActive", False)),
             "osServicesVideoEnabledSetting": bool(snap.get("osServicesVideoEnabledSetting", False)),
@@ -3308,6 +3518,14 @@ class LiveFleetHub:
             "osServicesAvailableDisplays": snap.get("osServicesAvailableDisplays") or [],
             "guestClipboardReady": bool(snap.get("guestClipboardReady", False)),
             "guestTerminalReady": bool(snap.get("guestTerminalReady", False)),
+            "hostCpuPct": snap.get("hostCpuPct"),
+            "hostMemPct": snap.get("hostMemPct"),
+            "hostLoad1m": snap.get("hostLoad1m"),
+            "hostThermalState": snap.get("hostThermalState"),
+            "hostOnAc": snap.get("hostOnAc"),
+            "hostBatteryPct": snap.get("hostBatteryPct"),
+            "hostSessionLocked": snap.get("hostSessionLocked"),
+            "hostSensitiveContext": snap.get("hostSensitiveContext"),
             "tokenConfigured": has_token,
             "tokenSource": token_source,
             "tokenRole": snap.get("tokenRole"),
@@ -4469,6 +4687,26 @@ def run_self_test() -> None:
                 self.wfile.write(b'{"error":{"code":-32001,"message":"Invalid token"}}')
                 return
             mock_calls.append(self.path)
+            if self.path == "/api/display/card":
+                raw = json.dumps(
+                    {
+                        "available": True,
+                        "elapsed_sec": 6,
+                        "card": {
+                            "layout": "pulse",
+                            "activate": False,
+                            "ttl_sec": 45,
+                            "age_sec": 0,
+                            "telemetry": {"cpu": 22.5, "ram": 58.0, "down": 3.1, "up": 0.9, "agents": 0, "calls": 0},
+                        },
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(fake_jpeg)))
@@ -4560,7 +4798,24 @@ def run_self_test() -> None:
                         assert tool_args.get("direction") in ("up", "down", "left", "right"), f"invalid scroll direction: {tool_args}"
                         assert 1 <= int(tool_args.get("amount", 0)) <= 30, f"invalid scroll amount: {tool_args}"
                         assert "dx" not in tool_args and "dy" not in tool_args, f"legacy scroll key leaked: {tool_args}"
-                    res = {"result": {"isError": False, "content": [{"type": "text", "text": f"ran {tool_name}"}]}}
+                    if tool_name == "host_status":
+                        hs_text = json.dumps(
+                            {
+                                "snapshot": {
+                                    "cpuPct": 22.5,
+                                    "memUsedBytes": 6200000000,
+                                    "memTotalBytes": 16000000000,
+                                    "load1m": 1.4,
+                                    "thermal": {"state": 0},
+                                    "power": {"onAc": True},
+                                    "sessionLocked": False,
+                                    "sensitiveContext": False,
+                                }
+                            }
+                        )
+                        res = {"result": {"isError": False, "content": [{"type": "text", "text": hs_text}]}}
+                    else:
+                        res = {"result": {"isError": False, "content": [{"type": "text", "text": f"ran {tool_name}"}]}}
             else:
                 rpc_table = {
                     "getVideoState": {
@@ -4571,7 +4826,7 @@ def run_self_test() -> None:
                         "fps": 30,
                         "guestTerminal": True,
                         "guestClipboard": {"os": "macos", "read": True, "write": True},
-                        "osServices": {"connected": True, "video": False, "sender": {"version": "0.5.25", "displays": ["1", "3"]}},
+                        "osServices": {"connected": True, "status": True, "video": False, "sender": {"version": "0.5.25", "displays": ["1", "3"]}},
                     },
                     "getUSBState": "configured",
                     "getDeviceHealth": {"uptimeSeconds": 90061, "resetReason": "power_on", "wifiRssi": -51},
@@ -4863,6 +5118,35 @@ def run_self_test() -> None:
             assert save_snippet_obj["fleet"]["devices"][0]["liveAgents"] == [], "internal daemon agent leaked into liveAgents"
             assert save_snippet_obj["fleet"]["devices"][0]["viewerConnected"] is True
             assert save_snippet_obj["fleet"]["devices"][0]["activityFresh"] is True
+            assert save_snippet_obj["fleet"]["devices"][0]["osServicesStatusReady"] is True
+            assert save_snippet_obj["fleet"]["devices"][0]["hostCpuPct"] == 22.5
+            assert save_snippet_obj["fleet"]["devices"][0]["hostMemPct"] == 39
+            assert "/api/display/card" in mock_calls
+            parsed_dc = _parse_device_display_card(
+                {
+                    "available": True,
+                    "elapsed_sec": 6,
+                    "card": {"layout": "pulse", "ttl_sec": 45, "age_sec": 0, "telemetry": {"cpu": 22.5, "ram": 58.0}},
+                },
+                "Mac mini",
+            )
+            assert parsed_dc is not None and parsed_dc["layout"] == "pulse" and parsed_dc["ageSec"] == 6 and parsed_dc["mode"] == "macface"
+            host_recipe = hub._evaluate_widget_recipe(
+                {
+                    "preset": "composite:custom",
+                    "title": "Host Svc 7",
+                    "tone": 0,
+                    "primaryPoint": "host:cpu",
+                    "sparkSource": "kvm:rtt",
+                    "rows": [{"point": "host:ram", "label": ""}, {"point": "host:load", "label": ""}, {"point": "host:lock", "label": ""}],
+                },
+                save_snippet_obj["fleet"]["devices"][0],
+                {},
+                "composite",
+                "composite",
+            )
+            assert host_recipe["value"] == "22%"
+            assert host_recipe["rows"] == [["Host RAM", "39%"], ["Load 1m", "1.4"], ["Session", "Unlocked"]]
             assert save_snippet_obj["fleet"]["devices"][0]["viewerSource"] == "tailscale"
             assert save_snippet_obj["fleet"]["devices"][0]["viewerPeer"] == "100.64.0.1"
             assert save_snippet_obj["fleet"]["devices"][0]["viewerConnectedMs"] == 12000
