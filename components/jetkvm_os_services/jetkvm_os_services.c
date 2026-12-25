@@ -1502,7 +1502,8 @@ static void ingest_host_status_to_display(const char *json, size_t length)
             card[pos++] = '}';
             card[pos++] = '}';
             card[pos] = '\0';
-            (void)webrtc_transport_ingest_display_card_json(card, (size_t)pos);
+            (void)webrtc_transport_ingest_fallback_display_card_json(
+                card, (size_t)pos);
         }
     }
     heap_caps_free(card);

@@ -921,6 +921,14 @@ bool webrtc_transport_mount_storage_image(const char *filename,
 esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
                                                     size_t length);
 
+/**
+ * Fallback variant for USB OS Services host telemetry: yields with
+ * ESP_ERR_INVALID_STATE while an external HTTP or MQTT card remains within
+ * its TTL.
+ */
+esp_err_t webrtc_transport_ingest_fallback_display_card_json(const char *json,
+                                                             size_t length);
+
 #ifdef __cplusplus
 }
 #endif

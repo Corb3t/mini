@@ -102,6 +102,7 @@ typedef struct {
 } display_audit_dedup_t;
 static display_audit_dedup_t s_display_audit_dedup[4];
 static uint64_t s_last_display_accept_ms;
+static uint64_t s_external_display_card_until_ms;
 static uint64_t s_last_busy_activate_ms;
 static uint8_t s_last_busy_activate_layout = 0xFFU;
 static bool s_prev_state_valid;
@@ -2303,6 +2304,20 @@ static void populate_desk_card_from_json(const cJSON *root,
     }
 }
 
+static uint64_t external_display_card_hold_ms(uint16_t ttl_sec,
+                                              uint32_t age_sec)
+{
+    uint32_t rem_sec =
+        (uint32_t)ttl_sec > age_sec ? ((uint32_t)ttl_sec - age_sec) : 5U;
+    if (rem_sec < 5U) {
+        rem_sec = 5U;
+    }
+    if (rem_sec > 3600U) {
+        rem_sec = 3600U;
+    }
+    return (uint64_t)rem_sec * 1000ULL;
+}
+
 static void cache_accepted_display_card(const char *json, size_t len,
                                         uint64_t now_ms)
 {
@@ -2327,14 +2342,24 @@ static void cache_accepted_display_card(const char *json, size_t len,
     (void)xSemaphoreGive(s_display_card_cache_mutex);
 }
 
-esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
-                                                    size_t length)
+static esp_err_t ingest_display_card_json_internal(const char *json,
+                                                   size_t length,
+                                                   bool fallback_only)
 {
     if (json == NULL || length == 0U || length > API_DISPLAY_CARD_BODY_MAX ||
         json_has_embedded_nul(json, length)) {
         return ESP_ERR_INVALID_ARG;
     }
     uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000LL);
+    if (fallback_only) {
+        bool ext_active = false;
+        portENTER_CRITICAL(&s_lock);
+        ext_active = s_external_display_card_until_ms > now_ms;
+        portEXIT_CRITICAL(&s_lock);
+        if (ext_active) {
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
     bool viewer_streaming = false;
     bool kvm_busy = webrtc_activity_is_kvm_busy(now_ms, &viewer_streaming);
     if (kvm_busy) {
@@ -2390,6 +2415,11 @@ esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
         cJSON_Delete(root);
         portENTER_CRITICAL(&s_lock);
         s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        if (!fallback_only) {
+            s_external_display_card_until_ms =
+                now_ms + external_display_card_hold_ms(work->u.mt.ttl_sec,
+                                                       work->u.mt.age_sec);
+        }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_mac_telemetry(&work->u.mt);
         cache_accepted_display_card(json, length, now_ms);
@@ -2398,12 +2428,29 @@ esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
         cJSON_Delete(root);
         portENTER_CRITICAL(&s_lock);
         s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        if (!fallback_only) {
+            s_external_display_card_until_ms =
+                now_ms + external_display_card_hold_ms(work->u.card.ttl_sec,
+                                                       work->u.card.age_sec);
+        }
         portEXIT_CRITICAL(&s_lock);
         jetkvm_screen_set_desk_card(&work->u.card);
         cache_accepted_display_card(json, length, now_ms);
     }
     jetkvm_memory_policy_control_free(work);
     return ESP_OK;
+}
+
+esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
+                                                    size_t length)
+{
+    return ingest_display_card_json_internal(json, length, false);
+}
+
+esp_err_t webrtc_transport_ingest_fallback_display_card_json(const char *json,
+                                                             size_t length)
+{
+    return ingest_display_card_json_internal(json, length, true);
 }
 
 static esp_err_t api_display_card_get_handler(httpd_req_t *req)
@@ -2753,6 +2800,8 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
         cJSON_Delete(root);
         portENTER_CRITICAL(&s_lock);
         s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+        s_external_display_card_until_ms =
+            now_ms + external_display_card_hold_ms(mt->ttl_sec, mt->age_sec);
         if (kvm_busy && activate) {
             s_last_busy_activate_ms = s_last_display_accept_ms;
             s_last_busy_activate_layout = mac_layout;
@@ -2829,6 +2878,8 @@ static esp_err_t api_display_card_handler(httpd_req_t *req)
     cJSON_Delete(root);
     portENTER_CRITICAL(&s_lock);
     s_last_display_accept_ms = now_ms > 0U ? now_ms : 1U;
+    s_external_display_card_until_ms =
+        now_ms + external_display_card_hold_ms(card->ttl_sec, card->age_sec);
     if (kvm_busy && activate) {
         s_last_busy_activate_ms = s_last_display_accept_ms;
         s_last_busy_activate_layout = 0U;
