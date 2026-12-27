@@ -81,6 +81,8 @@ export const useWebSocketSignaling: SignalingHook = ({
     isOtherSessionPath(location.pathname),
   );
   const sessionSupersededRef = useRef(sessionSuperseded);
+  const [memoryDenied, setMemoryDenied] = useState(false);
+  const memoryDeniedRef = useRef(false);
 
   // The peer this hook set up last. A peer that is no longer it has been
   // retired: its pending callbacks (a late offer, a queued ICE candidate, a
@@ -140,6 +142,13 @@ export const useWebSocketSignaling: SignalingHook = ({
     retirePeer();
     navigateTo("/other-session");
   }, [navigateTo, retirePeer]);
+
+  const stopForInsufficientMemory = useCallback(() => {
+    memoryDeniedRef.current = true;
+    setMemoryDenied(true);
+    useDiagnosisStore.getState().setAnswerState("no_memory");
+    retirePeer("closed");
+  }, [retirePeer]);
 
   // The RPC otherSessionConnected event only navigates to that page.
   useEffect(() => {
@@ -304,7 +313,9 @@ export const useWebSocketSignaling: SignalingHook = ({
   // code 4003) and an unknown host (close code 4421) end the session; any
   // other close reconnects.
   const willReconnect = (event: CloseEvent) =>
-    !sessionSupersededRef.current && ![4001, 4003, 4421].includes(event.code);
+    !sessionSupersededRef.current &&
+    !memoryDeniedRef.current &&
+    ![4001, 4003, 4421, 4503].includes(event.code);
 
   const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
 
@@ -338,6 +349,10 @@ export const useWebSocketSignaling: SignalingHook = ({
         }
         if (event.code === 4003) {
           window.location.assign(sessionExpiredLoginPath);
+          return;
+        }
+        if (event.code === 4503) {
+          stopForInsufficientMemory();
           return;
         }
         if (event.code === 4001) stopForOtherSession();
@@ -376,6 +391,10 @@ export const useWebSocketSignaling: SignalingHook = ({
           return;
         }
         if (sessionSupersededRef.current) return;
+        if (parsedMessage.type === "error" && parsedMessage.error === "insufficient-memory") {
+          stopForInsufficientMemory();
+          return;
+        }
 
         if (parsedMessage.type === "device-metadata") {
           const { deviceVersion } = parsedMessage.data;
@@ -450,7 +469,7 @@ export const useWebSocketSignaling: SignalingHook = ({
         }
       },
     },
-    !sessionSuperseded,
+    !sessionSuperseded && !memoryDenied,
   );
   useEffect(() => {
     getSignalingSocketRef.current = getWebSocket;
@@ -600,9 +619,12 @@ export const useWebSocketSignaling: SignalingHook = ({
   // brings new device metadata, which sets up a fresh peer.
   const connect = useCallback(async () => {
     connectionRetriesRef.current = 0;
-    if (sessionSupersededRef.current) {
+    if (sessionSupersededRef.current || memoryDeniedRef.current) {
       sessionSupersededRef.current = false;
+      memoryDeniedRef.current = false;
+      useDiagnosisStore.getState().sessionStarted();
       setSessionSuperseded(false);
+      setMemoryDenied(false);
       setPeerConnectionState("new");
       return;
     }

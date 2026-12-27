@@ -424,6 +424,49 @@ try {
   };
   newFirmware.options = { deviceVersions: ["1.0.0", "1.0.1"] };
   await test("an open tab reloads when the device returns with another version", newFirmware);
+  await test("insufficient-memory notice and close code 4503 show diagnosis without reconnecting until Reconnect", async ({
+    page,
+    sockets,
+    messages,
+  }) => {
+    await waitFor(
+      () => messages.some(m => m.socket === 0 && m.type === "offer"),
+      "initial offer never arrived",
+    );
+    sockets[0].send(JSON.stringify({ type: "error", error: "insufficient-memory" }));
+    sockets[0].close({ code: 4503, reason: "insufficient memory" });
+    const card = page.locator(
+      '[data-testid="connection-card"][data-status="failed"][data-question="4"]',
+    );
+    await card.waitFor({ state: "visible", timeout: 2000 });
+    assert.ok((await card.innerText()).includes("Not enough memory on the KVM"));
+    await page.waitForTimeout(800);
+    assert.equal(sockets.length, 1, "browser must not auto-reconnect after insufficient memory");
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await waitFor(() => sockets.length === 2, "Reconnect did not open a fresh signaling socket");
+    await waitFor(
+      () => messages.some(m => m.socket === 1 && m.type === "offer"),
+      "Reconnect did not send a fresh offer",
+    );
+  });
+  await test("close code 4503 alone shows insufficient-memory diagnosis", async ({
+    page,
+    sockets,
+    messages,
+  }) => {
+    await waitFor(
+      () => messages.some(m => m.socket === 0 && m.type === "offer"),
+      "initial offer never arrived",
+    );
+    sockets[0].close({ code: 4503, reason: "insufficient memory" });
+    const card = page.locator(
+      '[data-testid="connection-card"][data-status="failed"][data-question="4"]',
+    );
+    await card.waitFor({ state: "visible", timeout: 2000 });
+    assert.ok((await card.innerText()).includes("Not enough memory on the KVM"));
+    await page.waitForTimeout(800);
+    assert.equal(sockets.length, 1);
+  });
   const takeoverHub = {};
   const twoClients = async first => {
     const second = await fixture({ takeoverHub });

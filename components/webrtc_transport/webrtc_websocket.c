@@ -40,11 +40,12 @@ typedef enum {
     WS_CLOSE_EXPIRED,      /* the local login expired after inactivity */
     WS_CLOSE_NOT_ADMITTED, /* local network access turned off */
     WS_CLOSE_UNKNOWN_HOST, /* without a password, the Host is no name of the device now */
+    WS_CLOSE_NO_MEMORY,    /* peer admission refused due to insufficient PSRAM */
     WS_CLOSE_COUNT,
 } ws_close_reason_t;
 static const char *const s_close_names[WS_CLOSE_COUNT] = {
     "idle", "epoch", "rebuild", "superseded", "send-failure", "peer", "expired",
-    "local-access-off", "unknown-host",
+    "local-access-off", "unknown-host", "no-memory",
 };
 
 typedef struct websocket_listener websocket_listener_t;
@@ -147,6 +148,21 @@ static void supersede_client(websocket_client_t *client)
     };
     (void)httpd_ws_send_frame_async(client->owner->server, client->fd, &frame);
     note_close(client, WS_CLOSE_SUPERSEDED);
+    close_client(client);
+}
+
+static void reject_no_memory_client(websocket_client_t *client)
+{
+    /* Static literal and 2-byte close frame require zero heap allocation under
+     * PSRAM exhaustion; private-use close code 4503 backs up the text frame. */
+    static const char notice[] = "{\"type\":\"error\",\"error\":\"insufficient-memory\"}";
+    (void)send_text(client, notice, sizeof(notice) - 1);
+    uint8_t code[] = {0x11, 0x97}; /* private-use close code 4503 */
+    httpd_ws_frame_t frame = {
+        .type = HTTPD_WS_TYPE_CLOSE, .payload = code, .len = sizeof(code),
+    };
+    (void)httpd_ws_send_frame_async(client->owner->server, client->fd, &frame);
+    note_close(client, WS_CLOSE_NO_MEMORY);
     close_client(client);
 }
 
@@ -292,13 +308,21 @@ static void poll_client(void *arg)
             webrtc_transport_signal_event_release(&event);
             if (webrtc_transport_session_superseded(client->session_id)) {
                 supersede_client(client);
+            } else if (webrtc_transport_session_memory_denied(client->session_id)) {
+                reject_no_memory_client(client);
             } else {
                 note_close(client, WS_CLOSE_REBUILD);
                 close_client(client);
             }
             goto done;
         }
-        if (event.type == WEBRTC_SIGNAL_NONE) break;
+        if (event.type == WEBRTC_SIGNAL_NONE) {
+            if (webrtc_transport_session_memory_denied(client->session_id)) {
+                reject_no_memory_client(client);
+                goto done;
+            }
+            break;
+        }
         err = send_event(client, &event);
         webrtc_transport_signal_event_release(&event);
         if (err != ESP_OK) {

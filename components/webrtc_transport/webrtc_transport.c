@@ -37,6 +37,7 @@
 #include "esp_timer.h"
 
 #include "webrtc_transport_private.h"
+#include "webrtc_websocket.h"
 #include "controlled_session_policy.h"
 #include "device_contract.h"
 #include "jetkvm_control.h"
@@ -2791,6 +2792,7 @@ static void peer_task(void *arg)
             /* A video transaction is normal scheduling backpressure. Leave
              * the session intact and retry on the next peer-task iteration. */
             if (open_ret != ESP_OK && open_ret != ESP_ERR_NOT_FINISHED) {
+                bool notify_ws = false;
                 portENTER_CRITICAL(&ctx->lock);
                 if (open_ret != ESP_ERR_INVALID_STATE) {
                     const uint32_t retry_delay_ms =
@@ -2800,8 +2802,18 @@ static void peer_task(void *arg)
                     ctx->reconnect_not_before_us = esp_timer_get_time() +
                         (int64_t)retry_delay_ms * 1000;
                 }
+                if (open_ret == ESP_ERR_NO_MEM && ctx->session_active &&
+                    ctx->session_id == session_id &&
+                    ctx->generation == generation) {
+                    ctx->peer_memory_denied_session = session_id;
+                    notify_ws =
+                        role == WEBRTC_TRANSPORT_SESSION_LOCAL_CONTROLLED;
+                }
                 ctx->rebuild_requested = true;
                 portEXIT_CRITICAL(&ctx->lock);
+                if (notify_ws) {
+                    webrtc_websocket_notify();
+                }
             }
         }
         process_inbound(ctx);

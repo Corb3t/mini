@@ -57,6 +57,7 @@ esp_err_t webrtc_transport_websocket_session_poll(uint32_t session_id,
                                                   webrtc_signal_event_t *event,
                                                   uint32_t *current_generation);
 bool webrtc_transport_session_superseded(uint32_t session_id);
+bool webrtc_transport_session_memory_denied(uint32_t session_id);
 esp_err_t webrtc_transport_session_submit(uint32_t session_id, uint32_t generation,
                                           webrtc_signal_type_t type,
                                           const char *data, size_t size);
