@@ -146,18 +146,21 @@ static bool names_current(const jetkvm_tls_config_t *config)
     mbedtls_x509_crt_free(&crt);
     return names_host && names_address;
 }
+static void validity(time_t now, char before[16], char after[16])
+{
+    if (now < CLOCK_SET) now = CLOCK_SET;
+    struct tm tm;
+    time_t start = now - 86400, end = now + (time_t)3650 * 86400;
+    gmtime_r(&start, &tm); strftime(before, 16, "%Y%m%d%H%M%S", &tm);
+    gmtime_r(&end, &tm); strftime(after, 16, "%Y%m%d%H%M%S", &tm);
+}
 static bool self_signed(jetkvm_tls_config_t *config)
 {
     /* The certificate names what a browser opens: the Mini's host name, its
      * mDNS name and its IPv4 address. A self-signed certificate still
      * requires the browser's trust decision, but not for a wrong name too. */
-    time_t now = time(NULL);
-    if (now < CLOCK_SET) return false;
     char before[16], after[16];
-    struct tm tm;
-    time_t start = now - 86400, end = now + (time_t)3650 * 86400;
-    gmtime_r(&start, &tm); strftime(before, sizeof(before), "%Y%m%d%H%M%S", &tm);
-    gmtime_r(&end, &tm); strftime(after, sizeof(after), "%Y%m%d%H%M%S", &tm);
+    validity(time(NULL), before, after);
     psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
     psa_set_key_bits(&attributes, 256);
@@ -266,7 +269,7 @@ static bool set_state(const char *mode, const char *certificate, const char *key
         next->magic = TLS_MAGIC;
         strcpy(next->mode, mode);
         if (!strcmp(mode, "self-signed")) {
-            if (!self_signed(next)) failure = "Certificate generation failed; check device time";
+            if (!self_signed(next)) failure = "Certificate generation failed";
         } else if (!strcmp(mode, "custom")) {
             strcpy(next->certificate, certificate); strcpy(next->private_key, key);
             if (!valid_pair(next)) failure = "Invalid certificate or private key pair";
@@ -355,30 +358,32 @@ void jetkvm_tls_stop(void)
  * opens. The self-signed certificate has the names of the moment when it
  * was made; with another address or host name every connection would fail
  * the name check. The worker makes the certificate again then. */
-static atomic_bool s_refreshing;
-/* A change that is being applied refuses another one, and a certificate
- * needs the date, which can come after the address at boot. The worker tries
- * again then, once a second for up to REFRESH_TRIES seconds. */
+/* A change that is being applied refuses another one. The worker tries again
+ * then, once a second for up to REFRESH_TRIES seconds. */
 #define REFRESH_TRIES 300
+enum { REFRESH_IDLE, REFRESH_RUNNING, REFRESH_AGAIN };
+static atomic_int s_refresh;
 static void refresh_worker(void *arg)
 {
     (void)arg;
     char error[64] = "";
-    for (int tries = 1;; ++tries) {
-        /* Read before the try: a clock that is set during it gets one more. */
-        bool undated = time(NULL) < CLOCK_SET;
-        if (set_state("self-signed", "", "", error, sizeof(error), (void *)&REFRESH_NAMES)) break;
-        xSemaphoreTake(s_mutex, portMAX_DELAY);
-        bool stopping = s_stopping;
-        xSemaphoreGive(s_mutex);
-        bool later = !strcmp(error, "TLS service busy") || undated;
-        if (stopping || !later || tries >= REFRESH_TRIES) {
-            ESP_LOGW(TAG, "The self-signed certificate was not made again: %s", error);
-            break;
+    int running;
+    do {
+        atomic_store(&s_refresh, REFRESH_RUNNING);
+        for (int tries = 1;; ++tries) {
+            if (set_state("self-signed", "", "", error, sizeof(error), (void *)&REFRESH_NAMES)) break;
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            bool stopping = s_stopping;
+            xSemaphoreGive(s_mutex);
+            bool later = !strcmp(error, "TLS service busy");
+            if (stopping || !later || tries >= REFRESH_TRIES) {
+                ESP_LOGW(TAG, "The self-signed certificate was not made again: %s", error);
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
         }
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-    atomic_store(&s_refreshing, false);
+        running = REFRESH_RUNNING;
+    } while (!atomic_compare_exchange_strong(&s_refresh, &running, REFRESH_IDLE));
     vTaskDeleteWithCaps(NULL);
 }
 static void refresh_names(void)
@@ -386,10 +391,10 @@ static void refresh_names(void)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     bool wanted = !s_stopping && !strcmp(s_config->mode, "self-signed");
     xSemaphoreGive(s_mutex);
-    if (!wanted || atomic_exchange(&s_refreshing, true)) return;
+    if (!wanted || atomic_exchange(&s_refresh, REFRESH_AGAIN) != REFRESH_IDLE) return;
     /* The stack is internal: the worker stores the new record in flash. */
     if (xTaskCreateWithCaps(refresh_worker, "local_tls_names", 8192, NULL, 4, NULL,
-        MALLOC_CAP_RTCRAM | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) atomic_store(&s_refreshing, false);
+        MALLOC_CAP_RTCRAM | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) atomic_store(&s_refresh, REFRESH_IDLE);
 }
 /* A new host name comes with a new DHCP exchange, so the address event is
  * the one for both. */
