@@ -60,6 +60,7 @@ static void close_revoked_client(websocket_client_t *c) {(void)c;++revoked;}
 static void note_close(websocket_client_t *c,int reason) {(void)c;close_reason=reason;}
 static void close_client(websocket_client_t *c) {(void)c;++closed;}
 static void supersede_client(websocket_client_t *c) {(void)c;assert(0);}
+static void reject_no_memory_client(websocket_client_t *c) {(void)c;assert(0);}
 static int64_t esp_timer_get_time(void) {return 1000;}
 static long recv(int fd,void *buffer,size_t size,int flags) {(void)fd;(void)buffer;(void)size;(void)flags;return 1;}
 static void httpd_sess_update_lru_counter(int server,int fd) {assert(server==7 && fd==9);++kept_alive;}
@@ -68,6 +69,7 @@ static esp_err_t webrtc_transport_websocket_session_poll(uint32_t session,webrtc
 }
 static void webrtc_transport_signal_event_release(webrtc_signal_event_t *event) {(void)event;}
 static bool webrtc_transport_session_superseded(uint32_t session) {(void)session;return false;}
+static bool webrtc_transport_session_memory_denied(uint32_t session) {(void)session;return false;}
 static esp_err_t send_event(websocket_client_t *c,const webrtc_signal_event_t *event) {(void)c;(void)event;return ESP_OK;}
 static void webrtc_transport_signal_record_drop(void) {}
 static esp_err_t httpd_resp_send_err(httpd_req_t *req,int status,const char *text) {(void)req;(void)status;(void)text;return ESP_FAIL;}
