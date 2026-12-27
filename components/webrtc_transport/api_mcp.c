@@ -1250,11 +1250,14 @@ static bool tool_device_status(tool_run_t *run)
 #else
         jetkvm_memory_policy_get_snapshot_cached(&snap);
 #endif
+        webrtc_peer_admission_verdict_t peer_adm = { 0 };
+        webrtc_transport_get_peer_admission(&snap, &peer_adm);
         bool floors_ok =
             snap.internal_free >= JETKVM_MEMORY_INTERNAL_HARD_FLOOR_BYTES &&
             snap.dma_free >= JETKVM_MEMORY_DMA_HARD_FLOOR_BYTES &&
             snap.psram_free >= JETKVM_MEMORY_PSRAM_HARD_FLOOR_BYTES &&
-            snap.lvgl_allocation_failures == 0U;
+            snap.lvgl_allocation_failures == 0U &&
+            peer_adm.peer_admissible;
         cJSON_AddNumberToObject(mem, "freeInternal", (double)snap.internal_free);
         cJSON_AddNumberToObject(mem, "minFreeInternal",
                                 (double)snap.internal_minimum);
@@ -1282,6 +1285,12 @@ static bool tool_device_status(tool_run_t *run)
         cJSON_AddNumberToObject(mem, "lvglAllocationFailures",
                                 (double)snap.lvgl_allocation_failures);
 #endif
+        cJSON_AddBoolToObject(mem, "webrtcPeerAllocated", peer_adm.peer_allocated);
+        cJSON_AddBoolToObject(mem, "webrtcPeerAdmissible", peer_adm.peer_admissible);
+        cJSON_AddNumberToObject(mem, "webrtcPeerRequiredPsram",
+                                (double)peer_adm.required_psram_bytes);
+        cJSON_AddNumberToObject(mem, "webrtcPsramHeadroom",
+                                (double)peer_adm.psram_headroom_bytes);
         cJSON_AddBoolToObject(mem, "floorsOk", floors_ok);
     }
 #if CONFIG_JETKVM_STATS_LVGL_POOL_MIN

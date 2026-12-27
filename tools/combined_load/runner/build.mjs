@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: node tools/combined_load/runner/build.mjs <bench> <dir> [--version=<ver>] [--plain-cloud] [--usb-debugging-off] [--memory-owners-off]
+// Usage: node tools/combined_load/runner/build.mjs <bench> <dir> [--version=<ver>] [--plain-cloud] [--usb-debugging-off] [--memory-owners-off] [--video-tuning-off] [--release]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -39,9 +39,19 @@ export function readBench(file) {
     .map(m => [m[1], m[2].replace(/^(["'])(.*)\1$/, '$2')]));
 }
 
-export function benchBuildArguments(bench, plainCloud, usbDebugging = true, memoryOwners = true) {
+export function benchBuildArguments(bench, plainCloud, usbDebugging = true, memoryOwners = true, videoTuning = true, release = false) {
   const board = { 'jetkvm-mini-ethernet': 'ethernet', 'jetkvm-mini-wireless': 'wifi' }[bench.JETKVM_SKU];
   if (!board) throw new Error(`JETKVM_SKU "${bench.JETKVM_SKU}" is not jetkvm-mini-ethernet or jetkvm-mini-wireless`);
+  if (release) {
+    return {
+      BOARD: board,
+      WIFI_SETUP_LOG_CODE: '0',
+      MOCK_CLOUD_JWKS_URL: '',
+      USB_DEBUGGING: '0',
+      MEMORY_OWNERS: '0',
+      VIDEO_TUNING: '0',
+    };
+  }
   const keys = bench.JETKVM_MOCK_CLOUD_JWKS_URL ?? '';
   return {
     BOARD: board,
@@ -49,7 +59,7 @@ export function benchBuildArguments(bench, plainCloud, usbDebugging = true, memo
     MOCK_CLOUD_JWKS_URL: plainCloud ? keys : keys.replace(/^http:/, 'https:'),
     USB_DEBUGGING: usbDebugging ? '1' : '0',
     MEMORY_OWNERS: memoryOwners ? '1' : '0',
-    VIDEO_TUNING: '1',
+    VIDEO_TUNING: videoTuning ? '1' : '0',
   };
 }
 
@@ -117,13 +127,13 @@ export function benchBuilder(bench) {
   return builder;
 }
 
-export function buildImage(root, bench, { directory, plainCloud = false, usbDebugging = true, memoryOwners = true, version }) {
+export function buildImage(root, bench, { directory, plainCloud = false, usbDebugging = true, memoryOwners = true, videoTuning = true, release = false, version }) {
   const docker = args => {
     if (!run(args)) throw new Error(`docker ${args.slice(0, 2).join(' ')} failed`);
   };
   const host = bench.JETKVM_BUILD_HOST;
   const builder = benchBuilder(bench);
-  const values = { VERSION: version ?? benchVersion(root, directory), ...benchBuildArguments(bench, plainCloud, usbDebugging, memoryOwners) };
+  const values = { VERSION: version ?? benchVersion(root, directory), ...benchBuildArguments(bench, plainCloud, usbDebugging, memoryOwners, videoTuning, release) };
   console.error(`building ${values.VERSION} (${values.BOARD}) on ${host ?? 'this machine'}`);
   const output = outputInCheckout(root, directory);
   const copy = output && fs.mkdtempSync(path.join(os.tmpdir(), 'jetkvm-build-'));
@@ -152,15 +162,16 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     const [name, ...value] = option.replace(/^--/, '').split('=');
     return [name, value.join('=') || true];
   }));
-  if (!bench || !directory || directory.startsWith('--') || Object.keys(args).some(name => !['version', 'plain-cloud', 'usb-debugging-off', 'memory-owners-off'].includes(name)) || args.version === true) {
-    console.error('usage: build.mjs <bench> <directory> [--version=<version>] [--plain-cloud] [--usb-debugging-off] [--memory-owners-off]');
+  if (!bench || !directory || directory.startsWith('--') || Object.keys(args).some(name => !['version', 'plain-cloud', 'usb-debugging-off', 'memory-owners-off', 'video-tuning-off', 'release'].includes(name)) || args.version === true) {
+    console.error('usage: build.mjs <bench> <directory> [--version=<version>] [--plain-cloud] [--usb-debugging-off] [--memory-owners-off] [--video-tuning-off] [--release]');
     process.exit(2);
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
   try {
     console.log(buildImage(root, readBench(benchFile(root, bench)),
       { directory: path.resolve(directory), plainCloud: Boolean(args['plain-cloud']),
-        usbDebugging: !args['usb-debugging-off'], memoryOwners: !args['memory-owners-off'], version: args.version }));
+        usbDebugging: !args['usb-debugging-off'], memoryOwners: !args['memory-owners-off'],
+        videoTuning: !args['video-tuning-off'], release: Boolean(args.release), version: args.version }));
   } catch (e) {
     console.error(`no image: ${e.message}`);
     process.exit(1);

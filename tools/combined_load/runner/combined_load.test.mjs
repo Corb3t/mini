@@ -5804,6 +5804,9 @@ test('the build has the bench file\'s board, setup code and cloud key URL, USB d
   assert.equal(benchBuildArguments(ethernet, true).MOCK_CLOUD_JWKS_URL, 'http://192.168.1.102:8791/oidc/jwks');
   assert.equal(benchBuildArguments(ethernet, false, false).USB_DEBUGGING, '0');
   assert.equal(benchBuildArguments(ethernet, false, true, false).MEMORY_OWNERS, '0');
+  assert.equal(benchBuildArguments(ethernet, false, true, true, false).VIDEO_TUNING, '0');
+  assert.deepEqual(benchBuildArguments(ethernet, true, true, true, true, true),
+    { BOARD: 'ethernet', WIFI_SETUP_LOG_CODE: '0', MOCK_CLOUD_JWKS_URL: '', USB_DEBUGGING: '0', MEMORY_OWNERS: '0', VIDEO_TUNING: '0' });
   assert.deepEqual(benchBuildArguments({ JETKVM_SKU: 'jetkvm-mini-wireless', JETKVM_WIFI_SSID: 'bench' }, false),
     { BOARD: 'wifi', WIFI_SETUP_LOG_CODE: '1', MOCK_CLOUD_JWKS_URL: '', USB_DEBUGGING: '1', MEMORY_OWNERS: '1', VIDEO_TUNING: '1' });
   assert.throws(() => benchBuildArguments({ JETKVM_SKU: 'jetkvm' }, false), /JETKVM_SKU "jetkvm"/);

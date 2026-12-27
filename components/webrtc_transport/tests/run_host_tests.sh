@@ -40,6 +40,13 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   "${component_dir}/tests/test_data_channel_queue.c" \
   -o "${data_channel_queue_binary}"
 "${data_channel_queue_binary}"
+peer_admission_binary="${TMPDIR:-/tmp}/kvm-p4-test-peer-admission"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I"${component_dir}" \
+  "${component_dir}/peer_admission.c" \
+  "${component_dir}/tests/test_peer_admission.c" \
+  -o "${peer_admission_binary}"
+"${peer_admission_binary}"
 python3 "${component_dir}/tests/test_h264_au_queue.py"
 python3 "${component_dir}/tests/test_au_reservation.py"
 python3 "${component_dir}/tests/test_slot_wake.py"
