@@ -374,6 +374,7 @@ static esp_err_t session_create_with_role(
     ctx->session_ice_servers = ice_servers;
     ctx->session_id = id;
     ctx->session_active = true;
+    ctx->peer_memory_denied_session = 0;
     ctx->session_role = role;
     ctx->local_access_epoch = access_epoch;
     ctx->session_through_vpn = false;
@@ -571,6 +572,17 @@ bool webrtc_transport_session_superseded(uint32_t session_id)
     return superseded;
 }
 
+bool webrtc_transport_session_memory_denied(uint32_t session_id)
+{
+    transport_ctx_t *ctx = webrtc_transport_context();
+    portENTER_CRITICAL(&ctx->lock);
+    bool denied = ctx->started && session_id != 0 &&
+                  ctx->session_active && ctx->session_id == session_id &&
+                  ctx->peer_memory_denied_session == session_id;
+    portEXIT_CRITICAL(&ctx->lock);
+    return denied;
+}
+
 static bool close_session_matching(transport_ctx_t *ctx, uint32_t session_id,
                                    uint32_t generation, bool check_generation)
 {
@@ -580,6 +592,7 @@ static bool close_session_matching(transport_ctx_t *ctx, uint32_t session_id,
         ctx->session_role != WEBRTC_TRANSPORT_SESSION_CLOUD_CONTROLLED &&
         (!check_generation || generation == ctx->generation)) {
         ctx->session_active = false;
+        ctx->peer_memory_denied_session = 0;
         ctx->stats.browser_session_active = false;
         next_generation_locked(ctx);
         ctx->rebuild_requested = true;
@@ -757,6 +770,7 @@ esp_err_t webrtc_transport_cloud_session_close(
     ctx->session_ice_servers = NULL;
     ctx->cloud_close_pending = true;
     ctx->session_active = false;
+    ctx->peer_memory_denied_session = 0;
     ctx->cloud_signal_cb = NULL;
     ctx->cloud_lifecycle_cb = NULL;
     ctx->cloud_signal_ctx = NULL;
@@ -817,6 +831,7 @@ void webrtc_transport_revoke_local(void)
         !jetkvm_access_epoch_valid(ctx->local_access_epoch)) {
         hid_generation = ctx->active_peer_generation;
         ctx->session_active = false;
+        ctx->peer_memory_denied_session = 0;
         ctx->stats.browser_session_active = false;
         next_generation_locked(ctx);
         ctx->rebuild_requested = true;

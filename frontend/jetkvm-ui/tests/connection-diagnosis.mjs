@@ -78,6 +78,30 @@ assert.equal(
   "failed:4",
   "a rejected answer fails at once",
 );
+const noMemory = run({
+  socketOpen: false,
+  iceWasConnected: false,
+  peerConnected: false,
+  answerState: "no_memory",
+});
+assert.equal(at(noMemory), "failed:4", "insufficient memory fails at once at question 4");
+assert.equal(noMemory.level, "certain");
+assert.equal(noMemory.canReconnect, true);
+assert.equal(noMemory.title, "diagnosis_no_memory_title");
+assert.equal(noMemory.steps.length, 2);
+assert.equal(
+  at(
+    run({
+      socketOpen: false,
+      computerOnline: false,
+      iceWasConnected: false,
+      peerConnected: false,
+      answerState: "no_memory",
+    }),
+  ),
+  "failed:3",
+  "offline computer still fails at question 3",
+);
 assert.equal(at(run({ iceWasConnected: false, peerConnected: false })), "waiting:4");
 
 const noSignal = { hdmiState: "no_signal", msWaiting: WAIT_LIMIT_MS };

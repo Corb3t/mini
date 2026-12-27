@@ -15,7 +15,7 @@ export interface Facts {
   socketOpen: boolean;
   httpReachable: boolean | null;
   cloudOnline: boolean | null;
-  answerState: "none" | "accepted" | "rejected";
+  answerState: "none" | "accepted" | "rejected" | "no_memory";
   reachedThroughOtherAddress: boolean | null;
   selfTestConnected: boolean | null;
   selfTestH264: boolean | null;
@@ -268,6 +268,18 @@ function browserWebrtcSteps(facts: Facts): Step[] {
 }
 
 function networkBlocked(facts: Facts): Diagnosis {
+  if (facts.answerState === "no_memory") {
+    return failed(4, m.diagnosis_no_memory_title(), m.diagnosis_no_memory_summary(), "certain", [
+      {
+        title: m.diagnosis_step_restart_kvm_screen(),
+        detail: m.diagnosis_step_restart_kvm_screen_detail(),
+      },
+      {
+        title: m.diagnosis_step_install_release_firmware(),
+        detail: m.diagnosis_step_install_release_firmware_detail(),
+      },
+    ]);
+  }
   if (facts.answerState === "rejected") {
     return failed(
       4,
@@ -514,7 +526,11 @@ export function diagnose(facts: Facts): Diagnosis {
   if (!facts.h264Supported) return noH264(facts);
 
   const questions: [number, boolean, (facts: Facts) => Diagnosis][] = [
-    [3, facts.socketOpen, socketClosed],
+    [
+      3,
+      facts.socketOpen || (facts.computerOnline && facts.answerState === "no_memory"),
+      socketClosed,
+    ],
     [4, facts.iceWasConnected, networkBlocked],
     [5, facts.peerConnected, notCompleted],
     [6, facts.hdmiState === "ready", hdmiNotReady],
@@ -527,7 +543,7 @@ export function diagnose(facts: Facts): Diagnosis {
     if (passed) continue;
     const knownNow =
       (question === 3 && !facts.computerOnline) ||
-      (question === 4 && facts.answerState === "rejected");
+      (question === 4 && (facts.answerState === "rejected" || facts.answerState === "no_memory"));
     if (!knownNow && facts.msWaiting < WAIT_LIMIT_MS) {
       return { status: "waiting", question, title: waitingTitles[question]() };
     }

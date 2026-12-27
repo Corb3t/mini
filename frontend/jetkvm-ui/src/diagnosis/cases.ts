@@ -90,6 +90,15 @@ export const cases: { name: string; facts: Partial<Facts> }[] = [
     name: "4.7 KVM did not answer",
     facts: { iceWasConnected: false, peerConnected: false, answerState: "none" },
   },
+  {
+    name: "4.8 Not enough memory on the KVM",
+    facts: {
+      socketOpen: false,
+      iceWasConnected: false,
+      peerConnected: false,
+      answerState: "no_memory",
+    },
+  },
   { name: "5. KVM does not complete", facts: { peerConnected: false } },
   {
     name: "6.1 No signal, USB suspended",

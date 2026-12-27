@@ -186,6 +186,7 @@ typedef struct {
     uint16_t fps;
     uint32_t session_id;
     uint32_t generation;
+    uint32_t peer_memory_denied_session;
     uint32_t active_peer_session;
     uint32_t active_peer_generation;
     uint32_t active_hid_generation;
