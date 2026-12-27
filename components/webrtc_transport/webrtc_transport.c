@@ -3909,3 +3909,45 @@ bool app_h264_frame_sink_submit(const uint8_t *data, size_t length,
                                                meta->rtp_timestamp_90khz,
                                                meta->keyframe, meta);
 }
+
+void webrtc_transport_get_peer_admission(
+    const jetkvm_memory_policy_snapshot_t *snap,
+    webrtc_peer_admission_verdict_t *out)
+{
+    if (!snap || !out) {
+        return;
+    }
+    const size_t peer_arena_bytes =
+        CONFIG_WEBRTC_TRANSPORT_DATA_CHANNEL_SEND_CACHE_BYTES +
+        CONFIG_WEBRTC_TRANSPORT_DATA_CHANNEL_RECEIVE_CACHE_BYTES +
+        WEBRTC_PEER_MEMORY_ARENA_OVERHEAD_BYTES;
+    const size_t peer_materialization_bytes =
+        peer_arena_bytes + CONFIG_WEBRTC_TRANSPORT_RTP_POOL_BYTES;
+    const size_t peer_largest_block =
+        peer_arena_bytes > CONFIG_WEBRTC_TRANSPORT_RTP_POOL_BYTES ?
+            peer_arena_bytes : CONFIG_WEBRTC_TRANSPORT_RTP_POOL_BYTES;
+    portENTER_CRITICAL(&s_ctx.lock);
+    const bool peer_allocated =
+        s_ctx.peer != NULL || s_ctx.peer_growth_reservation.active;
+    portEXIT_CRITICAL(&s_ctx.lock);
+    const webrtc_peer_admission_inputs_t inputs = {
+        .internal_free = snap->internal_free,
+        .internal_largest = snap->internal_largest,
+        .dma_free = snap->dma_free,
+        .dma_largest = snap->dma_largest,
+        .psram_free = snap->psram_free,
+        .psram_largest = snap->psram_largest,
+        .detailed_sampled = snap->detailed_sample_timestamp_us != 0U,
+        .peer_allocated = peer_allocated,
+    };
+    const webrtc_peer_admission_budget_t budget = {
+        .internal_admission_floor = JETKVM_MEMORY_INTERNAL_ADMISSION_FLOOR_BYTES,
+        .dma_admission_floor = JETKVM_MEMORY_DMA_ADMISSION_FLOOR_BYTES,
+        .psram_admission_floor = JETKVM_MEMORY_PSRAM_ADMISSION_FLOOR_BYTES,
+        .peer_psram_bytes = (uint32_t)peer_materialization_bytes,
+        .peer_psram_largest_block = (uint32_t)peer_largest_block,
+        .dtls_reserve_bytes = JETKVM_MEMORY_TLS_SESSION_RESERVE_BYTES,
+        .dtls_link_reserve_bytes = JETKVM_MEMORY_TLS_LINK_RESERVE_BYTES,
+    };
+    webrtc_peer_admission_evaluate(&inputs, &budget, out);
+}

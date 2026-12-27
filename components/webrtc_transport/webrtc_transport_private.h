@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "jetkvm_memory_policy.h"
+#include "peer_admission.h"
 #include "webrtc_transport.h"
 
 #include "esp_err.h"
@@ -81,3 +83,6 @@ void webrtc_transport_datagram_arrived(void);
 
 void webrtc_transport_revoke_local(void);
 bool webrtc_stats_get_video_encode(webrtc_transport_video_encode_t *out);
+void webrtc_transport_get_peer_admission(
+    const jetkvm_memory_policy_snapshot_t *snap,
+    webrtc_peer_admission_verdict_t *out);

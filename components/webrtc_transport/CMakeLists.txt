@@ -10,7 +10,7 @@ endif()
 idf_component_register(
     SRCS "webrtc_transport.c" "webrtc_http.c" "webrtc_websocket.c" "websocket_origin.c" "peer_udp_timeout_override.c"
          "playout_delay.c" "h264_profile.c" "controlled_session_policy.c" "adaptive_bitrate.c" "rpc_events.c"
-         "reboot_flow.c" "peer_memory_arena.c" "http_candidate_policy.c"
+         "reboot_flow.c" "peer_memory_arena.c" "peer_admission.c" "http_candidate_policy.c"
          "network_timing.c" "network_timing_wrappers.c"
          "webrtc_transport_rpc_adapters.c" "webrtc_stats_json.c"
          "webrtc_sessions.c" "webrtc_data_channels.c" "data_channel_queue.c" "guest_channels.c" "rtcp_feedback.c" "rpc_worker.c"
