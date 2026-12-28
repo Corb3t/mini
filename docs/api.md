@@ -7,6 +7,9 @@ The JetKVM Mini has an HTTP API for your own code and for AI agents. A script ca
 | `POST /api/rpc` | Call the methods of the web UI from your own code. |
 | `GET /api/screenshot` | Get the screen of the connected computer as a JPEG image. |
 | `POST /api/mcp` | Connect an AI agent through the Model Context Protocol (MCP). |
+| `GET /api/display/card` | Read the latest display card cached from USB Service 7, MQTT, or HTTP (`View` role). |
+| `POST /api/display/card` | Push a Desk Hub or native telemetry face to the Mini's physical screen (`Control` role). |
+| `GET /api/audit.jsonl` | Export the MicroSD SHA-256 hash-chained audit ledger (`Admin` role). |
 
 All endpoints use the same tokens, roles, and rules. The API is the API of the [JetKVM](https://github.com/jetkvm/kvm/blob/dev/API.md); [Differences from the JetKVM](#differences-from-the-jetkvm) lists what the Mini does in a different way.
 
@@ -93,6 +96,9 @@ The role of the token sets the tools that the agent gets.
 |---|---|---|
 | `screenshot` | View | See the screen. |
 | `zoom` | View | See a part of the screen in more detail, to read small text. |
+| `network_summary` | View | Read the Mini's network interfaces, Wi-Fi, and VPN state. |
+| `device_status` | View | Read firmware version, health, video, USB, and memory diagnostics. |
+| `host_status` | View | Read host CPU, memory, storage, network rates, power, thermal, and lock/secure-input state (optional boolean `include_top_procs`). Needs OS Services Service 7. |
 | `click` | Control | Click, double-click, or right-click at a point. |
 | `move_mouse` | Control | Move the pointer to a point. |
 | `drag` | Control | Drag from one point to a second point. |
@@ -116,6 +122,12 @@ The role of the token sets the tools that the agent gets.
 - `type_text` uses the keyboard layout and the target system from **Settings > Keyboard**. Set them to the layout and the operating system of the connected computer. When OS Services runs on that computer, it reports the operating system. One call types a maximum of 2000 characters. If the layout cannot type a character of the text, the call types nothing and returns an error.
 - `paste_text` and `copy_text` use the clipboard of the connected computer. They need OS Services on that computer, with clipboard sharing on. Without it, the call returns an error that tells the agent to use `type_text` or to read the text from a screenshot. `copy_text` returns the text that is on the clipboard, so the agent selects the text and presses the copy shortcut first.
 - A failed tool call returns a result with `isError` and a message that says what to do.
+
+## Read or update the display card
+
+`GET /api/display/card` requires the View role and returns the latest accepted display card cached in PSRAM from USB OS Services Service 7, LAN MQTT (`<base>/<device_id>/display/card/set` or `<base>/display/card/set`), or `POST /api/display/card`. It returns `{"available":false}` before the first accepted card, or `{"available":true,"elapsed_sec":<sec>,"card":{...}}` without recording an MCP agent entry.
+
+`POST /api/display/card` requires the Control role and accepts a JSON object up to 8 KiB describing a Desk Hub card or native telemetry face. External HTTP and MQTT pushes take precedence over automatic USB Service 7 fallback cards while their `ttl_sec` remains fresh.
 
 ## Roles
 

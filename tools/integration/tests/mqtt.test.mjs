@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { test } from 'node:test';
+import { apiAccess } from '../lib/api.mjs';
 import { closeDiskDialogs, connectHost } from '../lib/host.mjs';
 import { connect, until } from '../lib/mini.mjs';
 import { mqttBroker, updateServer } from '../lib/servers.mjs';
@@ -11,15 +12,26 @@ const SETTING_KEYS = ['enabled', 'broker', 'port', 'username', 'password', 'base
   'enable_ha_discovery', 'enable_actions', 'enable_keyboard_macros', 'debounce_ms'];
 // Under <base topic>/<device ID>/: the Mini's states, retained.
 const STATES = ['status', 'video/state', 'cloud/state', 'sessions/state', 'usb/state', 'jiggler/state', 'network/state',
-  'system/state', 'virtual_media/state'];
+  'system/state', 'virtual_media/state', 'health/state'];
 // The command topics and their QoS. keyboard_macro/set is QoS 0, so the
 // broker does not keep a macro for the Mini while it is away.
-const COMMANDS = { 'jiggler/set': 1, 'reboot/set': 1, 'virtual_media/set': 1, 'keyboard_macro/set': 0 };
+const COMMANDS = {
+  'jiggler/set': 1,
+  'reboot/set': 1,
+  'virtual_media/set': 1,
+  'keyboard_macro/set': 0,
+  'display/card/set': 0,
+};
+const expectedCommands = ({ base, settings }) => ({
+  ...Object.fromEntries(Object.entries(COMMANDS).map(([suffix, qos]) => [`${base}/${suffix}`, qos])),
+  [`${settings.base_topic}/display/card/set`]: 0,
+});
 // Under homeassistant/<component>/jetkvm_<device ID>/<object>/config: the
 // entities that the Mini announces with remote control on.
 const ENTITIES = ['binary_sensor/online', 'binary_sensor/video_signal', 'sensor/video_resolution', 'sensor/video_fps',
   'binary_sensor/cloud_connected', 'sensor/active_sessions', 'binary_sensor/usb_state', 'sensor/ip_address', 'sensor/hostname',
-  'sensor/memory_used', 'sensor/storage_used', 'sensor/storage_free', 'select/virtual_media', 'switch/jiggler', 'button/reboot'];
+  'sensor/memory_used', 'sensor/storage_used', 'sensor/storage_free', 'sensor/uptime', 'sensor/reset_reason', 'sensor/wifi_signal',
+  'select/virtual_media', 'switch/jiggler', 'button/reboot'];
 // Entities of other firmware under the same identity, which the Mini removes
 // with an empty retained config: it has no updater, no ATX or DC extension,
 // and it measures neither its CPU load nor its temperature.
@@ -109,8 +121,9 @@ test('after connecting, the Mini keeps its states and its Home Assistant entitie
 
   // The entities: exactly those of the list, each on a state that the Mini
   // keeps and with a command that the Mini has subscribed to.
-  const commands = await until(() => broker.subscriptions(clientId), now => Object.keys(now ?? {}).length === Object.keys(COMMANDS).length, 5);
-  assert.deepEqual(commands, Object.fromEntries(Object.entries(COMMANDS).map(([suffix, qos]) => [`${base}/${suffix}`, qos])));
+  const wantCommands = expectedCommands(on);
+  const commands = await until(() => broker.subscriptions(clientId), now => Object.keys(now ?? {}).length === Object.keys(wantCommands).length, 5);
+  assert.deepEqual(commands, wantCommands);
   const configs = Object.keys(retained).filter(topic => topic.startsWith('homeassistant/'));
   assert.deepEqual(configs.sort(), ENTITIES.map(config).sort(), 'the entities that the broker keeps');
   for (const entity of ENTITIES) {
@@ -206,8 +219,59 @@ test('the Mini connects and subscribes again after the MQTT broker closed its co
   assert.equal(broker.drop(clientId), true, 'the broker closed the Mini\'s connection');
   await until(() => broker.connects(clientId), now => now > connects, 25);
   await until(() => mini.rpc('getMqttStatus'), status => status.connected === true, 10);
-  const want = Object.fromEntries(Object.entries(COMMANDS).map(([suffix, qos]) => [`${base}/${suffix}`, qos]));
+  const want = expectedCommands(on);
   await until(() => broker.subscriptions(clientId), now => assert.deepEqual(now, want) ?? true, 5);
+  await on.memoryUnchanged();
+});
+
+test('MQTT display/card/set updates the display card cache on device and fleet topics, and ignores retained messages', { timeout: 120_000 }, async t => {
+  const on = await onBroker(t);
+  const { mini, broker, clientId, base, settings } = on;
+  const api = await apiAccess(mini);
+  on.beforeClose(async () => {
+    await mini.open();
+    await api.restore();
+  });
+  const view = await api.token('view');
+  const want = expectedCommands(on);
+  await until(() => broker.subscriptions(clientId), now => Object.keys(now ?? {}).length === Object.keys(want).length, 10);
+  await mini.leave();
+
+  const readCard = async () => (await api.request('/api/display/card', view.secret, { method: 'GET' })).json;
+  const devCard = await until(
+    async () => {
+      assert.equal(
+        broker.publish(`${base}/display/card/set`, JSON.stringify({ layout: 'unraid_array_bay', ttl_sec: 120, telemetry: { capacity: 61 } }), { qos: 0 }),
+        1,
+      );
+      await sleep(250);
+      return readCard();
+    },
+    now => now?.available === true && now?.card?.layout === 'unraid_array_bay' && now?.card?.telemetry?.capacity === 61,
+    15,
+  );
+  assert.equal(devCard.card.telemetry.capacity, 61);
+
+  const fleetCard = await until(
+    async () => {
+      assert.equal(
+        broker.publish(`${settings.base_topic}/display/card/set`, JSON.stringify({ layout: 'unraid_array_bay', ttl_sec: 120, telemetry: { capacity: 64 } }), { qos: 0 }),
+        1,
+      );
+      await sleep(250);
+      return readCard();
+    },
+    now => now?.available === true && now?.card?.telemetry?.capacity === 64,
+    15,
+  );
+  assert.equal(fleetCard.card.telemetry.capacity, 64);
+
+  broker.publish(`${base}/display/card/set`, JSON.stringify({ layout: 'unraid_array_bay', ttl_sec: 120, telemetry: { capacity: 99 } }), { qos: 0, retain: true });
+  await sleep(800);
+  const afterRetained = await readCard();
+  assert.equal(afterRetained.card.telemetry.capacity, 64);
+
+  await mini.open();
   await on.memoryUnchanged();
 });
 

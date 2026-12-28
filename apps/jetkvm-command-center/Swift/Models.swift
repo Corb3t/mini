@@ -768,6 +768,72 @@ struct DeskCardWidget: Codable, Equatable, Sendable {
         return max(45, best > 0 ? best : defaultTTL)
     }
 
+    static func fromDeviceCardEnvelope(_ root: [String: Any], fallbackTitle: String) -> DeskCardWidget? {
+        if let avail = root["available"] as? Bool, !avail {
+            return nil
+        }
+        let elapsedSec = max(0, ((root["elapsed_sec"] ?? root["elapsedSec"]) as? NSNumber)?.intValue ?? 0)
+        guard let card = (root["card"] as? [String: Any]) ?? (root["available"] == nil ? root : nil) else {
+            return nil
+        }
+        let rawLayout = (card["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let layout = (rawLayout?.isEmpty == false && rawLayout != "none") ? rawLayout : nil
+        let isHomelab = layout.map { bambuFaceLayouts.contains($0) || unraidFaceLayouts.contains($0) } ?? false
+        let isMacFace = layout.map { macFaceLayouts.contains($0) } ?? false
+        let telDict = card["telemetry"] as? [String: Any]
+        let macTel = (!isHomelab && telDict != nil) ? MacDisplayTelemetry.parse(telDict) : nil
+        let rawTel = (isHomelab && telDict != nil) ? telDict?.mapValues(JSONValue.fromAny) : nil
+
+        let ttlRaw = ((card["ttl_sec"] ?? card["ttlSec"]) as? NSNumber)?.intValue ?? 0
+        let ageRaw = ((card["age_sec"] ?? card["ageSec"]) as? NSNumber)?.intValue ?? 0
+        let ttlSec = ttlRaw > 0 ? ttlRaw : (isHomelab ? 900 : 45)
+        let ageSec = max(0, ageRaw + elapsedSec)
+
+        let rawTitle = (card["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title: String
+        if let rawTitle, !rawTitle.isEmpty {
+            title = rawTitle
+        } else if let layout, !layout.isEmpty {
+            title = fallbackTitle.isEmpty ? layout : fallbackTitle
+        } else {
+            title = fallbackTitle.isEmpty ? "Display Card" : fallbackTitle
+        }
+
+        let rawTag = (card["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tag = (rawTag?.isEmpty == false) ? rawTag! : "LIVE"
+
+        let rawValue = (card["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value: String
+        if let rawValue, !rawValue.isEmpty {
+            value = rawValue
+        } else if let macTel, macTel.missing != true {
+            value = "\(Int(macTel.cpu.rounded()))% CPU"
+        } else {
+            value = "--"
+        }
+
+        let tone = max(1, min(5, (card["tone"] as? NSNumber)?.intValue ?? 1))
+        let bars = (card["bars"] as? [NSNumber])?.map(\.intValue) ?? []
+        let rows = (card["rows"] as? [[String]]) ?? []
+        let mode = nativeMode(forLayout: layout) ?? (isMacFace ? "macface" : "deskhub")
+
+        return DeskCardWidget(
+            title: title,
+            tag: tag,
+            value: value,
+            tone: tone,
+            bars: bars,
+            rows: rows,
+            ttlSec: ttlSec,
+            ageSec: ageSec,
+            mode: mode,
+            faceId: layout,
+            layout: layout,
+            telemetry: macTel,
+            rawTelemetry: rawTel
+        )
+    }
+
     func clampedWirePayload(activate: Bool) -> [String: Any] {
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
         let cleanTag = String((tag.isEmpty ? "LIVE" : tag).trimmingCharacters(in: .whitespacesAndNewlines).prefix(15))
@@ -953,6 +1019,7 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var wolDevices: [LiveWOLDevice] = []
     var tokenRole: String?
     var osServicesConnected: Bool = false
+    var osServicesStatusReady: Bool = false
     var osServicesVersion: String?
     var osServicesVideoActive: Bool = false
     var osServicesVideoEnabledSetting: Bool = false
@@ -960,6 +1027,14 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var osServicesAvailableDisplays: [String] = []
     var guestClipboardReady: Bool = false
     var guestTerminalReady: Bool = false
+    var hostCpuPct: Double?
+    var hostMemPct: Int?
+    var hostLoad1m: Double?
+    var hostThermalState: Int?
+    var hostOnAc: Bool?
+    var hostBatteryPct: Int?
+    var hostSessionLocked: Bool?
+    var hostSensitiveContext: Bool?
     var media: [LiveMediaItem]?
     var deskCard: DeskCardWidget?
     var rttHistory: [Int] = []
@@ -1045,6 +1120,7 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var usbState: String?
     var firmware: String?
     var osServicesConnected: Bool
+    var osServicesStatusReady: Bool
     var osServicesVersion: String?
     var osServicesVideoActive: Bool
     var osServicesVideoEnabledSetting: Bool
@@ -1052,6 +1128,14 @@ struct LiveDeviceUIModel: Codable, Equatable, Identifiable, Sendable {
     var osServicesAvailableDisplays: [String]
     var guestClipboardReady: Bool
     var guestTerminalReady: Bool
+    var hostCpuPct: Double?
+    var hostMemPct: Int?
+    var hostLoad1m: Double?
+    var hostThermalState: Int?
+    var hostOnAc: Bool?
+    var hostBatteryPct: Int?
+    var hostSessionLocked: Bool?
+    var hostSensitiveContext: Bool?
     var tokenConfigured: Bool
     var tokenSource: String?
     var tokenRole: String?
@@ -1257,6 +1341,7 @@ enum PureLiveProjection {
             usbState: snap?.usbState,
             firmware: snap?.firmware,
             osServicesConnected: snap?.osServicesConnected ?? false,
+            osServicesStatusReady: snap?.osServicesStatusReady ?? false,
             osServicesVersion: snap?.osServicesVersion,
             osServicesVideoActive: snap?.osServicesVideoActive ?? false,
             osServicesVideoEnabledSetting: snap?.osServicesVideoEnabledSetting ?? false,
@@ -1264,6 +1349,14 @@ enum PureLiveProjection {
             osServicesAvailableDisplays: snap?.osServicesAvailableDisplays ?? [],
             guestClipboardReady: snap?.guestClipboardReady ?? false,
             guestTerminalReady: snap?.guestTerminalReady ?? false,
+            hostCpuPct: snap?.hostCpuPct,
+            hostMemPct: snap?.hostMemPct,
+            hostLoad1m: snap?.hostLoad1m,
+            hostThermalState: snap?.hostThermalState,
+            hostOnAc: snap?.hostOnAc,
+            hostBatteryPct: snap?.hostBatteryPct,
+            hostSessionLocked: snap?.hostSessionLocked,
+            hostSensitiveContext: snap?.hostSensitiveContext,
             tokenConfigured: hasToken,
             tokenSource: tokenSource,
             tokenRole: snap?.tokenRole,

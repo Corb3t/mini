@@ -1259,6 +1259,33 @@ final class LiveFleetCoordinator: ObservableObject {
         let netBars = snap?.netHistory ?? dev.netHistory
         let txBps = snap?.netTxBps ?? dev.netTxBps ?? 0
         let rxBps = snap?.netRxBps ?? dev.netRxBps ?? 0
+        if parts.first == "host", parts.count >= 2 {
+            switch parts[1] {
+            case "cpu":
+                let cpu = snap?.hostCpuPct ?? dev.hostCpuPct
+                let val = cpu.map { "\(Int($0.rounded()))%" } ?? "--"
+                return ("Host CPU", val, (cpu ?? 0) >= 85 ? 4 : 1, rttBars, dev.name)
+            case "ram":
+                let ram = snap?.hostMemPct ?? dev.hostMemPct
+                let val = ram.map { "\($0)%" } ?? "--"
+                return ("Host RAM", val, (ram ?? 0) >= 90 ? 4 : 1, rttBars, dev.name)
+            case "load":
+                let load = snap?.hostLoad1m ?? dev.hostLoad1m
+                let val = load.map { String(format: "%.1f", $0) } ?? "--"
+                return ("Load 1m", val, 2, rttBars, dev.name)
+            case "lock":
+                let sens = snap?.hostSensitiveContext ?? dev.hostSensitiveContext
+                let locked = snap?.hostSessionLocked ?? dev.hostSessionLocked
+                let val: String
+                if sens == true { val = "Secure input" }
+                else if locked == true { val = "Locked" }
+                else if locked == false { val = "Unlocked" }
+                else { val = "--" }
+                return ("Session", val, (sens == true || locked == true) ? 4 : 1, [], dev.name)
+            default:
+                return nil
+            }
+        }
         let field = parts.count >= 2 ? parts[1] : pointId
         switch field {
         case "res":
@@ -2311,6 +2338,7 @@ final class LiveFleetCoordinator: ObservableObject {
             let wMode = ov?.widgetMode
             let wFace = ov?.widgetFaceId ?? "auto"
             let needsActivate = pendingDisplayActivation.contains(dev.id)
+            let deviceIngestedCard = snap.deskCard
             var candidateCard: DeskCardWidget?
             var pushedThisTick = false
             if (wMode == "composite" || wMode == "ondevice"), let recipe = ov?.widgetRecipe {
@@ -2385,7 +2413,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     updatedOv.widgetFaceId = activeLayout
                     overrides[dev.id] = updatedOv
                 }
-                let baseCard = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"] ?? ov?.customWidget
+                let baseCard = deskHubCards["mac_\(layoutId)"] ?? deskHubCards["mac_pulse"] ?? deviceIngestedCard ?? ov?.customWidget
                 if var c = baseCard {
                     c.layout = layoutId
                     c.mode = "macface"
@@ -2416,7 +2444,7 @@ final class LiveFleetCoordinator: ObservableObject {
                     updatedOv.widgetFaceId = activeLayout
                     overrides[dev.id] = updatedOv
                 }
-                let baseCard = deskHubCards[layoutId] ?? deskHubCards[defaultLayout] ?? ov?.customWidget
+                let baseCard = deskHubCards[layoutId] ?? deskHubCards[defaultLayout] ?? deviceIngestedCard ?? ov?.customWidget
                 if var c = baseCard {
                     c.layout = layoutId
                     c.mode = wMode
@@ -2430,7 +2458,7 @@ final class LiveFleetCoordinator: ObservableObject {
                 }
             } else if wMode == "deskhub" {
                 var baseCard = (wFace == "auto") ? activeDeskHubCard(for: dev) : (deskHubCards[wFace] ?? activeDeskHubCard(for: dev))
-                if baseCard == nil { baseCard = ov?.customWidget }
+                if baseCard == nil { baseCard = deviceIngestedCard ?? ov?.customWidget }
                 if var c = baseCard {
                     let customTitle = (ov?.widgetRecipe?.title ?? ov?.customWidget?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !customTitle.isEmpty {
@@ -2448,7 +2476,7 @@ final class LiveFleetCoordinator: ObservableObject {
                         pollSnapshots[dev.id] = snap
                     }
                 }
-            } else if let autoCard = activeDeskHubCard(for: dev) {
+            } else if let autoCard = activeDeskHubCard(for: dev) ?? deviceIngestedCard {
                 candidateCard = autoCard
                 if !needsActivate {
                     snap.deskCard = autoCard

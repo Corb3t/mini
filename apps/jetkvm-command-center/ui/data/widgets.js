@@ -272,6 +272,13 @@ function formatResetReason(raw) {
   return s.slice(0, 14)
 }
 
+const HOST_POINT_SPECS = [
+  ['host:cpu', 'Host CPU Usage'],
+  ['host:ram', 'Host Memory Usage'],
+  ['host:load', 'Host 1m Load'],
+  ['host:lock', 'Host Session State']
+]
+
 const KVM_POINT_SPECS = [
   ['kvm:res', 'Video Resolution'],
   ['kvm:fps', 'Video Frame Rate'],
@@ -342,10 +349,38 @@ export function resolveDataPoint(pointId, d, liveDeskHubCards = {}) {
     }
   }
 
-  const field = parts.length >= 2 ? parts[1] : pointId
   const rttBars = d.isLive
     ? (Array.isArray(d.rttHistory) ? d.rttHistory : [])
     : [88, 89, 90, 89, 91, 90, 90, 91, 92, 90, 91, 91]
+
+  if (parts[0] === 'host') {
+    const hf = parts[1] || ''
+    if (hf === 'cpu') {
+      const val = d.hostCpuPct != null ? Math.round(d.hostCpuPct) + '%' : (!d.isLive ? '14%' : '--')
+      return { label: 'Host CPU', value: val, tone: (d.hostCpuPct != null && d.hostCpuPct >= 85) ? 4 : 1, bars: rttBars, sourceTitle: d.name }
+    }
+    if (hf === 'ram') {
+      const val = d.hostMemPct != null ? d.hostMemPct + '%' : (!d.isLive ? '58%' : '--')
+      return { label: 'Host RAM', value: val, tone: (d.hostMemPct != null && d.hostMemPct >= 90) ? 4 : 1, bars: rttBars, sourceTitle: d.name }
+    }
+    if (hf === 'load') {
+      const val = d.hostLoad1m != null ? Number(d.hostLoad1m).toFixed(1) : (!d.isLive ? '1.2' : '--')
+      return { label: 'Load 1m', value: val, tone: 2, bars: rttBars, sourceTitle: d.name }
+    }
+    if (hf === 'lock') {
+      const val = d.hostSensitiveContext
+        ? 'Secure input'
+        : d.hostSessionLocked === true
+        ? 'Locked'
+        : d.hostSessionLocked === false
+        ? 'Unlocked'
+        : (!d.isLive ? 'Unlocked' : '--')
+      return { label: 'Session', value: val, tone: (d.hostSensitiveContext || d.hostSessionLocked) ? 4 : 1, bars: [], sourceTitle: d.name }
+    }
+    return null
+  }
+
+  const field = parts.length >= 2 ? parts[1] : pointId
   const mcpBars = d.isLive
     ? (Array.isArray(d.mcpHistory) ? d.mcpHistory : [])
     : [16, 16, 16, 44, 44, 16, 16, 44, 16, 16, 16, 44]
@@ -477,6 +512,17 @@ export function buildDataPointOptionGroups(d, liveDeskHubCards = {}, includeNone
     groups.push({
       label: d?.isLive ? 'Live Homelab & Studio (Desk Hub)' : 'Simulated Homelab & Studio',
       options: hubOpts
+    })
+  }
+
+  if (!d?.isLive || d.osServicesStatusReady || d.hostCpuPct != null) {
+    const hostOpts = HOST_POINT_SPECS.map(([pid, friendly]) => {
+      const res = resolveDataPoint(pid, d, liveDeskHubCards)
+      return [pid, friendly + ' (' + (res ? res.value : '--') + ')']
+    })
+    groups.push({
+      label: (d?.name || 'Host') + ' OS Telemetry (Service 7)',
+      options: hostOpts
     })
   }
 

@@ -2095,10 +2095,15 @@ static void handle_accessibility(osvc_session_t *s, const uint8_t *payload,
 static void handle_status_snapshot(osvc_session_t *s, const uint8_t *payload,
                                    size_t length)
 {
+    if (!s->status_registered) {
+        return;
+    }
     if (length < OSVC_STATUS_SNAPSHOT_HEADER_LEN ||
         length - OSVC_STATUS_SNAPSHOT_HEADER_LEN > OSVC_STATUS_JSON_MAX ||
-        payload[4] > OSVC_STATUS_FAILED ||
-        (payload[5] | payload[6] | payload[7]) != 0U) {
+        payload[4] > OSVC_STATUS_BUSY ||
+        (payload[5] | payload[6] | payload[7]) != 0U ||
+        (payload[4] != OSVC_STATUS_OK &&
+         length != OSVC_STATUS_SNAPSHOT_HEADER_LEN)) {
         fault_service(s, OSVC_SERVICE_STATUS, "invalid status.snapshot");
         return;
     }
@@ -2131,19 +2136,15 @@ static void handle_status(osvc_session_t *s, const uint8_t *payload,
 {
     switch (s->kind) {
     case OSVC_STATUS_CAPABILITIES:
-        if (length != 4U) {
-            fault_service(s, OSVC_SERVICE_STATUS,
-                          "invalid status.capabilities");
-            return;
+        if (parse_flag_capabilities(s, OSVC_SERVICE_STATUS, payload, length,
+                                    OSVC_STATUS_FLAG_SNAPSHOT,
+                                    &s->status_registered)) {
+            s->status_flags =
+                s->status_registered ? OSVC_STATUS_FLAG_SNAPSHOT : 0U;
+            if (!s->status_registered) {
+                fail_status(s);
+            }
         }
-        s->service_faulted[OSVC_SERVICE_STATUS] = false;
-        s->status_flags = osvc_get_u32(payload);
-        s->status_registered =
-            (s->status_flags & OSVC_STATUS_FLAG_SNAPSHOT) != 0U;
-        if (!s->status_registered) {
-            fail_status(s);
-        }
-        notify_state(s);
         return;
     case OSVC_STATUS_SNAPSHOT:
         handle_status_snapshot(s, payload, length);

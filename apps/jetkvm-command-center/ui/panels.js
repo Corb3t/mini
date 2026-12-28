@@ -430,6 +430,9 @@ export function Console({
         ${statusIsWarn && icon('warn', 13)}
         <span>${statusText}</span>
       </span>
+      ${d.isLive && d.hostCpuPct != null && html`<span class="caption" title="Service 7 host telemetry">CPU ${Math.round(d.hostCpuPct)}%${d.hostMemPct != null ? ' · RAM ' + d.hostMemPct + '%' : ''}</span>`}
+      ${d.isLive && d.hostSessionLocked && html`<span class="subtle lcd-pill" title="Host OS screen is locked (keyboard input remains enabled to unlock)">Host locked</span>`}
+      ${d.isLive && d.hostSensitiveContext && html`<span class="subtle lcd-pill warn-pill" title="Host OS reports secure input active (password field or prompt)">Secure input</span>`}
       <span class="spacer"></span>
       ${(activeInputErr || opErr)
         ? html`<button type="button" class="subtle compact-btn op-recover-btn" onClick=${() => { clearInputError(d.id); go('clearOpError', d.id) }}>Dismiss</button>`

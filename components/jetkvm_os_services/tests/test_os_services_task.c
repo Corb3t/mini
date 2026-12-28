@@ -227,6 +227,12 @@ esp_err_t webrtc_transport_ingest_display_card_json(const char *json,
     return ESP_OK;
 }
 
+esp_err_t webrtc_transport_ingest_fallback_display_card_json(const char *json,
+                                                             size_t length)
+{
+    return webrtc_transport_ingest_display_card_json(json, length);
+}
+
 /* A change the browser makes while the task is stalled in a USB write,
  * behind clipboard requests that fill the command queue, still reaches the
  * session. */

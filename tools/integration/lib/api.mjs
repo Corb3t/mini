@@ -43,7 +43,7 @@ export async function apiAccess(mini) {
     created.clear();
     if (!found) await mini.rpc('setApiAccessEnabled', { enabled: false });
   };
-  return { token, restore, anonymous: (method, params) => call('/api/rpc', null, method, params), call };
+  return { token, restore, anonymous: (method, params) => call('/api/rpc', null, method, params), call, request };
 }
 
 export function jpegSize(bytes) {

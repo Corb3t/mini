@@ -274,6 +274,7 @@ export default function InfoBar({ deviceName }: { deviceName?: string | null }) 
             <Light on={osServices.connected} label={m.info_os_services()} />
             <Light on={osServices.video} label={m.info_guest_video()} />
             <Light on={osServices.clipboard} label={m.info_guest_clipboard()} />
+            <Light on={Boolean(osServices.status)} label={m.info_guest_status()} />
           </>
         )}
 

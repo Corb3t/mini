@@ -62,12 +62,35 @@ test('a token calls the methods of its role without a browser session, until a p
   assert.deepEqual(refusal(await control.rpc('noSuchMethod')), [200, NO_METHOD]);
 
   const tools = async token => (await token.mcp('tools/list')).json.result.tools.map(tool => tool.name);
-  assert.deepEqual(await tools(view), ['screenshot', 'zoom'], 'the tools of the View role');
+  assert.deepEqual(await tools(view), ['screenshot', 'zoom', 'network_summary', 'device_status', 'host_status'], 'the tools of the View role');
   const controlTools = await tools(control);
   assert.ok(controlTools.includes('type_text') && !controlTools.includes('call_method'),
     `the Control role has type_text and not call_method: ${controlTools.join(', ')}`);
   const hidden = await control.tool('call_method', { method: 'getNetworkSettings' });
   assert.equal(hidden, undefined, 'a tool above the role of the token is not callable');
+
+  assert.deepEqual(refusal(await api.request('/api/display/card', null, { method: 'GET' })), [401, NO_TOKEN], 'GET /api/display/card without a token');
+  assert.deepEqual(
+    refusal(await api.request('/api/display/card', view.secret, {
+      method: 'POST',
+      body: { layout: 'pulse', activate: false, ttl_sec: 30, telemetry: { cpu: 12, ram: 48 } },
+    })),
+    [403, ROLE_TOO_LOW],
+    'POST /api/display/card with the View role',
+  );
+  const cardBody = { layout: 'unraid_array_bay', activate: false, ttl_sec: 120, age_sec: 4, telemetry: { capacity: 77 } };
+  let cardPost = await api.request('/api/display/card', control.secret, { method: 'POST', body: cardBody });
+  if (cardPost.status === 200 && cardPost.json?.deferred) {
+    await new Promise(resolve => setTimeout(resolve, 5200));
+    cardPost = await api.request('/api/display/card', control.secret, { method: 'POST', body: cardBody });
+  }
+  assert.equal(cardPost.status, 200);
+  const cardGet = await api.request('/api/display/card', view.secret, { method: 'GET' });
+  assert.equal(cardGet.status, 200);
+  assert.equal(cardGet.json?.available, true);
+  assert.equal(typeof cardGet.json?.elapsed_sec, 'number');
+  assert.equal(cardGet.json?.card?.layout, 'unraid_array_bay');
+  assert.equal(cardGet.json?.card?.telemetry?.capacity, 77);
 
   await mini.open();
   assert.deepEqual((await mini.rpc('getApiAccess')).tokens.map(token => token.id).sort(), tokensBefore, 'the refused createApiToken made no token');

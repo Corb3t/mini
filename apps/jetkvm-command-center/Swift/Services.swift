@@ -162,6 +162,19 @@ struct JetKVMLiveTransportAdapter: Sendable {
         req.httpBody = encoded
         return req
     }
+
+    func buildDisplayCardGetRequest(
+        baseURL: URL,
+        bearerToken: String
+    ) throws -> URLRequest {
+        try validateTransportSecurity(for: baseURL)
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/display/card"))
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.clientAgentID, forHTTPHeaderField: "X-JetKVM-Agent")
+        return req
+    }
 }
 
 enum PureSwiftSelfTests {
@@ -407,6 +420,58 @@ enum PureSwiftSelfTests {
               unraidDefaultCard.resolvedNativeFaceTTL(defaultTTL: 900) == 900,
               macShortTtlCard.resolvedNativeFaceTTL(defaultTTL: 45) == 45 else {
             throw NSError(domain: "SelfTest", code: 22, userInfo: [NSLocalizedDescriptionKey: "Native face TTL resolution failed"])
+        }
+
+        let svc7Envelope: [String: Any] = [
+            "available": true,
+            "elapsed_sec": 7,
+            "card": [
+                "layout": "pulse",
+                "activate": false,
+                "ttl_sec": 45,
+                "age_sec": 0,
+                "telemetry": [
+                    "cpu": 24.5,
+                    "ram": 61.0,
+                    "down": 4.2,
+                    "up": 1.1,
+                    "agents": 0,
+                    "calls": 0
+                ]
+            ]
+        ]
+        guard let svc7Card = DeskCardWidget.fromDeviceCardEnvelope(svc7Envelope, fallbackTitle: "Mac mini"),
+              svc7Card.layout == "pulse",
+              svc7Card.mode == "macface",
+              svc7Card.ttlSec == 45,
+              svc7Card.ageSec == 7,
+              svc7Card.title == "Mac mini",
+              svc7Card.telemetry?.cpu == 24.5,
+              svc7Card.telemetry?.ram == 61.0 else {
+            throw NSError(domain: "SelfTest", code: 23, userInfo: [NSLocalizedDescriptionKey: "Service 7 display card envelope decode failed"])
+        }
+
+        let mqttEnvelope: [String: Any] = [
+            "available": true,
+            "elapsed_sec": 12,
+            "card": [
+                "layout": "unraid_array_bay",
+                "ttl_sec": 900,
+                "age_sec": 5,
+                "telemetry": [
+                    "capacity": 82,
+                    "disks_ok": 8
+                ]
+            ]
+        ]
+        guard let mqttCard = DeskCardWidget.fromDeviceCardEnvelope(mqttEnvelope, fallbackTitle: "Alexandria"),
+              mqttCard.layout == "unraid_array_bay",
+              mqttCard.mode == "unraidface",
+              mqttCard.ttlSec == 900,
+              mqttCard.ageSec == 17,
+              mqttCard.telemetry == nil,
+              case .number(82)? = mqttCard.rawTelemetry?["capacity"] else {
+            throw NSError(domain: "SelfTest", code: 24, userInfo: [NSLocalizedDescriptionKey: "MQTT unraid display card envelope decode failed"])
         }
 
         let now = Date()

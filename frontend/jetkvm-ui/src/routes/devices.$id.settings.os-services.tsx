@@ -277,43 +277,43 @@ function OsServicesSettingsPage() {
           )}
 
           {osServices.fingerprint && (
-            <div className="flex items-center justify-between gap-x-8">
-              <SettingsItem
-                title={m.os_services_fingerprint_title()}
-                description={
-                  osServices.approvalPending ? (
-                    <span className="text-amber-700 dark:text-amber-500">
-                      {m.os_services_fingerprint_pending()}
-                    </span>
-                  ) : (
-                    m.os_services_fingerprint_description()
-                  )
-                }
-              />
-              <div className="flex items-center">
-                <GridCard className="rounded-r-none">
-                  <div className="flex h-[34px] items-center px-3 font-mono text-xs whitespace-nowrap text-black select-all dark:text-white">
-                    {osServices.fingerprint}
-                  </div>
-                </GridCard>
-                <Button
-                  className="rounded-l-none border-l-slate-800/30 dark:border-slate-300/20"
-                  size="SM"
-                  type="button"
-                  theme="light"
-                  LeadingIcon={LuCopy}
-                  data-testid="os-services-fingerprint-copy"
-                  onClick={async () => {
-                    const id = osServices.fingerprint;
-                    if (await copy(id)) {
-                      notifications.success(m.os_services_fingerprint_copy_success({ id }));
-                    } else {
-                      notifications.error(m.os_services_fingerprint_copy_error());
-                    }
-                  }}
-                />
-              </div>
-            </div>
+            <SettingsItem
+              title={m.os_services_fingerprint_title()}
+              description={
+                osServices.approvalPending ? (
+                  <span className="text-amber-700 dark:text-amber-500">
+                    {m.os_services_fingerprint_pending()}
+                  </span>
+                ) : (
+                  m.os_services_fingerprint_description()
+                )
+              }
+              action={
+                <div className="flex items-center">
+                  <GridCard className="rounded-r-none">
+                    <div className="flex h-[34px] items-center px-3 font-mono text-xs whitespace-nowrap text-black select-all dark:text-white">
+                      {osServices.fingerprint}
+                    </div>
+                  </GridCard>
+                  <Button
+                    className="rounded-l-none border-l-slate-800/30 dark:border-slate-300/20"
+                    size="SM"
+                    type="button"
+                    theme="light"
+                    LeadingIcon={LuCopy}
+                    data-testid="os-services-fingerprint-copy"
+                    onClick={async () => {
+                      const id = osServices.fingerprint;
+                      if (await copy(id)) {
+                        notifications.success(m.os_services_fingerprint_copy_success({ id }));
+                      } else {
+                        notifications.error(m.os_services_fingerprint_copy_error());
+                      }
+                    }}
+                  />
+                </div>
+              }
+            />
           )}
 
           <SettingsSection>

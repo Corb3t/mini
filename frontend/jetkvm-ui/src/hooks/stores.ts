@@ -248,6 +248,7 @@ export interface OsServicesStatus {
   // Why the sender's video service faulted, while it is faulted.
   videoError?: string;
   clipboard: boolean;
+  status?: boolean;
   // The sender waits for its user to approve this KVM's key.
   approvalPending: boolean;
   // This KVM's key, as the sender's approval dialog shows it; empty until
@@ -261,6 +262,7 @@ const noOsServices: OsServicesStatus = {
   video: false,
   videoRegistered: false,
   clipboard: false,
+  status: false,
   approvalPending: false,
   fingerprint: "",
 };
