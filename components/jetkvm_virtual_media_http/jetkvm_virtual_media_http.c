@@ -40,6 +40,10 @@
 #define HTTP_DISCARD_CONFIRM_HEADER "X-JetKVM-Diagnostic"
 #define HTTP_DISCARD_CONFIRM_VALUE "http-discard-v1"
 #define UPLOAD_DMA_ALIGNMENT 128U
+#define UPLOAD_QUEUED_FRAME_OVERHEAD 128U
+#define UPLOAD_RESERVE_ATTEMPTS 5U
+#define UPLOAD_RESERVE_RETRY_MS 20U
+#define UPLOAD_IDLE_TLS_CLOSE_WAIT_MS 250U
 #ifndef JETKVM_HTTP_UPLOAD_INTERNAL_DIRECT
 #define JETKVM_HTTP_UPLOAD_INTERNAL_DIRECT 1
 #endif
@@ -820,8 +824,53 @@ static bool allocate_upload_buffers(uint8_t **allocations, bool fallback_to_psra
     return true;
 }
 
+/* Body bytes that arrive before the handler reads them wait in lwIP's receive
+ * queue, each frame in its own PSRAM block. They are part of the TCP window
+ * that admission charges, and free PSRAM no longer has them. Nor has it the
+ * headers, pbuf and heap block of each frame, 137 to 146 B on the Ethernet
+ * board. FIONREAD needs CONFIG_LWIP_SO_RCVBUF. */
+static size_t queued_request_psram(httpd_req_t *request)
+{
+    int queued = 0;
+    const int fd = httpd_req_to_sockfd(request);
+    if (fd < 0 || lwip_ioctl(fd, FIONREAD, &queued) != 0 || queued <= 0) {
+        return 0U;
+    }
+    const size_t frames =
+        ((size_t)queued + CONFIG_LWIP_TCP_MSS - 1U) / CONFIG_LWIP_TCP_MSS;
+    const size_t allocated =
+        (size_t)queued + frames * UPLOAD_QUEUED_FRAME_OVERHEAD;
+    return allocated < JETKVM_MEMORY_HTTP_TCP_RECEIVE_MAX_BYTES ?
+        allocated : JETKVM_MEMORY_HTTP_TCP_RECEIVE_MAX_BYTES;
+}
+
+static void (*s_close_idle_tls)(uint32_t timeout_ms);
+
+/* The connections that a browser keeps open after it loaded the page over
+ * HTTPS hold about 37 KB of PSRAM each, so a denied upload closes the idle
+ * ones. While the body arrives, frames that lwIP has not queued yet take PSRAM
+ * that no count names, and more of them arrive between the count and the
+ * reading of free PSRAM. The queue is full or steady within milliseconds. */
+static bool reserve_upload_memory(
+    httpd_req_t *request, const char *owner,
+    jetkvm_memory_policy_request_t memory_request, unsigned attempts,
+    jetkvm_memory_policy_reservation_t *reservation)
+{
+    for (;;) {
+        memory_request.psram_allocated_bytes = queued_request_psram(request);
+        if (jetkvm_memory_policy_reserve(owner, &memory_request, reservation)) {
+            return true;
+        }
+        if (--attempts == 0U) {
+            return false;
+        }
+        s_close_idle_tls(UPLOAD_IDLE_TLS_CLOSE_WAIT_MS);
+        vTaskDelay(pdMS_TO_TICKS(UPLOAD_RESERVE_RETRY_MS));
+    }
+}
+
 static bool allocate_upload_buffers_with_fallback(
-    uint8_t **allocations, bool *fallback_to_psram,
+    httpd_req_t *request, uint8_t **allocations, bool *fallback_to_psram,
     jetkvm_memory_policy_reservation_t *reservation,
     const jetkvm_memory_policy_request_t *fallback_request)
 {
@@ -837,27 +886,13 @@ static bool allocate_upload_buffers_with_fallback(
      * receiving any bytes, just as for a denied Internal/DMA reservation. */
     ESP_LOGW(TAG, "Internal/DMA upload allocation failed; trying external-DMA PSRAM pipeline");
     jetkvm_memory_policy_release(reservation);
-    if (!jetkvm_memory_policy_reserve(
-            "http-storage-upload-psram", fallback_request, reservation)) {
+    if (!reserve_upload_memory(request, "http-storage-upload-psram",
+                               *fallback_request, UPLOAD_RESERVE_ATTEMPTS,
+                               reservation)) {
         return false;
     }
     *fallback_to_psram = true;
     return allocate_upload_buffers(allocations, true);
-}
-
-/* Body bytes that arrived before the handler ran wait in lwIP's receive
- * queue, each frame in its own PSRAM block. They are part of the TCP window
- * that admission charges, and free PSRAM no longer has them. FIONREAD needs
- * CONFIG_LWIP_SO_RCVBUF. */
-static size_t queued_request_bytes(httpd_req_t *request)
-{
-    int queued = 0;
-    const int fd = httpd_req_to_sockfd(request);
-    if (fd < 0 || lwip_ioctl(fd, FIONREAD, &queued) != 0 || queued <= 0) {
-        return 0U;
-    }
-    return (size_t)queued < JETKVM_MEMORY_HTTP_TCP_RECEIVE_MAX_BYTES ?
-        (size_t)queued : JETKVM_MEMORY_HTTP_TCP_RECEIVE_MAX_BYTES;
 }
 
 static esp_err_t upload_handler_sync(httpd_req_t *request, uint32_t access_epoch)
@@ -905,7 +940,6 @@ static esp_err_t upload_handler_sync(httpd_req_t *request, uint32_t access_epoch
     const bool local_control_start = local_upload_lease_take(upload_id);
 #endif
 
-    const size_t queued_bytes = queued_request_bytes(request);
 #if JETKVM_HTTP_UPLOAD_INTERNAL_DIRECT
     const jetkvm_memory_policy_request_t memory_request = {
         /* The single payload is a real Internal/DMA allocation. Keep charging
@@ -920,7 +954,6 @@ static esp_err_t upload_handler_sync(httpd_req_t *request, uint32_t access_epoch
         .psram_bytes = JETKVM_MEMORY_HTTP_TCP_RECEIVE_MAX_BYTES +
                        UPLOAD_WRITER_STACK_SIZE,
         .psram_largest_block = UPLOAD_WRITER_STACK_SIZE,
-        .psram_allocated_bytes = queued_bytes,
         .storage_ingress_bytes = JETKVM_MEMORY_HTTP_INGRESS_MAX_BYTES,
     };
 #else
@@ -938,7 +971,6 @@ static esp_err_t upload_handler_sync(httpd_req_t *request, uint32_t access_epoch
                        UPLOAD_BUFFER_COUNT * UPLOAD_BUFFER_SIZE +
                        UPLOAD_WRITER_STACK_SIZE,
         .psram_largest_block = UPLOAD_BUFFER_SIZE,
-        .psram_allocated_bytes = queued_bytes,
         .storage_ingress_bytes =
             JETKVM_MEMORY_HTTP_INGRESS_MAX_BYTES,
     };
@@ -962,17 +994,19 @@ static esp_err_t upload_handler_sync(httpd_req_t *request, uint32_t access_epoch
                        UPLOAD_BUFFER_COUNT * UPLOAD_PSRAM_BUFFER_SIZE +
                        UPLOAD_WRITER_STACK_SIZE,
         .psram_largest_block = UPLOAD_PSRAM_ALLOCATION_SIZE,
-        .psram_allocated_bytes = queued_bytes,
         .storage_ingress_bytes = JETKVM_MEMORY_HTTP_INGRESS_MAX_BYTES,
     };
 #endif
     bool memory_reserved = !UPLOAD_PAYLOAD_PSRAM_FIRST &&
-        jetkvm_memory_policy_reserve(
-            "http-storage-upload", &memory_request, &memory_reservation);
+        reserve_upload_memory(
+            request, "http-storage-upload", memory_request,
+            JETKVM_HTTP_UPLOAD_INTERNAL_DIRECT ? 1U : UPLOAD_RESERVE_ATTEMPTS,
+            &memory_reservation);
 #if JETKVM_HTTP_UPLOAD_INTERNAL_DIRECT
     if (!memory_reserved) {
-        memory_reserved = jetkvm_memory_policy_reserve(
-            "http-storage-upload-psram", &fallback_memory_request,
+        memory_reserved = reserve_upload_memory(
+            request, "http-storage-upload-psram", fallback_memory_request,
+            UPLOAD_RESERVE_ATTEMPTS,
             &memory_reservation);
         fallback_to_psram = memory_reserved;
         if (fallback_to_psram && !UPLOAD_PAYLOAD_PSRAM_FIRST) {
@@ -1016,7 +1050,7 @@ static esp_err_t upload_handler_sync(httpd_req_t *request, uint32_t access_epoch
     if (pipeline_ready) {
         pipeline_stage = "payload";
         pipeline_ready = allocate_upload_buffers_with_fallback(
-            allocations, &fallback_to_psram, &memory_reservation,
+            request, allocations, &fallback_to_psram, &memory_reservation,
 #if JETKVM_HTTP_UPLOAD_INTERNAL_DIRECT
             &fallback_memory_request
 #else
@@ -1620,11 +1654,13 @@ static esp_err_t register_handler(httpd_handle_t server, const char *uri,
     return jetkvm_access_register(server, &config);
 }
 
-esp_err_t jetkvm_virtual_media_http_register(httpd_handle_t server)
+esp_err_t jetkvm_virtual_media_http_register(
+    httpd_handle_t server, void (*close_idle_tls)(uint32_t timeout_ms))
 {
-    if (server == NULL) {
+    if (server == NULL || close_idle_tls == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    s_close_idle_tls = close_idle_tls;
     esp_err_t result = register_handler(
         server, UPLOAD_URI, HTTP_POST, upload_handler);
     if (result != ESP_OK) {
