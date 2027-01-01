@@ -98,6 +98,38 @@ def _is_background_actor(agent: str, token: str, action: str, is_input: bool, cl
     return False
 
 
+def _is_high_rate_recoverable(width: int, height: int, fps: int, force_enabled: bool | None) -> bool:
+    if force_enabled is True:
+        return False
+    if not (640 <= width <= 1920 and 480 <= height <= 1080 and 23 <= fps <= 61):
+        return False
+    return width * height * fps > 1920 * 1080 * 30
+
+
+def _classify_out_of_range_fault(width: int, height: int, fps: int, force_enabled: bool | None) -> str:
+    if (width <= 0 or height <= 0 or fps <= 0) and force_enabled is not True:
+        return "1080p60 refused"
+    return "1080p60 refused" if _is_high_rate_recoverable(width, height, fps, force_enabled) else "Mode unsupported"
+
+
+def _should_auto_enable_high_rate(
+    fault: str | None,
+    role: str | None,
+    force_enabled: bool | None,
+    suppress_auto: bool,
+    attempted_key: str | None,
+    mode_key: str,
+) -> bool:
+    return (
+        fault == "1080p60 refused"
+        and role == "Admin"
+        and force_enabled is not True
+        and not suppress_auto
+        and bool(mode_key)
+        and attempted_key != mode_key
+    )
+
+
 def _format_rate_bps(bps: object) -> str:
     try:
         raw = int(bps or 0)
@@ -787,6 +819,7 @@ class JetKVMDeviceSession:
         self._usb_debugging = False
         self._tailscale_only = False
         self._jiggler_enabled = False
+        self._force_1080p60: bool | None = None
         self._wol_devices: list[dict] = []
         self._os_video_enabled_setting = False
         self._os_capture_display: str | None = None
@@ -848,6 +881,7 @@ class JetKVMDeviceSession:
         self._usb_debugging = False
         self._tailscale_only = False
         self._jiggler_enabled = False
+        self._force_1080p60 = None
         self._wol_devices = []
         self._os_video_enabled_setting = False
         self._os_capture_display = None
@@ -1227,10 +1261,14 @@ class JetKVMDeviceSession:
                     return self._attach_cached_unlocked(snap)
             elif isinstance(vid_val, dict):
                 ready = bool(vid_val.get("ready", False))
+                v_err = vid_val.get("error") if isinstance(vid_val.get("error"), str) else None
+                snap["videoError"] = v_err
                 snap["videoReady"] = ready or shot_ok
                 snap["streamingViewers"] = int(vid_val.get("streaming") or 0)
                 w = int(vid_val.get("width") or 0)
                 h = int(vid_val.get("height") or 0)
+                snap["videoWidth"] = w if w > 0 else None
+                snap["videoHeight"] = h if h > 0 else None
                 if w > 0 and h > 0:
                     snap["resolutionLabel"] = f"{w} × {h}"
                 fps_val = vid_val.get("fps")
@@ -1254,7 +1292,12 @@ class JetKVMDeviceSession:
                         if isinstance(displays, list):
                             snap["osServicesAvailableDisplays"] = [str(x) for x in displays]
                 if not ready and not shot_ok:
-                    snap["fault"] = "No HDMI"
+                    if v_err == "out_of_range":
+                        snap["fault"] = _classify_out_of_range_fault(
+                            w, h, int(snap.get("fps") or 0), self._force_1080p60
+                        )
+                    else:
+                        snap["fault"] = "No HDMI"
 
             if include_screenshot and not shot_ok and (snap.get("videoReady") or snap.get("osServicesVideoActive")):
                 ok_retry, retry_url, _ = self._fetch_screenshot_unlocked(token, allow_busy_retry=True)
@@ -1266,11 +1309,16 @@ class JetKVMDeviceSession:
                     shot_err = None
                     shot_ok = True
 
-            if not shot_ok and shot_err and not (snap.get("videoReady") and shot_err.get("httpStatus") == 503):
+            if not shot_ok and shot_err and not snap.get("fault") and not (snap.get("videoReady") and shot_err.get("httpStatus") == 503):
                 self._apply_error(shot_err, snap)
 
             now = time.monotonic()
-            if force_metadata or self._role is None or (now - self._last_meta_refresh) > 15.0:
+            needs_out_of_range_meta = (
+                snap.get("videoError") == "out_of_range"
+                and self._role == "Admin"
+                and self._force_1080p60 is None
+            )
+            if force_metadata or self._role is None or needs_out_of_range_meta or (now - self._last_meta_refresh) > 15.0:
                 if self._role is None:
                     self._role = self._detect_role_unlocked(token)
                 if force_metadata or self._firmware is None:
@@ -1362,6 +1410,9 @@ class JetKVMDeviceSession:
                             self._tailscale_only = bool(ts_val.get("enabled", False))
                     else:
                         self._tailscale_only = False
+                    ok_f60, f60_val, _ = self._call_rpc_unlocked("getForce1080p60Capture", token)
+                    if ok_f60 and isinstance(f60_val, dict) and isinstance(f60_val.get("enabled"), bool):
+                        self._force_1080p60 = bool(f60_val["enabled"])
                     ok_os, os_val, _ = self._call_rpc_unlocked("getOsServicesSettings", token)
                     if ok_os and isinstance(os_val, dict):
                         self._os_video_enabled_setting = bool(os_val.get("video_enabled", False))
@@ -1380,7 +1431,15 @@ class JetKVMDeviceSession:
                 self._media = self._fetch_storage_media_unlocked(token)
                 self._last_meta_refresh = now
 
-            return self._attach_cached_unlocked(snap)
+            snap = self._attach_cached_unlocked(snap)
+            if not shot_ok and not snap.get("videoReady") and snap.get("videoError") == "out_of_range":
+                snap["fault"] = _classify_out_of_range_fault(
+                    int(snap.get("videoWidth") or 0),
+                    int(snap.get("videoHeight") or 0),
+                    int(snap.get("fps") or 0),
+                    snap.get("force1080p60Enabled"),
+                )
+            return snap
 
     def _attach_cached_unlocked(self, snap: dict) -> dict:
         snap["tokenRole"] = self._role
@@ -1407,6 +1466,7 @@ class JetKVMDeviceSession:
         snap["usbDebuggingActive"] = self._usb_debugging
         snap["tailscaleOnlyEnabled"] = self._tailscale_only
         snap["jigglerEnabled"] = self._jiggler_enabled
+        snap["force1080p60Enabled"] = self._force_1080p60
         snap["wolDevices"] = list(self._wol_devices)
         snap["osServicesVideoEnabledSetting"] = self._os_video_enabled_setting
         snap["osServicesCaptureDisplay"] = self._os_capture_display
@@ -1639,6 +1699,19 @@ class JetKVMDeviceSession:
                     "shot": None,
                 }
             return {"ok": False, "message": str((err or {}).get("message") or "Jiggler update failed"), "shot": None}
+
+    def set_force_1080p60(self, enabled: bool, token: str) -> dict:
+        with self._lock:
+            ok, _, err = self._call_rpc_unlocked("setForce1080p60Capture", token, {"enabled": bool(enabled)})
+            if ok:
+                self._force_1080p60 = bool(enabled)
+                self._last_meta_refresh = 0.0
+                return {
+                    "ok": True,
+                    "message": "Enabled 1080p60 capture (encoded at 30 fps)" if enabled else "Restored default 1080p60 limit",
+                    "shot": None,
+                }
+            return {"ok": False, "message": str((err or {}).get("message") or "1080p60 update failed"), "shot": None}
 
     def send_wol(self, mac_address: str, broadcast_ip: str | None, token: str) -> dict:
         with self._lock:
@@ -2041,6 +2114,7 @@ class LiveFleetHub:
         self._last_bg_widget_push_at: dict[str, float] = {}
         self._pending_display_activation: set[str] = set()
         self._auto_healed_stale_displays: dict[str, str] = {}
+        self._auto_healed_high_rate_modes: dict[str, str] = {}
         self.devices: list[dict] = []
         self.polling_paused = False
 
@@ -2817,8 +2891,16 @@ class LiveFleetHub:
                 tasks.append((dev["id"], sess, token))
 
             if tasks:
-                def _poll_with_heal(dev_id: str, sess: JetKVMDeviceSession, token: str, prev_healed: str | None) -> dict:
+                def _poll_with_heal(
+                    dev_id: str,
+                    sess: JetKVMDeviceSession,
+                    token: str,
+                    prev_healed: str | None,
+                    prev_high_rate: str | None,
+                    suppress_auto_1080: bool,
+                ) -> tuple[dict, str | None]:
                     snap = sess.poll(token, include_screenshots, force_metadata)
+                    attempted_high_rate: str | None = None
                     stale = str(snap.get("osServicesCaptureDisplay") or "")
                     avail = snap.get("osServicesAvailableDisplays") or []
                     if (
@@ -2840,19 +2922,44 @@ class LiveFleetHub:
                                 if fb.get("ok"):
                                     time.sleep(1.4)
                                     snap = sess.poll(token, include_screenshots, True)
-                    return snap
+                    mode_key = f"{int(snap.get('videoWidth') or 0)}x{int(snap.get('videoHeight') or 0)}@{int(snap.get('fps') or 0)}"
+                    if _should_auto_enable_high_rate(
+                        snap.get("fault"),
+                        snap.get("tokenRole"),
+                        snap.get("force1080p60Enabled"),
+                        suppress_auto_1080,
+                        prev_high_rate,
+                        mode_key,
+                    ):
+                        attempted_high_rate = mode_key
+                        heal_1080 = sess.set_force_1080p60(True, token)
+                        if heal_1080.get("ok"):
+                            time.sleep(0.9)
+                            snap = sess.poll(token, include_screenshots, True)
+                            if include_screenshots and snap.get("videoReady") and snap.get("screenshotDataURL") is None:
+                                time.sleep(0.45)
+                                snap = sess.poll(token, True, False)
+                    return snap, attempted_high_rate
 
                 with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
                     futures = [
                         (
                             dev_id,
-                            pool.submit(_poll_with_heal, dev_id, sess, token, self._auto_healed_stale_displays.get(dev_id)),
+                            pool.submit(
+                                _poll_with_heal,
+                                dev_id,
+                                sess,
+                                token,
+                                self._auto_healed_stale_displays.get(dev_id),
+                                self._auto_healed_high_rate_modes.get(dev_id),
+                                bool((self.overrides.get(dev_id) or {}).get("suppressAutoForce1080p60")),
+                            ),
                         )
                         for dev_id, sess, token in tasks
                     ]
                     for dev_id, fut in futures:
                         try:
-                            snap = fut.result(timeout=24)
+                            snap, attempted_high_rate = fut.result(timeout=24)
                         except Exception:
                             continue
                         with self._lock:
@@ -2862,6 +2969,10 @@ class LiveFleetHub:
                                 self._auto_healed_stale_displays.pop(dev_id, None)
                             elif stale_after and stale_after not in avail_after:
                                 self._auto_healed_stale_displays[dev_id] = stale_after
+                            if snap.get("videoReady") or snap.get("videoError") != "out_of_range":
+                                self._auto_healed_high_rate_modes.pop(dev_id, None)
+                            elif attempted_high_rate:
+                                self._auto_healed_high_rate_modes[dev_id] = attempted_high_rate
                             prev = self.poll_snapshots.get(dev_id)
                             if snap.get("screenshotDataURL") is None and prev:
                                 snap["screenshotDataURL"] = prev.get("screenshotDataURL")
@@ -3268,6 +3379,7 @@ class LiveFleetHub:
             "usbDebuggingActive": bool(snap.get("usbDebuggingActive", False)),
             "tailscaleOnlyEnabled": bool(snap.get("tailscaleOnlyEnabled", False)),
             "jigglerEnabled": bool(snap.get("jigglerEnabled", False)),
+            "force1080p60Enabled": snap.get("force1080p60Enabled"),
             "uptimeSeconds": snap.get("uptimeSeconds"),
             "resetReason": snap.get("resetReason"),
             "viewerConnected": bool(snap.get("viewerConnected", False)),
@@ -3612,6 +3724,17 @@ class LiveFleetHub:
             if is_write:
                 with self._lock:
                     self._last_interactive_action_at[dev_id] = time.monotonic()
+            if out["ok"] and rpc_method == "setForce1080p60Capture":
+                enabled_flag = bool((rpc_params or {}).get("enabled", False))
+                with self._lock:
+                    ov = dict(self.overrides.get(dev_id) or {})
+                    if enabled_flag:
+                        ov.pop("suppressAutoForce1080p60", None)
+                    else:
+                        ov["suppressAutoForce1080p60"] = True
+                    self.overrides[dev_id] = ov
+                    self._auto_healed_high_rate_modes.pop(dev_id, None)
+                    self._persist_config()
             if out["ok"] and is_write and rpc_method not in ("reboot", "factoryReset"):
                 self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
             resp_obj: dict[str, object] = {
@@ -3934,6 +4057,23 @@ class LiveFleetHub:
             enabled = bool(body.get("enabled", False))
             out = sess.set_jiggler(enabled, token)
             self.refresh_now(only_device_id=dev_id, include_screenshots=False, force_metadata=True)
+            return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
+
+        if action_type == "liveSetForce1080p60":
+            enabled = bool(body.get("enabled", True))
+            out = sess.set_force_1080p60(enabled, token)
+            if out["ok"]:
+                with self._lock:
+                    ov = dict(self.overrides.get(dev_id) or {})
+                    if enabled:
+                        ov.pop("suppressAutoForce1080p60", None)
+                    else:
+                        ov["suppressAutoForce1080p60"] = True
+                    self.overrides[dev_id] = ov
+                    self._auto_healed_high_rate_modes.pop(dev_id, None)
+                    self._persist_config()
+                time.sleep(0.6)
+                self.refresh_now(only_device_id=dev_id, include_screenshots=True, force_metadata=True)
             return {"ok": out["ok"], "notice": f"{dev['name']}: {out['message']}", "fleet": self.envelope()}
 
         if action_type == "liveSendWOL":
@@ -4600,6 +4740,8 @@ def run_self_test() -> None:
                     "getUsbDebuggingState": {"active": False},
                     "getLocalAccess": {"enabled": False, "remoteSession": True},
             "getTailscaleOnlyAccess": {"enabled": True},
+                    "getForce1080p60Capture": {"enabled": False},
+                    "setForce1080p60Capture": {},
                     "getOsServicesSettings": {"video_enabled": False, "capture_display": "1"},
                     "getVirtualMediaState": {"filename": None},
                     "listStorageFiles": {"files": [{"filename": "macos-recovery.img", "size": 104857600}]},
@@ -5004,6 +5146,22 @@ def run_self_test() -> None:
             assert _is_background_actor("jetkvm-desk-hub", "macbook", "getDeviceHealth", False, "") is False
             assert _is_background_actor("", "mac-mini-poller", "screenshot", False, "daemon") is True
             assert _is_background_actor("jetkvm-desk-hub", "jetkvm-desk-hub", "display_card", False, "daemon") is True
+            assert _classify_out_of_range_fault(1920, 1080, 60, False) == "1080p60 refused"
+            assert _classify_out_of_range_fault(1280, 1024, 60, False) == "1080p60 refused"
+            assert _classify_out_of_range_fault(1920, 1080, 60, True) == "Mode unsupported"
+            assert _classify_out_of_range_fault(2560, 1440, 60, False) == "Mode unsupported"
+            assert _classify_out_of_range_fault(3840, 2160, 30, False) == "Mode unsupported"
+            assert _should_auto_enable_high_rate("1080p60 refused", "Admin", False, False, None, "1920x1080@60") is True
+            assert _should_auto_enable_high_rate("1080p60 refused", "View", False, False, None, "1920x1080@60") is False
+            assert _should_auto_enable_high_rate("1080p60 refused", "Admin", False, True, None, "1920x1080@60") is False
+            assert _should_auto_enable_high_rate("1080p60 refused", "Admin", False, False, "1920x1080@60", "1920x1080@60") is False
+            assert _should_auto_enable_high_rate("Mode unsupported", "Admin", True, False, None, "1920x1080@60") is False
+            f1080_res = hub.handle_action({"type": "liveSetForce1080p60", "id": d0["id"], "enabled": False}, "f1080-off")
+            assert f1080_res["ok"] is True
+            assert hub.overrides.get(d0["id"], {}).get("suppressAutoForce1080p60") is True
+            f1080_on = hub.handle_action({"type": "liveSetForce1080p60", "id": d0["id"], "enabled": True}, "f1080-on")
+            assert f1080_on["ok"] is True
+            assert "suppressAutoForce1080p60" not in hub.overrides.get(d0["id"], {})
             conn.close()
         finally:
             web_srv.shutdown()

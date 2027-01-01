@@ -399,6 +399,8 @@ actor JetKVMDeviceSession {
                 snap.streamingViewers = (dict["streaming"] as? NSNumber)?.intValue ?? 0
                 let w = (dict["width"] as? NSNumber)?.intValue ?? 0
                 let h = (dict["height"] as? NSNumber)?.intValue ?? 0
+                snap.videoWidth = w > 0 ? w : nil
+                snap.videoHeight = h > 0 ? h : nil
                 if w > 0 && h > 0 {
                     snap.resolutionLabel = "\(w) × \(h)"
                 } else if let sw = snap.screenshotWidth, let sh = snap.screenshotHeight, sw > 0 && sh > 0 {
@@ -428,7 +430,12 @@ actor JetKVMDeviceSession {
                 }
                 if !ready && !screenshotSucceeded {
                     if vErr == "out_of_range" {
-                        specificVideoFault = "1080p60 refused"
+                        specificVideoFault = PureMenuBarRules.classifyOutOfRangeFault(
+                            width: w,
+                            height: h,
+                            fps: snap.fps ?? 0,
+                            force1080p60Enabled: cachedForce1080p60
+                        )
                     } else {
                         specificVideoFault = "No HDMI"
                     }
@@ -460,7 +467,7 @@ actor JetKVMDeviceSession {
             }
         }
 
-        let needsMeta = forceMetadata || cachedRole == nil || Date().timeIntervalSince(lastMediaRefresh) > 60
+        let needsMeta = forceMetadata || cachedRole == nil || (snap.videoError == "out_of_range" && cachedRole == "Admin" && cachedForce1080p60 == nil) || Date().timeIntervalSince(lastMediaRefresh) > 60
         if needsMeta {
             if cachedRole == nil {
                 cachedRole = await detectTokenRole(token: token)
@@ -645,6 +652,14 @@ actor JetKVMDeviceSession {
         }
 
         copyCachedFields(into: &snap)
+        if !screenshotSucceeded && !snap.videoReady && snap.videoError == "out_of_range" {
+            snap.fault = PureMenuBarRules.classifyOutOfRangeFault(
+                width: snap.videoWidth ?? 0,
+                height: snap.videoHeight ?? 0,
+                fps: snap.fps ?? 0,
+                force1080p60Enabled: snap.force1080p60Enabled
+            )
+        }
         return snap
     }
 
