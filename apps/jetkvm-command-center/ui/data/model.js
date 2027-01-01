@@ -320,6 +320,25 @@ export function isStaleFrame(d) {
   return !!d.fault || d.age > 15
 }
 
+export function compactModeText(d) {
+  const res = d?.resolutionLabel ? String(d.resolutionLabel).replace(/\s+/g, '') : ''
+  const fps = d?.fps ? Number(d.fps) : 0
+  if (res && fps > 0) return res + ' @ ' + fps + ' Hz'
+  if (res) return res
+  return '1080p60'
+}
+
+export function tileFaultLabel(d) {
+  if (!d?.fault) return ''
+  if (d.fault === '1080p60 refused') return '1080p60 capture off'
+  if (d.fault === 'Mode unsupported') {
+    const res = d.resolutionLabel ? String(d.resolutionLabel).replace(/\s+/g, '') : ''
+    const fps = d.fps ? Number(d.fps) : 0
+    return (res ? res + (fps > 0 ? '@' + fps : '') : 'Mode') + ' unsupported'
+  }
+  return d.fault
+}
+
 export function directInputBlockReason(d, { livePlaying = true, privacyBlur = false } = {}) {
   if (!d) {
     return { code: 'missing-device', message: 'Host disconnected from fleet', actionLabel: 'Back to devices', action: 'devices' }
@@ -357,9 +376,17 @@ export function directInputBlockReason(d, { livePlaying = true, privacyBlur = fa
   if (d.fault === '1080p60 refused') {
     return {
       code: 'no-signal',
-      message: '1080p60 HDMI capture disabled',
-      actionLabel: d.tokenRole === 'Admin' ? 'Allow 1080p60' : 'Refresh',
-      action: d.tokenRole === 'Admin' ? 'enable1080p60' : 'refreshOne'
+      message: compactModeText(d) + ' capture is off',
+      actionLabel: d.tokenRole === 'Admin' ? 'Allow 1080p60' : 'Settings',
+      action: d.tokenRole === 'Admin' ? 'enable1080p60' : 'settings'
+    }
+  }
+  if (d.fault === 'Mode unsupported') {
+    return {
+      code: 'no-signal',
+      message: compactModeText(d) + ' exceeds 1920×1080 limit',
+      actionLabel: 'Settings',
+      action: 'settings'
     }
   }
   const osDisp = suggestedOsDisplay(d)
@@ -457,8 +484,11 @@ export function warning(d) {
   }
   if (d.fault === '1080p60 refused') {
     return d.tokenRole === 'Admin'
-      ? 'Host outputs 1920×1080 @ 60 Hz (refused by default). Click Allow 1080p60 to capture at 30 fps.'
-      : 'Host outputs 1920×1080 @ 60 Hz. Connect an Admin token or open Settings to enable 1080p60 capture.'
+      ? 'Host outputs ' + compactModeText(d) + ' while 60 Hz capture is turned off. Click Allow 1080p60 to capture at 30 fps.'
+      : 'Host outputs ' + compactModeText(d) + '. Connect an Admin token or open Web UI to enable 1080p60 capture.'
+  }
+  if (d.fault === 'Mode unsupported') {
+    return 'Host outputs ' + compactModeText(d) + ', above the Mini 1920×1080 capture limit. Lower the host display resolution to 1920×1080.'
   }
   if (d.isLive && d.fault === 'No HDMI') {
     if (shouldDisableLegacyOsVideo(d)) {

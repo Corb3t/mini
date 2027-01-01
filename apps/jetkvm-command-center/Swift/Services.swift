@@ -607,6 +607,37 @@ enum PureSwiftSelfTests {
               !KeychainTokenStore.hasToken(for: "unit-kvm.dog-basilisk.ts.net") else {
             throw NSError(domain: "SelfTest", code: 12, userInfo: [NSLocalizedDescriptionKey: "Local 0600 token vault round-trip mismatch"])
         }
+        guard PureMenuBarRules.isHighRateCaptureRecoverable(width: 1920, height: 1080, fps: 60, force1080p60Enabled: false),
+              PureMenuBarRules.isHighRateCaptureRecoverable(width: 1280, height: 1024, fps: 60, force1080p60Enabled: false),
+              !PureMenuBarRules.isHighRateCaptureRecoverable(width: 1920, height: 1080, fps: 60, force1080p60Enabled: true),
+              !PureMenuBarRules.isHighRateCaptureRecoverable(width: 2560, height: 1440, fps: 60, force1080p60Enabled: false),
+              !PureMenuBarRules.isHighRateCaptureRecoverable(width: 3840, height: 2160, fps: 30, force1080p60Enabled: false),
+              PureMenuBarRules.classifyOutOfRangeFault(width: 1920, height: 1080, fps: 60, force1080p60Enabled: false) == "1080p60 refused",
+              PureMenuBarRules.classifyOutOfRangeFault(width: 1280, height: 1024, fps: 60, force1080p60Enabled: false) == "1080p60 refused",
+              PureMenuBarRules.classifyOutOfRangeFault(width: 1920, height: 1080, fps: 60, force1080p60Enabled: true) == "Mode unsupported",
+              PureMenuBarRules.classifyOutOfRangeFault(width: 2560, height: 1440, fps: 60, force1080p60Enabled: false) == "Mode unsupported",
+              PureMenuBarRules.classifyOutOfRangeFault(width: 3840, height: 2160, fps: 30, force1080p60Enabled: false) == "Mode unsupported",
+              PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                  fault: "1080p60 refused", tokenRole: "Admin", force1080p60Enabled: false,
+                  suppressAutoForce1080p60: nil, alreadyAttemptedKey: nil, modeKey: "1920x1080@60"),
+              !PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                  fault: "1080p60 refused", tokenRole: "View", force1080p60Enabled: false,
+                  suppressAutoForce1080p60: nil, alreadyAttemptedKey: nil, modeKey: "1920x1080@60"),
+              !PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                  fault: "1080p60 refused", tokenRole: "Control", force1080p60Enabled: false,
+                  suppressAutoForce1080p60: nil, alreadyAttemptedKey: nil, modeKey: "1920x1080@60"),
+              !PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                  fault: "1080p60 refused", tokenRole: "Admin", force1080p60Enabled: false,
+                  suppressAutoForce1080p60: true, alreadyAttemptedKey: nil, modeKey: "1920x1080@60"),
+              !PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                  fault: "1080p60 refused", tokenRole: "Admin", force1080p60Enabled: false,
+                  suppressAutoForce1080p60: nil, alreadyAttemptedKey: "1920x1080@60", modeKey: "1920x1080@60"),
+              !PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                  fault: "Mode unsupported", tokenRole: "Admin", force1080p60Enabled: true,
+                  suppressAutoForce1080p60: nil, alreadyAttemptedKey: nil, modeKey: "1920x1080@60") else {
+            throw NSError(domain: "SelfTest", code: 23, userInfo: [NSLocalizedDescriptionKey: "High-rate out_of_range classification or auto-enable policy failed"])
+        }
+
         print("Pure Swift service & model checks OK")
     }
 }

@@ -250,6 +250,55 @@ enum PureMenuBarRules {
         }
         return false
     }
+
+    static func isHighRateCaptureRecoverable(
+        width: Int,
+        height: Int,
+        fps: Int,
+        force1080p60Enabled: Bool?
+    ) -> Bool {
+        guard force1080p60Enabled != true else { return false }
+        guard width >= 640, width <= 1920, height >= 480, height <= 1080, fps >= 23, fps <= 61 else {
+            return false
+        }
+        return Int64(width) * Int64(height) * Int64(fps) > Int64(1920 * 1080 * 30)
+    }
+
+    static func classifyOutOfRangeFault(
+        width: Int,
+        height: Int,
+        fps: Int,
+        force1080p60Enabled: Bool?
+    ) -> String {
+        if (width <= 0 || height <= 0 || fps <= 0) && force1080p60Enabled != true {
+            return "1080p60 refused"
+        }
+        return isHighRateCaptureRecoverable(
+            width: width,
+            height: height,
+            fps: fps,
+            force1080p60Enabled: force1080p60Enabled
+        ) ? "1080p60 refused" : "Mode unsupported"
+    }
+
+    static func shouldAutoEnableHighRateCapture(
+        fault: String?,
+        tokenRole: String?,
+        force1080p60Enabled: Bool?,
+        suppressAutoForce1080p60: Bool?,
+        alreadyAttemptedKey: String?,
+        modeKey: String
+    ) -> Bool {
+        guard fault == "1080p60 refused",
+              tokenRole == "Admin",
+              force1080p60Enabled != true,
+              suppressAutoForce1080p60 != true,
+              !modeKey.isEmpty,
+              alreadyAttemptedKey != modeKey else {
+            return false
+        }
+        return true
+    }
 }
 
 enum JetKVMHostValidator {
@@ -841,6 +890,7 @@ struct LiveDeviceOverride: Codable, Equatable, Sendable {
     var widgetFaceId: String?
     var widgetRecipe: DeskWidgetRecipe?
     var customWidget: DeskCardWidget?
+    var suppressAutoForce1080p60: Bool? = nil
 }
 
 struct ManualLiveDeviceEntry: Codable, Equatable, Identifiable, Sendable {
@@ -901,6 +951,8 @@ struct LiveDevicePollSnapshot: Equatable, Sendable {
     var latencyMs: Int?
     var videoReady: Bool = false
     var videoError: String?
+    var videoWidth: Int?
+    var videoHeight: Int?
     var streamingViewers: Int?
     var resolutionLabel: String?
     var fps: Int?

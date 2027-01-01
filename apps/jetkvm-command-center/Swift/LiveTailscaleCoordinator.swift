@@ -376,6 +376,7 @@ final class LiveFleetCoordinator: ObservableObject {
     private var lastBackgroundWidgetPushAt: [String: Date] = [:]
     private var pendingDisplayActivation: Set<String> = []
     private var autoHealedStaleDisplays: [String: String] = [:]
+    private var autoHealedHighRateModes: [String: String] = [:]
     private var sessions: [String: JetKVMDeviceSession] = [:]
     private var lcdPages: [String: Int] = [:]
     private var deskHubActiveByTarget: [String: DeskCardWidget] = [:]
@@ -1748,6 +1749,16 @@ final class LiveFleetCoordinator: ObservableObject {
         return (outcome.ok, "\(dev.name): \(outcome.message)")
     }
 
+    private func setSuppressAutoForce1080p60(_ suppress: Bool, for deviceId: String) {
+        var ov = overrides[deviceId] ?? LiveDeviceOverride()
+        let nextValue: Bool? = suppress ? true : nil
+        if ov.suppressAutoForce1080p60 != nextValue {
+            ov.suppressAutoForce1080p60 = nextValue
+            overrides[deviceId] = ov
+            persistConfig()
+        }
+    }
+
     func performSetForce1080p60(deviceId: String, enabled: Bool) async -> (ok: Bool, message: String) {
         guard let dev = devices.first(where: { $0.id == deviceId }) else { return (false, "Device not found") }
         let token: String
@@ -1765,6 +1776,8 @@ final class LiveFleetCoordinator: ObservableObject {
         let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
         let outcome = await session.setForce1080p60(enabled: enabled, token: token)
         if outcome.ok {
+            setSuppressAutoForce1080p60(!enabled, for: deviceId)
+            autoHealedHighRateModes.removeValue(forKey: deviceId)
             try? await Task.sleep(for: .milliseconds(600))
             _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: hasActivelyVisibleSurface(), forceMetadata: true)
         } else {
@@ -1901,6 +1914,11 @@ final class LiveFleetCoordinator: ObservableObject {
         let res = await session.invokeAllowedRPC(method: method, params: params, token: token)
         if res.isWrite {
             noteInteractiveKVMAction(for: deviceId)
+        }
+        if res.ok && method == "setForce1080p60Capture" {
+            let enabled = (params?["enabled"] as? Bool) ?? false
+            setSuppressAutoForce1080p60(!enabled, for: deviceId)
+            autoHealedHighRateModes.removeValue(forKey: deviceId)
         }
         if res.ok && res.isWrite && method != "reboot" && method != "factoryReset" {
             _ = await refreshNow(onlyDeviceId: deviceId, includeScreenshots: false, forceMetadata: true)
@@ -2191,6 +2209,7 @@ final class LiveFleetCoordinator: ObservableObject {
             var id: String
             var epoch: UInt64
             var hadFreshShot: Bool
+            var attemptedHighRateKey: String? = nil
             var snapshot: LiveDevicePollSnapshot?
         }
 
@@ -2213,9 +2232,12 @@ final class LiveFleetCoordinator: ObservableObject {
                     let devName = dev.name
                     let devId = dev.id
                     let prevHealed = autoHealedStaleDisplays[devId]
+                    let prevHighRateHealed = autoHealedHighRateModes[devId]
+                    let suppressAuto1080 = overrides[devId]?.suppressAutoForce1080p60
                     let session = sessionFor(host: dev.host, baseURLString: dev.baseURL)
                     group.addTask {
                         var snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: forceMetadata)
+                        var attemptedHighRate: String? = nil
                         // CGVirtualDisplay IDs increment across macOS sleep/wake or Mini reboot; clear stale pinned IDs to Automatic ("").
                         if snap.fault == "No HDMI",
                            snap.osServicesConnected,
@@ -2239,7 +2261,27 @@ final class LiveFleetCoordinator: ObservableObject {
                                 }
                             }
                         }
-                        return PollOutcome(id: devId, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, snapshot: snap)
+                        let modeKey = "\(snap.videoWidth ?? 0)x\(snap.videoHeight ?? 0)@\(snap.fps ?? 0)"
+                        if PureMenuBarRules.shouldAutoEnableHighRateCapture(
+                            fault: snap.fault,
+                            tokenRole: snap.tokenRole,
+                            force1080p60Enabled: snap.force1080p60Enabled,
+                            suppressAutoForce1080p60: suppressAuto1080,
+                            alreadyAttemptedKey: prevHighRateHealed,
+                            modeKey: modeKey
+                        ) {
+                            attemptedHighRate = modeKey
+                            let heal1080 = await session.setForce1080p60(enabled: true, token: token)
+                            if heal1080.ok {
+                                try? await Task.sleep(for: .milliseconds(900))
+                                snap = await session.poll(deviceName: devName, token: token, includeScreenshot: includeScreenshots, forceMetadata: true)
+                                if includeScreenshots && snap.videoReady && snap.screenshotDataURL == nil {
+                                    try? await Task.sleep(for: .milliseconds(450))
+                                    snap = await session.poll(deviceName: devName, token: token, includeScreenshot: true, forceMetadata: false)
+                                }
+                            }
+                        }
+                        return PollOutcome(id: devId, epoch: startEpoch, hadFreshShot: snap.screenshotDataURL != nil, attemptedHighRateKey: attemptedHighRate, snapshot: snap)
                     }
                 }
             }
@@ -2270,6 +2312,11 @@ final class LiveFleetCoordinator: ObservableObject {
                     autoHealedStaleDisplays.removeValue(forKey: out.id)
                 } else if let staleDisp = merged.osServicesCaptureDisplay, !staleDisp.isEmpty, !merged.osServicesAvailableDisplays.contains(staleDisp) {
                     autoHealedStaleDisplays[out.id] = staleDisp
+                }
+                if merged.videoReady || merged.videoError != "out_of_range" {
+                    autoHealedHighRateModes.removeValue(forKey: out.id)
+                } else if let attempted = out.attemptedHighRateKey {
+                    autoHealedHighRateModes[out.id] = attempted
                 }
                 if merged.screenshotDataURL == nil, let prev = pollSnapshots[out.id] {
                     merged.screenshotDataURL = prev.screenshotDataURL

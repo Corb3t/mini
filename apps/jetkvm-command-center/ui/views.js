@@ -20,7 +20,8 @@ import {
   suggestedOsDisplay,
   shouldDisableLegacyOsVideo,
   isStaleLiveFrame,
-  hasHeldHidKeys
+  hasHeldHidKeys,
+  tileFaultLabel
 } from './data/model.js'
 import { hasNativeHost, openLiveWebUI } from './bridge.js'
 
@@ -56,15 +57,15 @@ export function HostFrame({ d, tag = true, showAgentRing = false, protectedScree
         ? html`<span class="no-image">${icon('keys', 22)}Setup needed</span>`
         : authErr
         ? html`<span class="no-image">${icon('warn', 23)}${d.fault}</span>`
-        : d.fault === '1080p60 refused'
-        ? html`<span class="no-image">${icon('monitor', 24)}1080p60 refused</span>`
+        : d.fault === '1080p60 refused' || d.fault === 'Mode unsupported'
+        ? html`<span class="no-image">${icon('monitor', 24)}${tileFaultLabel(d)}</span>`
         : !d.fault || d.fault === 'Busy'
         ? html`<span class="no-image">${icon('clock', 23)}Capturing preview…</span>`
         : osDisp
         ? html`<span class="no-image">${icon('monitor', 24)}${d.osServicesCaptureDisplay ? 'Display ' + d.osServicesCaptureDisplay + ' → ' + osDisp : 'Display ' + osDisp + ' ready'}</span>`
         : html`<span class="no-image">${icon('monitor', 25)}No HDMI signal</span>`}
       ${!protectedScreen && html`<${ViewerOverlay} d=${d} detailed=${showAgentRing} />`}
-      ${!protectedScreen && d.fault && d.liveImage && html`<span class="reason">${icon(online(d) ? 'clock' : 'cloud', 17)} ${d.fault} · Last frame</span>`}
+      ${!protectedScreen && d.fault && d.liveImage && html`<span class="reason" style="padding:0 10px">${icon(online(d) ? (d.fault === '1080p60 refused' || d.fault === 'Mode unsupported' ? 'monitor' : 'clock') : 'cloud', 17)}<span>${tileFaultLabel(d)}</span></span>`}
       ${!protectedScreen && tag && d.liveImage && html`<span class="stamp">${stale ? 'Last · ' + age(d) : age(d)}</span>`}
     </span>`
   }
@@ -126,6 +127,8 @@ export function Actions({ d, go, pendingOps = {} }) {
       ? (d.tokenRole === 'Admin'
           ? html`<button class="primary" disabled=${busyOp('force1080p60')} onClick=${() => go('enable1080p60', d.id)} title="Allow 1920×1080@60 capture (encoded at 30 fps)">${icon('monitor')}${busyOp('force1080p60') ? 'Enabling…' : 'Allow 1080p60'}</button>`
           : html`<button class="primary" onClick=${() => (hasNativeHost() ? openLiveWebUI(d.id, '') : go('settings'))} title="Open Web UI or connect Admin token">${icon('launch')}Open Web UI</button>`)
+      : d.fault === 'Mode unsupported'
+      ? html`<button class="primary" onClick=${() => go('settings')} title="Inspect video and EDID settings (D)">${icon('sliders')}Video settings</button>`
       : disableLegacyOs && d.tokenRole === 'Admin'
       ? html`<button class="primary" disabled=${busyOp('osDisplay')} onClick=${() => go('setOsDisplay', { id: d.id, displayId: '', enabled: false })} title="Turn off OS Services Video so /api/screenshot works on < 0.4.7">${icon('monitor')}${busyOp('osDisplay') ? 'Switching…' : 'Use HDMI'}</button>`
       : osDisp

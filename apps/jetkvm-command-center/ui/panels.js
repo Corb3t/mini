@@ -335,8 +335,8 @@ export function Console({
       }
     }
     return html`<button type="button" class=${(primaryAction ? 'primary' : 'control') + ' compact-btn op-recover-btn'}
-      disabled=${(blockReason.action === 'refreshOne' && loading) || (blockReason.action === 'wakeHost' && (d.waking || busyOp('wake') || d.webUIControlActive))}
-      onClick=${runRecovery}>${blockReason.actionLabel}</button>`
+      disabled=${(blockReason.action === 'refreshOne' && loading) || (blockReason.action === 'enable1080p60' && busyOp('force1080p60')) || (blockReason.action === 'wakeHost' && (d.waking || busyOp('wake') || d.webUIControlActive))}
+      onClick=${runRecovery}>${blockReason.action === 'enable1080p60' && busyOp('force1080p60') ? 'Enabling…' : blockReason.actionLabel}</button>`
   }
 
   const statusText = activeInputErr || opErr
